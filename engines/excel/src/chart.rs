@@ -364,18 +364,7 @@ pub fn list(bytes: &[u8], open: &Open<'_>, sheet: &str) -> Result<Vec<ChartInfo>
         Format::Xlsx | Format::Xlsm => {
             let pkg = crate::pkg::Package::open(bytes, open.limits.max_part)?.cached();
             let all = model::read_all(&pkg, open.cancel)?;
-            let want = sheet.trim();
-            let only = if want.is_empty() {
-                None
-            } else {
-                let names = all.iter().map(|s| s.sheet.name.as_str());
-                Some(
-                    crate::book::pick_sheet(names, want).ok_or_else(|| Error::NoSheet {
-                        name: want.to_string(),
-                        have: all.iter().map(|s| s.sheet.name.clone()).collect(),
-                    })?,
-                )
-            };
+            let only = crate::drawing::only(&all, sheet)?;
             Ok(infos(&all, only))
         }
         _ => Err(Error::ReadOnlyFormat),
@@ -386,7 +375,7 @@ fn infos(all: &[model::OnSheet], only: Option<usize>) -> Vec<ChartInfo> {
     all.iter()
         .enumerate()
         .filter(|(i, _)| only.is_none_or(|o| o == *i))
-        .flat_map(|(_, s)| (0..s.charts.len()).map(move |n| model::info(s, n)))
+        .flat_map(|(_, s)| (0..s.items.len()).map(move |n| model::info(s, n)))
         .collect()
 }
 

@@ -88,3 +88,71 @@ fn outline_still_works_when_an_image_part_is_broken() {
     // 表本身照常列
     assert!(text.contains("「预算 表」"), "{text}");
 }
+
+/// 图表、图片选表和编号的拒绝原因是同一份规矩，叫法各是各的。
+#[test]
+fn picking_a_sheet_or_number_says_what_there_is() {
+    let chart = |bytes: &[u8], r: serde_json::Value| {
+        let r = serde_json::from_value(r).unwrap();
+        engine_excel::chart::chart(bytes, &open(), &r)
+            .unwrap()
+            .rejected[0]
+            .clone()
+    };
+    let pic = |bytes: &[u8], r: serde_json::Value| {
+        let mut r: ImageRequest = serde_json::from_value(r).unwrap();
+        r.files = HashMap::from([("logo.png".to_string(), Ok(samples::logo_png()))]);
+        image(bytes, &open(), &r).unwrap().rejected[0].clone()
+    };
+    let del = |what: &str, sheet: &str, n: u32| json!({ "delete": [{ "sheet": sheet, what: n }] });
+    let (none, some) = (samples::budget_xlsx(), samples::gallery_xlsx());
+    let page = samples::chartsheet_xlsx();
+    for (got, want) in [
+        (chart(&none, del("chart", "", 1)), "这份表格里没有图表"),
+        (
+            chart(&none, del("chart", "引用", 1)),
+            "表「引用」上没有图表",
+        ),
+        (
+            chart(&some, del("chart", "", 1)),
+            "sheet 写图所在的表（有图的：月度、散点）",
+        ),
+        (
+            chart(&some, del("chart", "散点", 9)),
+            "表「散点」上只有 1 张图，没有第 9 张（先用 excel_outline 列出编号）",
+        ),
+        (
+            chart(&some, del("chart", "没有", 1)),
+            "没有叫「没有」的表（有：月度、散点）",
+        ),
+        (pic(&none, del("image", "", 1)), "这份表格里没有图片"),
+        (pic(&some, del("image", "散点", 1)), "表「散点」上没有图片"),
+        (
+            pic(&some, del("image", "", 0)),
+            "表「月度」只有 3 张图片，没有第 0 张（先用 excel_outline 列出编号）",
+        ),
+        (
+            chart(
+                &some,
+                json!({ "add": [{ "type": "bar", "data": "A1:B3" }] }),
+            ),
+            "sheet 写表名（有：月度、散点）",
+        ),
+        (
+            pic(
+                &some,
+                json!({ "add": [{ "path": "logo.png", "at": "A1" }] }),
+            ),
+            "sheet 写表名（有：月度、散点）",
+        ),
+        (
+            pic(
+                &page,
+                json!({ "add": [{ "sheet": "图表1", "path": "logo.png", "at": "A1" }] }),
+            ),
+            "「图表1」是图表页，不能插图片",
+        ),
+    ] {
+        assert!(got.contains(want), "{got}\n{want}");
+    }
+}

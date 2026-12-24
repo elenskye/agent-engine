@@ -1,6 +1,6 @@
 //! 读：每张表的 drawing（`crate::drawing`）上的每张图的类型、标题、系列、绘图元素和坐标轴组、隐藏的系列。
 use super::{ChartInfo, SeriesInfo};
-use crate::drawing::{Drawing, Obj, read_drawing};
+use crate::drawing::{self, Obj};
 use crate::pkg::{Package, SheetKind, SheetPart, damaged, root_of};
 use crate::xml::patch::El;
 use crate::{Cancel, Result};
@@ -425,14 +425,7 @@ pub(crate) struct Placed {
     pub doc: ChartDoc,
 }
 
-/// 一张表（工作表或图表页）和上面的图。
-#[derive(Debug, Clone)]
-pub(crate) struct OnSheet {
-    pub sheet: SheetPart,
-    /// 表的 drawing。
-    pub drawing: Option<Drawing>,
-    pub charts: Vec<Placed>,
-}
+pub(crate) type OnSheet = drawing::OnSheet<Placed>;
 
 /// 这张表设了保护吗（图表页看 content、objects）。只扫表 XML 的顶层元素。
 pub(crate) fn protected(pkg: &Package<'_>, sheet: &SheetPart) -> Result<bool> {
@@ -451,58 +444,38 @@ pub(crate) fn protected(pkg: &Package<'_>, sheet: &SheetPart) -> Result<bool> {
     }))
 }
 
-/// 读出每张表上的图。drawing 从表的关系里找（一张表最多一个），不读表的格子。
+/// 读出每张表上的图。
 pub(crate) fn read_all(pkg: &Package<'_>, cancel: Option<&Cancel>) -> Result<Vec<OnSheet>> {
-    let mut out = vec![];
-    for sheet in pkg.sheets(cancel)? {
-        if let Some(c) = cancel {
-            c.check()?;
-        }
-        let (mut drawing, mut charts) = (None, vec![]);
-        if let (Some(part), SheetKind::Work | SheetKind::Chart) = (&sheet.part, sheet.kind) {
-            let rels = pkg.rels(part)?;
-            let rel = rels
-                .iter()
-                .find(|r| !r.external && r.is("drawing") && pkg.has(&r.target));
-            if let Some(rel) = rel {
-                let d = read_drawing(pkg, &rel.target)?;
-                for (i, obj) in d.objs.iter().enumerate() {
-                    for c in &obj.charts {
-                        let Some(crel) = d.rels.iter().find(|r| r.id == c.rid && !r.external)
-                        else {
-                            continue;
-                        };
-                        let ex = crel.is("chartEx");
-                        if !(crel.is("chart") || ex) {
-                            continue;
-                        }
-                        let Some(cxml) = pkg.read(&crel.target)? else {
-                            continue;
-                        };
-                        charts.push(Placed {
-                            obj: i,
-                            grouped: c.grouped,
-                            path: c.path.clone(),
-                            part: crel.target.clone(),
-                            doc: chart_doc(&cxml, ex)?,
-                        });
-                    }
+    drawing::read_all(pkg, cancel, |d| {
+        let mut charts = vec![];
+        for (i, obj) in d.objs.iter().enumerate() {
+            for c in &obj.charts {
+                let Some(crel) = d.rels.iter().find(|r| r.id == c.rid && !r.external) else {
+                    continue;
+                };
+                let ex = crel.is("chartEx");
+                if !(crel.is("chart") || ex) {
+                    continue;
                 }
-                drawing = Some(d);
+                let Some(cxml) = pkg.read(&crel.target)? else {
+                    continue;
+                };
+                charts.push(Placed {
+                    obj: i,
+                    grouped: c.grouped,
+                    path: c.path.clone(),
+                    part: crel.target.clone(),
+                    doc: chart_doc(&cxml, ex)?,
+                });
             }
         }
-        out.push(OnSheet {
-            sheet,
-            drawing,
-            charts,
-        });
-    }
-    Ok(out)
+        Ok(charts)
+    })
 }
 
 /// 列出时的一张图。
 pub(crate) fn info(on: &OnSheet, n: usize) -> ChartInfo {
-    let p = &on.charts[n];
+    let p = &on.items[n];
     let obj = on.drawing.as_ref().map(|d| &d.objs[p.obj]);
     let chartsheet = on.sheet.kind == SheetKind::Chart;
     ChartInfo {

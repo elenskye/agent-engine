@@ -209,18 +209,7 @@ pub fn list(bytes: &[u8], open: &Open<'_>, sheet: &str) -> Result<Vec<ImageInfo>
         Format::Xlsx | Format::Xlsm => {
             let pkg = crate::pkg::Package::open(bytes, open.limits.max_part)?.cached();
             let all = model::read_all(&pkg, open.cancel)?;
-            let want = sheet.trim();
-            let only = if want.is_empty() {
-                None
-            } else {
-                let names = all.iter().map(|s| s.sheet.name.as_str());
-                Some(
-                    crate::book::pick_sheet(names, want).ok_or_else(|| Error::NoSheet {
-                        name: want.to_string(),
-                        have: all.iter().map(|s| s.sheet.name.clone()).collect(),
-                    })?,
-                )
-            };
+            let only = crate::drawing::only(&all, sheet)?;
             infos(&pkg, &all, only, open.cancel)
         }
         _ => Err(Error::ReadOnlyFormat),
@@ -238,7 +227,7 @@ fn infos(
         if only.is_some_and(|o| o != i) {
             continue;
         }
-        for n in 0..s.pics.len() {
+        for n in 0..s.items.len() {
             if let Some(c) = cancel {
                 c.check()?;
             }

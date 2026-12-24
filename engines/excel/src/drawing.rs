@@ -3,13 +3,15 @@
 //! 内容类型加 `Override`、`Default`；没人再指着的部件连带去掉。`chart`、`image` 各自只管自己的部件，一批改动
 //! 攒在 [`Batch`] 里一起写出。独立核对另写一份（`verify/`），不用这里的函数。
 use crate::pkg::{
-    A_NS, CONTENT_TYPES, DRAWING_CT, NewPart, PKG_REL_NS, Package, REL_NS, Rel, Repack, XDR_NS,
-    damaged, dir_of, parse_rels, relative, rels_of, repack, root_of,
+    A_NS, CONTENT_TYPES, DRAWING_CT, NewPart, PKG_REL_NS, Package, REL_NS, Rel, Repack, SheetKind,
+    SheetPart, XDR_NS, damaged, dir_of, parse_rels, relative, rels_of, repack, root_of,
 };
 use crate::xml::esc_attr;
 use crate::xml::patch::{El, Patches, parse};
-use crate::{Cancel, Result};
+use crate::{Cancel, Error, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+type Plain<T> = std::result::Result<T, String>;
 
 pub(crate) const DRAWING_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing";
@@ -216,6 +218,137 @@ pub(crate) fn read_drawing(pkg: &Package<'_>, part: &str) -> Result<Drawing> {
         objs,
         rels,
     })
+}
+
+/// 一张表（工作表或图表页）和它的 drawing 里的图表或图片（`T`）。
+#[derive(Debug, Clone)]
+pub(crate) struct OnSheet<T> {
+    pub sheet: SheetPart,
+    pub drawing: Option<Drawing>,
+    pub items: Vec<T>,
+}
+
+impl<T> OnSheet<T> {
+    pub fn is_work(&self) -> bool {
+        self.sheet.kind == SheetKind::Work && self.sheet.part.is_some()
+    }
+}
+
+/// 每张表和上面的图表（图片）：`pick` 从 drawing 里挑。drawing 从表的关系里找（一张表最多一个），不读表的格子。
+pub(crate) fn read_all<T>(
+    pkg: &Package<'_>,
+    cancel: Option<&Cancel>,
+    pick: impl Fn(&Drawing) -> Result<Vec<T>>,
+) -> Result<Vec<OnSheet<T>>> {
+    let mut out = vec![];
+    for sheet in pkg.sheets(cancel)? {
+        if let Some(c) = cancel {
+            c.check()?;
+        }
+        let (mut drawing, mut items) = (None, vec![]);
+        if let (Some(part), SheetKind::Work | SheetKind::Chart) = (&sheet.part, sheet.kind) {
+            let rels = pkg.rels(part)?;
+            let rel = rels
+                .iter()
+                .find(|r| !r.external && r.is("drawing") && pkg.has(&r.target));
+            if let Some(rel) = rel {
+                let d = read_drawing(pkg, &rel.target)?;
+                items = pick(&d)?;
+                drawing = Some(d);
+            }
+        }
+        out.push(OnSheet {
+            sheet,
+            drawing,
+            items,
+        });
+    }
+    Ok(out)
+}
+
+/// 列出时只要哪张表（第几张）；没写是全部。
+pub(crate) fn only<T>(all: &[OnSheet<T>], want: &str) -> Result<Option<usize>> {
+    let want = want.trim();
+    if want.is_empty() {
+        return Ok(None);
+    }
+    let names = all.iter().map(|s| s.sheet.name.as_str());
+    match crate::book::pick_sheet(names.clone(), want) {
+        Some(i) => Ok(Some(i)),
+        None => Err(Error::NoSheet {
+            name: want.to_string(),
+            have: names.map(String::from).collect(),
+        }),
+    }
+}
+
+/// 规划时的工作簿：每张表和上面的图表（图片）。
+pub(crate) struct Plan<'a, T> {
+    pub all: Vec<OnSheet<T>>,
+    pub pkg: &'a Package<'a>,
+}
+
+impl<T> Plan<'_, T> {
+    fn names(&self, pick: impl Fn(&OnSheet<T>) -> bool) -> String {
+        self.all
+            .iter()
+            .filter(|s| pick(s))
+            .map(|s| s.sheet.name.as_str())
+            .collect::<Vec<_>>()
+            .join("、")
+    }
+
+    pub fn by_name(&self, want: &str) -> Plain<usize> {
+        crate::book::pick_sheet(self.all.iter().map(|s| s.sheet.name.as_str()), want)
+            .ok_or_else(|| format!("没有叫「{want}」的表（有：{}）", self.names(|_| true)))
+    }
+
+    /// 照名字找；没写时取 `pick` 认的唯一一张，不是正好一张时拿它们的名字（没有是空串）问 `ask` 怎么说。
+    fn find(
+        &self,
+        want: &str,
+        pick: impl Fn(&OnSheet<T>) -> bool,
+        ask: impl Fn(&str) -> String,
+    ) -> Plain<usize> {
+        if !want.trim().is_empty() {
+            return self.by_name(want.trim());
+        }
+        let mut hits = (0..self.all.len()).filter(|&i| pick(&self.all[i]));
+        match (hits.next(), hits.next()) {
+            (Some(one), None) => Ok(one),
+            _ => Err(ask(&self.names(&pick))),
+        }
+    }
+
+    /// 新加的放在哪张表；写了名字的可能不是工作表，由调用处查。
+    pub fn target(&self, want: &str) -> Plain<usize> {
+        self.find(want, OnSheet::is_work, |have| {
+            format!("sheet 写表名（有：{have}）")
+        })
+    }
+
+    /// 改、删的第 `n` 个（从 1 数）→ (哪张表, 下标)。`words` 是报错里的叫法：没有哪样、哪样所在的表、「只有」前面的字。
+    pub fn numbered(&self, want: &str, n: u32, words: [&str; 3]) -> Plain<(usize, usize)> {
+        let [what, short, on] = words;
+        let i = self.find(
+            want,
+            |s| !s.items.is_empty(),
+            |have| match have {
+                "" => format!("这份表格里没有{what}"),
+                _ => format!("sheet 写{short}所在的表（有{short}的：{have}）"),
+            },
+        )?;
+        let (name, count) = (&self.all[i].sheet.name, self.all[i].items.len());
+        if count == 0 {
+            return Err(format!("表「{name}」上没有{what}"));
+        }
+        if n == 0 || n as usize > count {
+            return Err(format!(
+                "表「{name}」{on}只有 {count} 张{short}，没有第 {n} 张（先用 excel_outline 列出编号）"
+            ));
+        }
+        Ok((i, n as usize - 1))
+    }
 }
 
 /// 去掉第 `obj` 个东西里照 `paths` 找到的成员：所在的组合里没别的成员了就连组合去掉，往上一层层看（组合的

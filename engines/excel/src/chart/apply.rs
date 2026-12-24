@@ -3,7 +3,7 @@
 //! 的写法在 `crate::drawing`，组合图的分组在 `combo`，样子在 `style`。
 use super::build::{self, Cat, Series};
 use super::combo::{self, Target};
-use super::model::{self, ChartDoc, OnSheet, kind_label};
+use super::model::{self, ChartDoc, OnSheet, Placed, kind_label};
 use super::rework::{self, Plain, Styles, Which, abs_ref, short, styled, titled};
 use super::style::{self, Lab};
 use super::{
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, parse_cell};
 use crate::cancel::check;
-use crate::drawing::{Batch, CHART_TYPE};
+use crate::drawing::{self, Batch, CHART_TYPE};
 use crate::edit::{EditResult, Item, Kind, Report};
 use crate::formula::quote_sheet;
 use crate::pkg::{CHART_CT, NewPart, Package, SheetKind, damaged};
@@ -169,43 +169,13 @@ fn series_of(cells: &mut Cells<'_>, d: &Data, scatter: bool) -> Result<Plain<Vec
         .collect()))
 }
 
-/// 规划时的工作簿：每张表和上面的图。
-struct Plan<'a> {
-    all: Vec<OnSheet>,
-    pkg: &'a Package<'a>,
-}
+type Plan<'a> = drawing::Plan<'a, Placed>;
 
 impl Plan<'_> {
-    fn names(&self, pick: impl Fn(&OnSheet) -> bool) -> String {
-        self.all
-            .iter()
-            .filter(|s| pick(s))
-            .map(|s| s.sheet.name.as_str())
-            .collect::<Vec<_>>()
-            .join("、")
-    }
-
-    fn by_name(&self, want: &str) -> Option<usize> {
-        crate::book::pick_sheet(self.all.iter().map(|s| s.sheet.name.as_str()), want)
-    }
-
     /// 放图的工作表。
     fn work_sheet(&self, want: &str) -> Plain<usize> {
-        let want = want.trim();
-        let is_work = |s: &OnSheet| s.sheet.kind == SheetKind::Work && s.sheet.part.is_some();
-        let i = if want.is_empty() {
-            let work: Vec<usize> = (0..self.all.len())
-                .filter(|&i| is_work(&self.all[i]))
-                .collect();
-            match work.as_slice() {
-                [one] => *one,
-                _ => return Err(format!("sheet 写表名（有：{}）", self.names(is_work))),
-            }
-        } else {
-            self.by_name(want)
-                .ok_or_else(|| format!("没有叫「{want}」的表（有：{}）", self.names(|_| true)))?
-        };
-        if !is_work(&self.all[i]) {
+        let i = self.target(want)?;
+        if !self.all[i].is_work() {
             return Err(format!(
                 "「{}」不是工作表，不能放图",
                 self.all[i].sheet.name
@@ -216,38 +186,7 @@ impl Plan<'_> {
 
     /// 有图的表（改、删用）。
     fn chart_sheet(&self, want: &str, n: u32) -> Plain<(usize, usize)> {
-        let want = want.trim();
-        let i = if want.is_empty() {
-            let with: Vec<usize> = (0..self.all.len())
-                .filter(|&i| !self.all[i].charts.is_empty())
-                .collect();
-            match with.as_slice() {
-                [one] => *one,
-                [] => return Err("这份表格里没有图表".into()),
-                _ => {
-                    return Err(format!(
-                        "sheet 写图所在的表（有图的：{}）",
-                        self.names(|s| !s.charts.is_empty())
-                    ));
-                }
-            }
-        } else {
-            self.by_name(want)
-                .ok_or_else(|| format!("没有叫「{want}」的表（有：{}）", self.names(|_| true)))?
-        };
-        let s = &self.all[i];
-        let count = s.charts.len();
-        if n == 0 || n as usize > count {
-            return Err(if count == 0 {
-                format!("表「{}」上没有图表", s.sheet.name)
-            } else {
-                format!(
-                    "表「{}」上只有 {count} 张图，没有第 {n} 张（先用 excel_outline 列出编号）",
-                    s.sheet.name
-                )
-            });
-        }
-        Ok((i, n as usize - 1))
+        self.numbered(want, n, ["图表", "图", "上"])
     }
 
     /// 数据区域：`A1:C13` 或 `'表'!A1:C13`。
@@ -259,16 +198,11 @@ impl Plan<'_> {
         };
         let text = text.trim();
         let (sheet, range) = match crate::formula::split_sheet(text) {
-            Some((s, r)) => {
-                let i = self
-                    .by_name(&s)
-                    .ok_or_else(|| format!("没有叫「{s}」的表（有：{}）", self.names(|_| true)))?;
-                (i, r)
-            }
+            Some((s, r)) => (self.by_name(&s)?, r),
             None => (home, text),
         };
         let on = &self.all[sheet];
-        if on.sheet.kind != SheetKind::Work || on.sheet.part.is_none() {
+        if !on.is_work() {
             return Err(format!("「{}」不是工作表，取不了数据", on.sheet.name));
         }
         let area = Area::parse(range)
@@ -771,14 +705,14 @@ pub(super) fn run(
                     );
                     continue;
                 }
-                let what = describe(&on.charts[n].doc);
+                let what = describe(&on.items[n].doc);
                 report.done(
                     it.before(what.clone()),
                     format!(
                         "表「{}」删第 {} 张图（{what}{}）",
                         on.sheet.name,
                         n + 1,
-                        if on.charts[n].grouped {
+                        if on.items[n].grouped {
                             "，在组合里"
                         } else {
                             ""
@@ -832,7 +766,7 @@ pub(super) fn run(
                 let on = &plan.all[c.sheet];
                 let gone = deletes.iter().filter(|d| d.0 == c.sheet).count();
                 let before = adds.iter().filter(|x| x.sheet == c.sheet).count();
-                let n = (on.charts.len() - gone + before + 1) as u32;
+                let n = (on.items.len() - gone + before + 1) as u32;
                 report.done(item("add", k, &on.sheet.name, n), line);
                 for w in warnings {
                     report.warn("add", k, w);
@@ -869,7 +803,7 @@ fn plan_edit(
         Err(why) => return Ok(Err(per_item(&e.sheet, why))),
     };
     let on = &plan.all[i];
-    let placed = &on.charts[n];
+    let placed = &on.items[n];
     let doc = &placed.doc;
     let label = format!(
         "表「{}」第 {} 张图（{}）",
@@ -1327,16 +1261,14 @@ fn write(
 
     // 改图：只改那张图的 chart 部件。
     for c in changes {
-        b.modified.insert(
-            plan.all[c.sheet].charts[c.chart].part.clone(),
-            c.xml.clone(),
-        );
+        b.modified
+            .insert(plan.all[c.sheet].items[c.chart].part.clone(), c.xml.clone());
     }
 
     // 删图：锚点里只去掉那个 graphicFrame（组合的规矩见 `drawing::cut`）。
     let mut by_sheet: BTreeMap<usize, Vec<(usize, Vec<usize>)>> = BTreeMap::new();
     for &(i, n) in deletes {
-        let p = &plan.all[i].charts[n];
+        let p = &plan.all[i].items[n];
         by_sheet.entry(i).or_default().push((p.obj, p.path.clone()));
     }
     for (i, cuts) in by_sheet {

@@ -3,11 +3,11 @@
 //! 高；插入写新锚点（像素大小 `oneCellAnchor`，列行数 `twoCellAnchor editAs="oneCell"`）。图片文件先过
 //! `engine_image::office::prepare`：转格式、转正，SVG 交回 PNG 后备加矢量（两个部件、两条关系）。一批里同一个文件
 //! 只处理一次、只放一份数据，同一个 drawing 里共用关系。
-use super::model::{self, EMU, OnSheet, SVG_EXT};
+use super::model::{self, EMU, OnSheet, Pic, SVG_EXT, is_svg};
 use super::{AddImage, BIG_PX, COL_PX, ImageRequest, MAX_IMAGE, ROW_PX, ReplaceImage};
 use crate::addr::{MAX_COL, MAX_ROW, cell_name, parse_cell};
 use crate::cancel::check;
-use crate::drawing::{Batch, Drawing, IMAGE_TYPE, Target, anchor_of, rel_ids_in};
+use crate::drawing::{self, Batch, Drawing, IMAGE_TYPE, Target, anchor_of, rel_ids_in};
 use crate::edit::{EditResult, Item, Kind, Report};
 use crate::pkg::{A_NS, NewPart, Package, REL_NS, SheetKind, damaged, rels_of};
 use crate::xml::patch::El;
@@ -212,46 +212,17 @@ struct Swap {
     fix: Option<Fix>,
 }
 
-struct Plan<'a> {
-    all: Vec<OnSheet>,
-    pkg: &'a Package<'a>,
-}
+type Plan<'a> = drawing::Plan<'a, Pic>;
 
 impl Plan<'_> {
-    fn names(&self, pick: impl Fn(&OnSheet) -> bool) -> String {
-        self.all
-            .iter()
-            .filter(|s| pick(s))
-            .map(|s| s.sheet.name.as_str())
-            .collect::<Vec<_>>()
-            .join("、")
-    }
-
-    fn by_name(&self, want: &str) -> Option<usize> {
-        crate::book::pick_sheet(self.all.iter().map(|s| s.sheet.name.as_str()), want)
-    }
-
     /// 插图的工作表。
     fn work_sheet(&self, want: &str) -> Plain<usize> {
-        let want = want.trim();
-        let is_work = |s: &OnSheet| s.sheet.kind == SheetKind::Work && s.sheet.part.is_some();
-        let i = if want.is_empty() {
-            let work: Vec<usize> = (0..self.all.len())
-                .filter(|&i| is_work(&self.all[i]))
-                .collect();
-            match work.as_slice() {
-                [one] => *one,
-                _ => return Err(format!("sheet 写表名（有：{}）", self.names(is_work))),
-            }
-        } else {
-            self.by_name(want)
-                .ok_or_else(|| format!("没有叫「{want}」的表（有：{}）", self.names(|_| true)))?
-        };
+        let i = self.target(want)?;
         let s = &self.all[i];
         if s.sheet.kind == SheetKind::Chart {
             return Err(format!("「{}」是图表页，不能插图片", s.sheet.name));
         }
-        if !is_work(s) {
+        if !s.is_work() {
             return Err(format!("「{}」不是工作表，不能插图片", s.sheet.name));
         }
         Ok(i)
@@ -259,44 +230,12 @@ impl Plan<'_> {
 
     /// 有图片的表（换、删用）和图片的下标。
     fn pic_sheet(&self, want: &str, n: u32) -> Plain<(usize, usize)> {
-        let want = want.trim();
-        let with = |s: &OnSheet| !s.pics.is_empty();
-        let i = if want.is_empty() {
-            let list: Vec<usize> = (0..self.all.len())
-                .filter(|&i| with(&self.all[i]))
-                .collect();
-            match list.as_slice() {
-                [one] => *one,
-                [] => return Err("这份表格里没有图片".into()),
-                _ => {
-                    return Err(format!(
-                        "sheet 写图片所在的表（有图片的：{}）",
-                        self.names(with)
-                    ));
-                }
-            }
-        } else {
-            self.by_name(want)
-                .ok_or_else(|| format!("没有叫「{want}」的表（有：{}）", self.names(|_| true)))?
-        };
-        let s = &self.all[i];
-        let count = s.pics.len();
-        if n == 0 || n as usize > count {
-            return Err(if count == 0 {
-                format!("表「{}」上没有图片", s.sheet.name)
-            } else {
-                format!(
-                    "表「{}」只有 {count} 张图片，没有第 {n} 张（先用 excel_outline 列出编号）",
-                    s.sheet.name
-                )
-            });
-        }
-        Ok((i, n as usize - 1))
+        self.numbered(want, n, ["图片", "图片", ""])
     }
 
     /// 「图片 2「logo」」。
     fn label(&self, i: usize, n: usize) -> String {
-        let name = &self.all[i].pics[n].name;
+        let name = &self.all[i].items[n].name;
         if name.is_empty() {
             format!("图片 {}", n + 1)
         } else {
@@ -435,7 +374,7 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
         if twice(i, n, &it, &mut report) {
             continue;
         }
-        let p = &plan.all[i].pics[n];
+        let p = &plan.all[i].items[n];
         report.done(
             it,
             format!(
@@ -498,7 +437,7 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &ImageRequest) -> Result<E
             "add",
             k,
             &plan.all[i].sheet.name,
-            (plan.all[i].pics.len() - gone + before + 1) as u32,
+            (plan.all[i].items.len() - gone + before + 1) as u32,
         );
         if let Some(why) = protected(i)? {
             report.reject(it, why);
@@ -550,17 +489,17 @@ fn shared_warnings(plan: &Plan<'_>, deletes: &[(usize, usize)], swaps: &[Swap]) 
         .chain(swaps.iter().map(|s| (s.sheet, s.pic)))
         .collect();
     let users = |i: usize, n: usize| -> Vec<(usize, usize)> {
-        let Some(part) = plan.all[i].pics[n].part.as_deref() else {
+        let Some(part) = plan.all[i].items[n].part.as_deref() else {
             return vec![];
         };
         plan.all
             .iter()
             .enumerate()
-            .flat_map(|(j, s)| (0..s.pics.len()).map(move |m| (j, m)))
+            .flat_map(|(j, s)| (0..s.items.len()).map(move |m| (j, m)))
             .filter(|&(j, m)| {
                 (j, m) != (i, n)
                     && !changed.contains(&(j, m))
-                    && plan.all[j].pics[m]
+                    && plan.all[j].items[m]
                         .part
                         .as_deref()
                         .is_some_and(|p| p.eq_ignore_ascii_case(part))
@@ -612,7 +551,7 @@ fn plan_swap(
     let on = &plan.all[i];
     let sheet = &on.sheet.name;
     let label = plan.label(i, n);
-    let p = &on.pics[n];
+    let p = &on.items[n];
     if p.embed.is_none() {
         return Ok(Err(if p.link.is_some() {
             format!("表「{sheet}」{label}链接到外部文件（不在文件里），只能删、不能替换")
@@ -907,10 +846,6 @@ fn tag_end(e: &El) -> usize {
     if e.empty { e.end } else { e.inner }
 }
 
-fn is_svg(e: &El) -> bool {
-    e.attr("uri") == Some(SVG_EXT) || e.child("svgBlip").is_some()
-}
-
 /// `a:blip` 里替换时去掉的东西：SVG 的 `a:ext`；`extLst` 里只剩它们时整个 `extLst`。
 fn svg_cuts(blip: &El) -> Vec<&El> {
     let Some(list) = blip.child("extLst") else {
@@ -942,7 +877,7 @@ fn set_text(b: &mut Batch, d: &Drawing, e: &El, v: &str) {
 /// 锚点的高。
 fn swap(b: &mut Batch, d: &Drawing, on: &OnSheet, s: &Swap, rids: &Rids) -> Plain<()> {
     let bad = || "drawing 认不出，不能换图".to_string();
-    let p = &on.pics[s.pic];
+    let p = &on.items[s.pic];
     let el = d.at(p.obj, &p.path).ok_or_else(bad)?;
     let fill = el.child("blipFill").ok_or_else(bad)?;
     let blip = fill.child("blip").ok_or_else(bad)?;
@@ -1022,7 +957,7 @@ fn drop_unused(b: &mut Batch, d: &Drawing, on: &OnSheet, swaps: &[&Swap]) {
         .unwrap_or_default();
     let (mut kept, mut was) = (HashSet::new(), HashSet::new());
     for s in swaps {
-        let p = &on.pics[s.pic];
+        let p = &on.items[s.pic];
         let Some(blip) = d
             .at(p.obj, &p.path)
             .and_then(|e| e.path(&["blipFill", "blip"]))
@@ -1110,7 +1045,7 @@ fn write(
     // 删：锚点里只去掉那个 pic（组合的规矩见 `drawing::cut`）。
     let mut by_sheet: BTreeMap<usize, Vec<(usize, Vec<usize>)>> = BTreeMap::new();
     for &(i, n) in deletes {
-        let p = &plan.all[i].pics[n];
+        let p = &plan.all[i].items[n];
         by_sheet.entry(i).or_default().push((p.obj, p.path.clone()));
     }
     for (i, cuts) in by_sheet {
