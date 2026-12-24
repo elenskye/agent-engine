@@ -787,15 +787,16 @@ fn no_real_word_is_lost_whatever_the_timing_error() {
             .map(|p| {
                 let [from, to] = p.frames.map(|f| f / 16);
                 let mut last = 0;
-                let heard: Vec<_> = words
-                    .iter()
-                    .filter(|(t, _)| (from..to).contains(t))
-                    .map(|(t, w)| {
-                        last = last.max((t - from + next(601)).saturating_sub(300));
-                        (last, w.as_str())
-                    })
-                    .collect();
-                raw(&heard)
+                let mut heard: Vec<(u64, String)> = vec![];
+                for (t, w) in words.iter().filter(|(t, _)| (from..to).contains(t)) {
+                    last = last.max((t - from + next(601)).saturating_sub(300));
+                    match heard.last_mut() {
+                        // 一半的例子里，两片各自把几个字并成一个词
+                        Some((_, word)) if case % 2 == 1 && next(3) == 0 => word.push_str(w),
+                        _ => heard.push((last, w.clone())),
+                    }
+                }
+                raw(&heard.iter().map(|(t, w)| (*t, &**w)).collect::<Vec<_>>())
             })
             .collect();
         let all = merge(&plan, &done, Precision::Sentence);
@@ -807,13 +808,99 @@ fn no_real_word_is_lost_whatever_the_timing_error() {
                 "case {case}: {w} at {t} lost: {words:?}\n{got}"
             );
         }
-        if got.chars().count() > words.len() {
+        // 并成的词跨进重叠区的，对面只听到后半个，没有标
+        if case % 2 == 0 && got.chars().count() > words.len() {
             assert!(all.segments.iter().any(|s| s.seam), "case {case}: {got}");
         }
         for k in 0..2 {
             let part = merge(&plan, &done[..k], Precision::Sentence);
             assert!(all.segments.starts_with(&part.segments), "case {case}");
         }
+    }
+}
+
+/// 两片听到的一样、拆词不同：只留一份，不标切点。
+#[test]
+fn the_same_words_split_differently_are_kept_once() {
+    let (plan, cut, next) = one_cut();
+    for (a, b, want) in [
+        (&["3.", "5元"][..], &["3.5", "元"][..], "3.5元"),
+        (&["¥3.", "5元"], &["¥", "3.5", "元"], "¥3.5元"),
+        (&["3.5", "%的"], &["3.", "5%", "的"], "3.5%的"),
+        (&["1,", "000人"], &["1,000", "人"], "1,000人"),
+        (&["第3", "5页"], &["第", "35", "页"], "第35页"),
+        (&["三", "十人"], &["三十", "人"], "三十人"),
+        (&["知道"], &["知", "道"], "知道"),
+        (&["不知", "道"], &["不", "知道"], "不知道"),
+        (&["不", "知", "道"], &["不知道"], "不知道"),
+        (&["用Rust", "写"], &["用", "Rust写"], "用Rust写"),
+        (&["web", "site"], &["website"], "website"),
+    ] {
+        for (a, b) in [(a, b), (b, a)] {
+            for shift in (0..=600).step_by(100) {
+                for late in [0, 80] {
+                    let heard = |words: &[&'static str], from: u64, tail: &'static str| {
+                        // 按字数分 240 毫秒，词从它的头一个字起
+                        let total = words.concat().chars().count() as u64;
+                        let start = cut - 450 + shift - from;
+                        let mut chars = 0;
+                        let words = words.iter().map(|w| {
+                            chars += w.chars().count() as u64;
+                            let before = chars - w.chars().count() as u64;
+                            (start + 100 + before * 240 / total, *w)
+                        });
+                        let mut words: Vec<_> = [(start, "共")].into_iter().chain(words).collect();
+                        words.push((start + 360, tail));
+                        raw(&words)
+                    };
+                    let done = [heard(a, 0, "吧"), heard(b, next - late, "吧。")];
+                    let all = merge(&plan, &done, Precision::Sentence);
+                    let text = joined(&all);
+                    assert_eq!(
+                        text.trim_end_matches('。'),
+                        format!("共{want}吧"),
+                        "{a:?} {b:?} {shift} {late}"
+                    );
+                    assert!(all.segments.iter().all(|s| !s.seam), "{a:?} {b:?}");
+                }
+            }
+        }
+    }
+}
+
+/// 拼起来一样、却不是同一声的，一个字不删。
+#[test]
+fn words_said_again_are_kept_however_they_are_split() {
+    let (plan, cut, next) = one_cut();
+    for (left, right, want) in [
+        // 后一片没听到第二个「个」：前一片的「个」晚得多，不是「那个」里的
+        (
+            vec![(cut - 400, "那"), (cut + 300, "个")],
+            vec![(cut - 400, "那个"), (cut - 200, "人")],
+            "那个那个人",
+        ),
+        // 切在同一处的只能一组对一组：第二组差得太多
+        (
+            vec![(cut - 200, "不"), (cut - 100, "去")],
+            vec![(cut - 200, "不"), (cut + 300, "去")],
+            "不去去",
+        ),
+        // 两个数不是一个数
+        (
+            vec![(cut - 200, "3、"), (cut - 100, "5")],
+            vec![(cut - 200, "35")],
+            "3、5 35",
+        ),
+        // 说了两遍，两片拆得不同
+        (
+            vec![(cut - 300, "不去"), (cut - 60, "不"), (cut + 60, "去")],
+            vec![(cut - 300, "不"), (cut - 180, "去"), (cut - 60, "不去")],
+            "不去不去",
+        ),
+    ] {
+        let right: Vec<_> = right.into_iter().map(|(t, w)| (t - next, w)).collect();
+        let all = merge(&plan, &[raw(&left), raw(&right)], Precision::Sentence);
+        assert_eq!(joined(&all), want);
     }
 }
 

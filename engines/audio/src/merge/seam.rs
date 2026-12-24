@@ -3,7 +3,7 @@ use super::{
     number::{closes, fuses, opens, parts, spell},
 };
 use engine_core::find::{normalize, wide};
-use std::slice;
+use std::{ops::Range, slice};
 
 /// 对齐用的一组词：一个数拆成几个词的（「3.」「5」）并成一组，要留一起留、要去一起去；别的一个词一组。
 struct Group<'a> {
@@ -137,11 +137,11 @@ pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
     };
     // 两边都有没对上的同一个字，可能是同一声，也标。
     let lone_l: Vec<_> = (0..l.len())
-        .filter(|i| pairs.iter().all(|p| p.0 != *i))
+        .filter(|i| pairs.iter().all(|p| !p.0.contains(i)))
         .map(|i| &l[i].key)
         .collect();
     let lone_r: Vec<_> = (0..r.len())
-        .filter(|j| pairs.iter().all(|p| p.1 != *j))
+        .filter(|j| pairs.iter().all(|p| !p.1.contains(j)))
         .map(|j| &r[j].key)
         .collect();
     let mut placed = left.last().map(|t| Placed {
@@ -181,9 +181,10 @@ pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
         left.extend(tokens);
     };
     let (mut i, mut j) = (0, 0);
-    for (a, b) in pairs.iter().copied().chain([(l.len(), r.len())]) {
-        let clash = i < a && j < b;
-        for (run, is_left) in [(&l[i..a], true), (&r[j..b], false)] {
+    let end = (l.len()..l.len(), r.len()..r.len());
+    for (a, b) in pairs.iter().cloned().chain([end]) {
+        let clash = i < a.start && j < b.start;
+        for (run, is_left) in [(&l[i..a.start], true), (&r[j..b.start], false)] {
             for group in run {
                 let lone = lone_l.contains(&&group.key) && lone_r.contains(&&group.key);
                 let mut tokens = group.tokens.to_vec();
@@ -193,54 +194,101 @@ pub(super) fn words(left: &mut Vec<Token>, right: &mut Vec<Token>, cut: Frame) {
                 push(tokens, is_left, None, clash);
             }
         }
-        if a < l.len() {
-            let (a, b) = (l[a].tokens, r[b].tokens);
+        (i, j) = (a.end, b.end);
+        if !a.is_empty() {
+            let tokens = |run: &[Group]| run.iter().flat_map(|g| g.tokens).cloned().collect();
+            let (a, b): (Vec<Token>, Vec<Token>) = (tokens(&l[a]), tokens(&r[b]));
             let is_left = a[0].start / 2 + b[0].start / 2 < cut;
-            let seam = a.iter().chain(b).any(|t| t.seam);
-            let (kept, other) = if is_left { (a, b) } else { (b, a) };
-            let mut tokens = kept.to_vec();
+            let seam = a.iter().chain(&b).any(|t| t.seam);
+            let spaced = [&a, &b].iter().any(|t| t.last().is_some_and(blank));
+            let (mut tokens, other) = if is_left { (a, b) } else { (b, a) };
             // 哪边后面有空格就留着：「3. 」「5」是两个数，不能连成 3.5。
             if let Some(last) = tokens.last_mut() {
-                last.spaced |= !blank(last) && [a, b].iter().any(|t| t.last().is_some_and(blank));
+                last.spaced |= !blank(last) && spaced;
             }
             for token in &mut tokens {
                 token.seam = seam;
             }
-            push(tokens, is_left, Some(written(other)), false);
+            push(tokens, is_left, Some(written(&other)), false);
         }
-        (i, j) = (a + 1, b + 1);
     }
     for token in right.drain(..) {
         push(vec![token], false, None, false);
     }
 }
 
-/// 顺序对齐，先对上的最多，再时间差最小。
-fn aligned(l: &[Group], r: &[Group], tolerance: Frame) -> Vec<(usize, usize)> {
-    let width = r.len() + 1;
-    let mut dp = vec![(0usize, 0i64); (l.len() + 1) * width];
-    let matched = |dp: &[(usize, i64)], i: usize, j: usize| {
-        let (a, b) = (&l[i].tokens[0], &r[j].tokens[0]);
-        let apart = a.start.abs_diff(b.start);
-        let same = !l[i].key.is_empty() && l[i].key == r[j].key && a.speaker == b.speaker;
-        (same && apart <= tolerance).then(|| {
-            let (n, error) = dp[(i + 1) * width + j + 1];
-            (n + 1, error - apart as i64)
+/// 连着的几组拼起来，和里面每一组从第几个字节起。两个数之间隔开：「3、」「5」不是「35」。
+fn spelled(run: &[Group]) -> (String, Vec<usize>) {
+    let mut text = String::new();
+    let starts = run
+        .iter()
+        .map(|g| {
+            let number = |c: Option<char>| c.is_some_and(|c| !c.is_alphabetic());
+            if number(text.chars().next_back()) && number(g.key.chars().next()) {
+                text.push(' ');
+            }
+            text.push_str(&g.key);
+            text.len() - g.key.len()
         })
+        .collect();
+    (text, starts)
+}
+
+/// 两截是不是同一声：文字一样、起点差在 `tolerance` 内，差多少。一边几组对另一边几组的，只认拆法不同、
+/// 没有哪一刀切在同一处的（切得一样的本来就能一组对一组），每一刀也要落在对面那一组的时间里。
+fn same(l: &[Group], r: &[Group], tolerance: Frame) -> Option<Frame> {
+    let first = |g: &Group| g.tokens[0].start;
+    let speaker = l[0].tokens[0].speaker;
+    let whole = |g: &Group| !g.key.is_empty() && g.tokens[0].speaker == speaker;
+    let apart = first(&l[0]).abs_diff(first(&r[0]));
+    if apart > tolerance || !l.iter().chain(r).all(whole) {
+        return None;
+    }
+    let ((a, a_starts), (b, b_starts)) = (spelled(l), spelled(r));
+    let inside = |run: &[Group], starts: &[usize], other: &[Group], cuts: &[usize]| {
+        run.iter().zip(starts).skip(1).all(|(group, start)| {
+            let at = cuts.partition_point(|c| c <= start) - 1;
+            let end = other[at].tokens.last().map_or(0, |t| t.end);
+            cuts[at] != *start && first(group) <= end + tolerance
+        })
+    };
+    (a == b && inside(l, &a_starts, r, &b_starts) && inside(r, &b_starts, l, &a_starts))
+        .then_some(apart)
+}
+
+/// 对上的一处：前一片第几组到第几组、后一片第几组到第几组。
+type Pair = (Range<usize>, Range<usize>);
+
+/// 顺序对齐，先对上的组最多，再拆得最细，再时间差最小。两边拆词不同的，连着几组对连着几组。
+fn aligned(l: &[Group], r: &[Group], tolerance: Frame) -> Vec<Pair> {
+    // 一处最多几组。
+    const MOST: usize = 3;
+    let width = r.len() + 1;
+    let mut dp = vec![(0usize, 0usize, 0i64); (l.len() + 1) * width];
+    let matched = |dp: &[(usize, usize, i64)], i: usize, j: usize| {
+        (i + 1..=l.len().min(i + MOST))
+            .flat_map(|a| (j + 1..=r.len().min(j + MOST)).map(move |b| (a, b)))
+            .filter_map(|(a, b)| {
+                let apart = same(&l[i..a], &r[j..b], tolerance)?;
+                let (groups, pairs, error) = dp[a * width + b];
+                let score = (groups + a - i + b - j, pairs + 1, error - apart as i64);
+                Some((score, (i..a, j..b)))
+            })
+            .max_by_key(|(score, _)| *score)
     };
     for i in (0..l.len()).rev() {
         for j in (0..r.len()).rev() {
             let skip = dp[(i + 1) * width + j].max(dp[i * width + j + 1]);
-            dp[i * width + j] = matched(&dp, i, j).map_or(skip, |m| m.max(skip));
+            dp[i * width + j] = matched(&dp, i, j).map_or(skip, |m| m.0.max(skip));
         }
     }
     let mut pairs = Vec::new();
     let (mut i, mut j) = (0, 0);
     while i < l.len() && j < r.len() {
         let best = dp[i * width + j];
-        if matched(&dp, i, j) == Some(best) {
-            pairs.push((i, j));
-            (i, j) = (i + 1, j + 1);
+        if let Some((_, pair)) = matched(&dp, i, j).filter(|m| m.0 == best) {
+            (i, j) = (pair.0.end, pair.1.end);
+            pairs.push(pair);
         } else if dp[(i + 1) * width + j] == best {
             i += 1;
         } else {
