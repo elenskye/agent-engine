@@ -2,7 +2,7 @@
 
 更新于 2026-12-23。发着的是 **1.7.0**（tag `v1.7.0`，88 个工具）：图片引擎、音频引擎、三家 Office 接图片、Excel 和 PDF 的改工具瘦身。没有在做的版本。
 
-两家 App 还没接 1.7.0，由它们各自的会话做：要改什么见 `docs/plans/1.7.0-apps.md` 和 `CHANGELOG.md` 1.7.0「App 升级要改什么」。
+Pith 已接好 1.7.0（没装正式版，等 Pomelo 一起），Pomelo 还没接，由它的会话做：要改什么见 `docs/plans/1.7.0-apps.md` 和 `CHANGELOG.md` 1.7.0「App 升级要改什么」。
 
 ## 测试
 
