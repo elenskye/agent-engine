@@ -118,6 +118,25 @@ fn describe(v: &Value) -> String {
     format!("{v:?}")
 }
 
+/// 1900-03-01 之前的 ISO 日期（`parse_date` 不认）自己数：1 月 1 日是第 1 天，前一天是 0，2 月有 29 天。
+fn early(s: &str) -> Option<f64> {
+    let (date, time) = s.trim().split_once('T').unwrap_or((s.trim(), ""));
+    let date: Vec<u32> = date.split('-').flat_map(str::parse).collect();
+    let day = match date[..] {
+        [1899, 12, 31] => 0,
+        [1900, 1, d @ 1..=31] => d,
+        [1900, 2, d @ 1..=29] => 31 + d,
+        _ => return None,
+    };
+    let clock = time.split(['Z', '+']).next()?;
+    let parts = clock.split(':').flat_map(str::parse::<f64>);
+    let time: f64 = parts
+        .zip([24.0, 1440.0, 86_400.0])
+        .map(|(x, n)| x / n)
+        .sum();
+    Some(f64::from(day) + time)
+}
+
 /// 同一个值：数字、日期、百分比按数比（类型可以不同，日期格式的认法两边可能不一样），文字逐字比。
 fn same(ours: &Value, theirs: &Data, date1904: bool) -> bool {
     let our_number = match ours {
@@ -133,7 +152,7 @@ fn same(ours: &Value, theirs: &Data, date1904: bool) -> bool {
         Data::Int(i) => our_number.is_some_and(|x| close(x, *i as f64)),
         Data::Float(f) => our_number.is_some_and(|x| close(x, *f)),
         Data::DateTime(d) => our_number.is_some_and(|x| close(x, d.as_f64())),
-        Data::DateTimeIso(s) => match (ours, parse_date(s)) {
+        Data::DateTimeIso(s) => match (ours, parse_date(s).or_else(|| early(s))) {
             (Value::Date { serial, .. }, Some(t)) => close(*serial, t),
             _ => false,
         },

@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::flow::{Flow, Scanned};
 use crate::formula::{no_prefix, translate};
 use crate::pkg::{Limited, Rel, dir_of, is_too_large, parse_rels, rels_of};
-use crate::value::{Cell, NumKind, OFFSET_1904, Value, builtin_kind, code_kind, parse_date};
+use crate::value::{Cell, NumKind, OFFSET_1904, Value, builtin_kind, code_kind, iso_serial};
 use crate::xml::{attr, ooxml_unescape, unescape_text};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -1279,7 +1279,7 @@ fn value_of(c: &RawCell, ctx: &Ctx) -> Value {
         }
         Some("e") => Value::Error(v.trim().to_string()),
         Some("b") => Value::Bool(matches!(v.trim(), "1" | "true" | "TRUE")),
-        Some("d") => match parse_date(v) {
+        Some("d") => match iso_serial(v) {
             Some(serial) => Value::Date {
                 serial,
                 time_only: matches!(ctx.styles.kind(c.s), NumKind::Date { time_only: true }),

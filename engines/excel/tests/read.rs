@@ -308,6 +308,39 @@ fn limits_and_cancel() {
     assert_eq!((s.last_row(), s.last_col()), (3000, 5));
 }
 
+/// `t="d"` 的 ISO 日期：1900-03-01 之前的也是日期，独立核对也认。
+#[test]
+fn early_iso_dates_are_dates() {
+    let days = [
+        ("1899-12-31T06:00:00.000", 0.25),
+        ("1900-01-01", 1.0),
+        ("1900-02-28T12:00:00Z", 59.5),
+        ("1900-02-29T00:00:00", 60.0),
+        ("1900-03-01T06:00:00+08:00", 61.25),
+        ("2026-10-01", 46296.0),
+    ];
+    let rows: String = (1..)
+        .zip(&days)
+        .map(|(r, (iso, _))| format!(r#"<row r="{r}"><c r="A{r}" t="d"><v>{iso}</v></c></row>"#))
+        .collect();
+    let xml = format!(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#
+    );
+    let data = common::zip::with_part(&samples::platform_xlsx(), "xl/worksheets/sheet1.xml", &xml);
+    let book = open(&data);
+    let s = book.sheet("").unwrap();
+    for (r, &(iso, serial)) in (1..).zip(&days) {
+        let time_only = false;
+        let want = Value::Date { serial, time_only };
+        assert_eq!(value(&s, &format!("A{r}")), want, "{iso}");
+    }
+    assert_eq!(text(&s, "A1"), "06:00");
+    assert_eq!(text(&s, "A2"), "1900-01-01");
+    assert_eq!(text(&s, "A4"), "1900-02-29");
+    let problems = against_calamine(&data, &book).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
 #[test]
 fn every_cell_matches_calamine() {
     for s in samples::all()
