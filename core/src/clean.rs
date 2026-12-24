@@ -10,6 +10,10 @@
 //! | 已发版本的中间产物 | `local/runs/v<版本>/`，且 Git 里有 tag `v<版本>` | 进废纸篓 |
 //! | 可重装的依赖和输出 | `node_modules`、`web/dist`、`samples/out`、`output/playwright`、`.playwright-cli` | 直接删 |
 //! | 引擎留下的临时目录 | 系统临时目录里 `engine-` 开头、一天没动过的 | 直接删 |
+//! | 测试程序的识别缓存 | `~/Library/Caches/<测试名>-<16 位十六进制>/`，里面只有 `com.apple.e5rt.e5bundlecache` 的 | 清整个 `target/` 时一起直接删 |
+//!
+//! 识别缓存：macOS 按程序名存编好的识别模型，`target/` 重编出的同名测试程序用旧缓存会认不了字。
+//! `<测试名>` 是本工作区各包的 `tests/*.rs` 文件名、包名和 bin 名（`-` 换 `_`）。
 //!
 //! 引擎目录里的东西都要 Git 不收（`git check-ignore`）才清。`local/` 里除了 `tmp/`、`runs/` 和缓存，
 //! 一律不动：真实样本副本、引擎带的大文件（如 `local/pdf/pdfium/`）放在那里。
@@ -59,6 +63,7 @@ pub enum Kind {
     Runs,
     Reinstall,
     TempLeftover,
+    ModelCache,
 }
 
 impl Kind {
@@ -70,6 +75,7 @@ impl Kind {
             Self::Runs => "已发版本的中间产物",
             Self::Reinstall => "可重装的依赖和输出",
             Self::TempLeftover => "引擎留下的临时目录",
+            Self::ModelCache => "测试程序的识别缓存",
         }
     }
 }
@@ -117,6 +123,8 @@ pub struct Options {
     pub temp_age: Duration,
     /// 系统临时目录；`None` 不扫。
     pub temp_dir: Option<PathBuf>,
+    /// 识别模型缓存所在的目录（`~/Library/Caches`）；`None` 不扫。
+    pub cache_dir: Option<PathBuf>,
     /// 废纸篓。默认 `~/.Trash`。
     pub trash: PathBuf,
     /// 已发的版本（`v0.7.0` 这样）；`None` 时问 Git 的 tag。测试用。
@@ -131,12 +139,14 @@ impl Default for Options {
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(3);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         Self {
             target_limit: gb * 1024 * 1024 * 1024,
             temp_age: Duration::from_secs(24 * 60 * 60),
             temp_dir: Some(std::env::temp_dir()),
-            trash: std::env::var_os("HOME")
-                .map(|home| PathBuf::from(home).join(".Trash"))
+            cache_dir: home.as_ref().map(|home| home.join("Library/Caches")),
+            trash: home
+                .map(|home| home.join(".Trash"))
                 .unwrap_or_else(|| PathBuf::from(".Trash")),
             released: None,
             busy: None,
@@ -145,6 +155,7 @@ impl Default for Options {
 }
 
 const CACHE_NAMES: &[&str] = &["swift-cache", "__pycache__", ".pytest_cache", ".build"];
+const MODEL_CACHE: &str = "com.apple.e5rt.e5bundlecache";
 const REINSTALL: &[&str] = &[
     "node_modules",
     "web/node_modules",
@@ -176,7 +187,8 @@ pub fn plan(root: &Path, tier: Tier, opts: &Options) -> io::Result<Plan> {
             .is_ok_and(|s| s.success())
     };
     let add = |plan: &mut Plan, path: PathBuf, kind: Kind, action: Action, bytes: Option<u64>| {
-        if kind != Kind::Target && !ignored(&path) {
+        // 识别缓存在仓库外面，Git 管不着
+        if !matches!(kind, Kind::Target | Kind::ModelCache) && !ignored(&path) {
             plan.notes
                 .push(format!("{}：Git 收着，不清", rel(&root, &path)));
             return;
@@ -215,6 +227,11 @@ pub fn plan(root: &Path, tier: Tier, opts: &Options) -> io::Result<Plan> {
                 Action::Delete,
                 total,
             );
+            if let Some(dir) = &opts.cache_dir {
+                for cache in model_caches(dir, &test_names(&root)) {
+                    add(&mut plan, cache, Kind::ModelCache, Action::Delete, None);
+                }
+            }
         } else if tier == Tier::Release {
             for entry in children(&target) {
                 let name = file_name(&entry);
@@ -435,19 +452,60 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// 仓库根和工作区里的各个包（`core/`、`engines/*/`）：可重装的输出在各包自己的目录里。
+/// 仓库根和工作区里的各个包（`core/`、`cli/`、`engines/*/`）。
 fn members(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![root.to_path_buf()];
-    let core = root.join("core");
-    if core.join("Cargo.toml").is_file() {
-        out.push(core);
-    }
     out.extend(
-        children(&root.join("engines"))
+        [root.join("core"), root.join("cli")]
             .into_iter()
+            .chain(children(&root.join("engines")))
             .filter(|p| p.join("Cargo.toml").is_file()),
     );
     out
+}
+
+/// 工作区的测试程序会叫什么（不带哈希）。
+fn test_names(root: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for base in members(root) {
+        for file in children(&base.join("tests")) {
+            if file.extension().is_some_and(|e| e == "rs") {
+                names.extend(
+                    file.file_stem()
+                        .map(|n| n.to_string_lossy().replace('-', "_")),
+                );
+            }
+        }
+        let manifest = std::fs::read_to_string(base.join("Cargo.toml")).unwrap_or_default();
+        let mut wanted = false;
+        for line in manifest.lines().map(str::trim) {
+            if line.starts_with('[') {
+                wanted = matches!(line, "[package]" | "[[bin]]");
+            } else if wanted && let Some(name) = line.strip_prefix("name = ") {
+                names.insert(name.trim_matches('"').replace('-', "_"));
+            }
+        }
+    }
+    names
+}
+
+/// `dir`（`~/Library/Caches`）里本工作区测试程序的识别缓存。
+/// 名字很普通（`find`、`tools`……），所以名字、哈希、里面只有识别缓存三样都要对上。
+fn model_caches(dir: &Path, names: &BTreeSet<String>) -> Vec<PathBuf> {
+    children(dir)
+        .into_iter()
+        .filter(|path| {
+            file_name(path)
+                .rsplit_once('-')
+                .is_some_and(|(name, hash)| {
+                    names.contains(name)
+                        && hash.len() == 16
+                        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+                && matches!(children(path).as_slice(), [only] if file_name(only) == MODEL_CACHE)
+        })
+        .collect()
 }
 
 fn children(dir: &Path) -> Vec<PathBuf> {

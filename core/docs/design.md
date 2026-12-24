@@ -188,7 +188,7 @@ App 给模型用的工具不编进去，而是起装好的 `engine`：
 
 ## 10. 清理（feature `clean`，`engine-clean`）
 
-三档清什么见根 `CLAUDE.md`「五」「清理」，逐类的目录名见 `core/src/clean.rs` 开头。开发用的工具，App 不开这个 feature。默认只列，`--yes` 才动手；`--all` 是 `--release` 加整个 `target/`。`target/` 以外的每一项都要 `git check-ignore` 认是 Git 不收的；有程序从 `target/` 里跑着就不清。根上的 `scripts/clean.sh` 按版本和源码指纹决定要不要重装 `engine-clean`。
+三档清什么见根 `CLAUDE.md`「五」「清理」，逐类的目录名见 `core/src/clean.rs` 开头。开发用的工具，App 不开这个 feature。默认只列，`--yes` 才动手；`--all` 是 `--release` 加整个 `target/`。仓库里 `target/` 以外的每一项都要 `git check-ignore` 认是 Git 不收的；有程序从 `target/` 里跑着就不清。根上的 `scripts/clean.sh` 按版本和源码指纹决定要不要重装 `engine-clean`。
 
 ## 11. 段落的稳定编号（`stable_id`）
 

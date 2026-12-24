@@ -69,6 +69,7 @@ fn opts(root: &Path) -> Options {
         target_limit: 50_000,
         temp_age: Duration::from_secs(3600),
         temp_dir: None,
+        cache_dir: None,
         trash: root.parent().unwrap().join("Trash"),
         released: Some(BTreeSet::from(["v0.1.0".to_string()])),
         busy: Some(|_| false),
@@ -241,6 +242,99 @@ fn hard_links_count_once_like_du() {
     let one = clean::size(&dir.path().join("a"));
     fs::hard_link(dir.path().join("a/big"), dir.path().join("a/link")).unwrap();
     assert_eq!(clean::size(&dir.path().join("a")), one);
+}
+
+#[test]
+fn a_whole_target_takes_its_tests_recognition_caches_along() {
+    const MODEL: &str = "com.apple.e5rt.e5bundlecache";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("agent-engine");
+    engine(&root);
+    for (path, text) in [
+        ("tests/find.rs", ""),
+        ("engines/pdf/tests/tools.rs", ""),
+        (
+            "engines/pdf/Cargo.toml",
+            "[package]\nname = \"engine-pdf\"\n[[example]]\nname = \"demo\"\n",
+        ),
+        (
+            "cli/Cargo.toml",
+            "[package]\nname = \"engine-cli\"\n\n[[bin]]\nname = \"engine\"\n",
+        ),
+    ] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), text).unwrap();
+    }
+    let caches = dir.path().join("Caches");
+    let ours = [
+        "engine-0123456789abcdef",
+        "engine_pdf-0123456789abcdef",
+        "engine_x-0123456789abcdef",
+        "find-0123456789abcdef",
+        "tools-fedcba9876543210",
+    ];
+    let theirs = [
+        "pith_lib-0123456789abcdef", // 别家的
+        "demo-0123456789abcdef",     // 不是测试目标
+        "read-0123456789abcdef",     // 这个仓库没有 tests/read.rs
+        "engine",                    // 没有哈希后缀：装好的程序
+        "engine-pdf",
+        "find-0123456789abcde",  // 不够 16 位
+        "find-0123456789abcdeg", // 不是十六进制
+    ];
+    for name in ours.iter().chain(&theirs) {
+        write(&caches.join(name).join(MODEL).join("m"), 1_000);
+    }
+    // 目录里还有别的、什么都没有：不认
+    write(
+        &caches.join("find-1111111111111111").join(MODEL).join("m"),
+        1,
+    );
+    write(&caches.join("find-1111111111111111/Cache.db"), 1);
+    fs::create_dir_all(caches.join("find-2222222222222222")).unwrap();
+
+    let o = Options {
+        cache_dir: Some(caches.clone()),
+        ..opts(&root)
+    };
+    let found = |tier: Tier, o: &Options| -> Vec<String> {
+        clean::plan(&root, tier, o)
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.kind == Kind::ModelCache)
+            .map(|i| file_name(&i.path))
+            .collect()
+    };
+    assert_eq!(found(Tier::All, &o), ours);
+    assert_eq!(found(Tier::Start, &o), ours);
+    // 不清整个 target/ 就不动
+    assert!(found(Tier::Round, &o).is_empty());
+    assert!(found(Tier::Release, &o).is_empty());
+    let roomy = Options {
+        target_limit: 10_000_000,
+        ..o.clone()
+    };
+    assert!(found(Tier::Start, &roomy).is_empty());
+    let busy = Options {
+        busy: Some(|_| true),
+        ..o.clone()
+    };
+    assert!(found(Tier::All, &busy).is_empty());
+
+    let applied = clean::apply(&clean::plan(&root, Tier::All, &o).unwrap(), &o);
+    assert!(applied.failed.is_empty(), "{:?}", applied.failed);
+    for name in ours {
+        assert!(!caches.join(name).exists(), "{name}");
+    }
+    for name in theirs {
+        assert!(caches.join(name).join(MODEL).exists(), "{name}");
+    }
+    assert!(caches.join("find-1111111111111111/Cache.db").exists());
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap().to_string_lossy().into_owned()
 }
 
 #[test]
