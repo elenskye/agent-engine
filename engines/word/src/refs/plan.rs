@@ -36,6 +36,9 @@ fn br(why: impl Into<String>) -> Fail {
     Fail::Op("bad_range", why.into())
 }
 
+/// 一个部件里的一处替换：（部件，换哪几个字节，换成什么）
+pub(crate) type PartPiece = (String, (usize, usize), String);
+
 /// 想好的一处
 pub(crate) struct Plan {
     pub(crate) op: usize,
@@ -2002,11 +2005,8 @@ impl<'a> Cx<'a> {
 
     // ---------- 样式、关系 ----------
 
-    /// 要补的「超链接」样式：（部件，换哪几个字节，换成什么）
-    pub(crate) fn style_piece(
-        &self,
-        plans: &[Plan],
-    ) -> Result<Option<(String, (usize, usize), String)>> {
+    /// 要补的「超链接」样式
+    pub(crate) fn style_piece(&self, plans: &[Plan]) -> Result<Option<PartPiece>> {
         let Some((part, id, w, based)) = &self.new_style else {
             return Ok(None);
         };
