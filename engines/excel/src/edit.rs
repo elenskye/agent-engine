@@ -175,13 +175,6 @@ pub struct NewSheet {
     pub rows: Vec<Vec<String>>,
 }
 
-/// `excel_create` 的请求（只为调用方存请求、再交一次；`create` 仍收 `&[NewSheet]`）。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct CreateRequest {
-    pub name: String,
-    pub sheets: Vec<NewSheet>,
-}
-
 /// 改文件的结果。`preview`、`rejected`、`warnings` 给模型看，`items` 给 App 做确认卡片（`docs/decisions.md`「给确认卡片的 `items`」）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EditResult {

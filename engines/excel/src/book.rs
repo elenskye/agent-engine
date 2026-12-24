@@ -260,12 +260,6 @@ impl Sheet {
             .unwrap_or(0)
     }
 
-    pub fn col_hidden(&self, col: u32) -> bool {
-        self.hidden_cols
-            .iter()
-            .any(|(a, b)| (*a..=*b).contains(&col))
-    }
-
     /// 合并在别的格子里（不是左上角那格）时，交回它所在的合并范围。
     pub fn merged_into(&self, col: u32, row: u32) -> Option<Area> {
         self.merged

@@ -93,7 +93,8 @@ fn how_sheets_look() {
         ["项目", "金额", "日期", "备注"]
     );
     assert_eq!(data.row(4).unwrap().label().as_deref(), Some("房租"));
-    assert!(data.row(6).unwrap().hidden && data.col_hidden(4) && !data.col_hidden(3));
+    assert!(data.row(6).unwrap().hidden);
+    assert_eq!(data.hidden_cols, [(4, 4)]);
     assert_eq!(data.merged_into(3, 8), Some(Area::parse("C7:C8").unwrap()));
     assert_eq!(data.merged_into(3, 7), None); // 左上角那格自己
     assert_eq!(text(data, "C9"), "='Bob''s 表'!B2（结果 7）");
