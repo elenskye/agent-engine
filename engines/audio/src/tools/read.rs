@@ -1,4 +1,4 @@
-use super::{Audio, Input, bad, error, rounded_end, times, track};
+use super::{Audio, Input, bad, error, overlaps, rounded_end, times, track};
 use crate::{
     Error, decode,
     limits::{MAX_FILE_BYTES, READ_CHARS},
@@ -68,9 +68,7 @@ impl Filter {
 
     fn matches(&self, s: &Segment) -> bool {
         self.segments.is_none_or(|r| r[0] <= s.n && s.n <= r[1])
-            && self.time[0]
-                .is_none_or(|a| s.end_ms > a || s.start_ms == s.end_ms && s.start_ms == a)
-            && self.time[1].is_none_or(|b| s.start_ms < b)
+            && overlaps(s.start_ms, s.end_ms, self.time)
             && self
                 .speaker
                 .as_ref()

@@ -1,4 +1,4 @@
-use super::{Audio, bad, read, times};
+use super::{Audio, bad, overlaps, read, times};
 use crate::{time, transcript::Segment};
 use engine_core::{
     call::{Ctx, Output, Quote, ToolError},
@@ -41,7 +41,7 @@ fn word_times(s: &Segment, range: Range<usize>) -> Vec<[u64; 2]> {
 }
 
 /// 只留和所问时间有重叠的字；没有逐字时间的整段留着。
-fn clipped(s: &Segment, from: Option<u64>, to: Option<u64>) -> Segment {
+fn clipped(s: &Segment, time: [Option<u64>; 2]) -> Segment {
     let mut s = s.clone();
     if s.words.is_empty() {
         return s;
@@ -52,10 +52,8 @@ fn clipped(s: &Segment, from: Option<u64>, to: Option<u64>) -> Segment {
         w.end_ms.get_or_insert(next);
         next = w.start_ms;
     }
-    s.words.retain(|w| {
-        from.is_none_or(|a| w.end_ms > Some(a) || w.start_ms >= a)
-            && to.is_none_or(|b| w.start_ms < b)
-    });
+    s.words
+        .retain(|w| overlaps(w.start_ms, w.end_ms.unwrap_or(w.start_ms), time));
     s.text = s.words.iter().map(|w| w.text.as_str()).collect();
     s
 }
@@ -124,8 +122,8 @@ pub(super) fn run(
     }
     let (doc, selected) = read::selected(audio, args, ctx)?;
     // 段和所问时间有重叠就选中了，命中处不一定在里面：按时间问时找全了再筛、再计数。
-    let [from, to] = times(args)?;
-    let timed = from.is_some() || to.is_some();
+    let time = times(args)?;
+    let timed = time.iter().any(Option::is_some);
     let all = Query {
         max_hits: if timed { usize::MAX } else { query.max_hits },
         ..query.clone()
@@ -134,10 +132,8 @@ pub(super) fn run(
         if timed {
             // 至少有一个字在里面：只落在两个字中间的停顿里不算。
             found.hits.retain(|hit| {
-                hit.location.words.iter().any(|&[start, end]| {
-                    from.is_none_or(|a| end > a || start == end && start == a)
-                        && to.is_none_or(|b| start < b)
-                })
+                let mut words = hit.location.words.iter();
+                words.any(|&[start, end]| overlaps(start, end, time))
             });
             found.total = found.hits.len();
         }
@@ -160,7 +156,7 @@ pub(super) fn run(
         for &i in &selected {
             ctx.cancel.check()?;
             let mut finder = Finder::new(&all);
-            let segment = clipped(&doc.segments[i], from, to);
+            let segment = clipped(&doc.segments[i], time);
             scan_run(&mut finder, &[segment], doc.source);
             let mut unit = finder.finish();
             within(&mut unit);

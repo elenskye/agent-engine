@@ -1304,6 +1304,30 @@ fn a_subtitle_missing_a_blank_line_keeps_both_cues() {
     assert_eq!(out.data["segments"][0]["text"], "hello");
 }
 
+/// 和 engine-txt 按时间读字幕同一条规矩（`zero_length_cues_count_at_the_start`）。
+#[test]
+fn zero_length_cues_count_at_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("points.vtt");
+    fs::write(
+        &file,
+        "WEBVTT\n\n00:01.500 --> 00:01.800\n河一\n\n00:05.000 --> 00:06.000\n河二\n\n\
+         00:01.000 --> 00:01.000\n河三\n\n00:02.000 --> 00:02.000\n河四\n",
+    )
+    .unwrap();
+    let cancel = Cancel::new();
+    let ctx = LocalHost { yes: false }.ctx(&cancel);
+    for (start, end, total) in [("1", "2", 2), ("2", "3", 1), ("0", "1", 0)] {
+        let args = json!({"file":file,"start":start,"end":end});
+        let read = tools::call("audio_read", &args, &ctx).unwrap();
+        assert_eq!(read.data["total"], total, "{args}");
+        let mut args = args;
+        args["query"] = json!("河");
+        let found = tools::call("audio_find", &args, &ctx).unwrap();
+        assert_eq!(found.data["total"], total, "{args}");
+    }
+}
+
 /// 按词退回时每段都有命中：只留要的几处，总数照旧数全。
 #[test]
 fn timed_word_hits_stop_at_the_limit_but_count_on() {

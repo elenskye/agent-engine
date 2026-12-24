@@ -312,6 +312,11 @@ pub(crate) fn time(s: &str) -> Option<u64> {
         .checked_add(ms)
 }
 
+/// `[start, end)` 这一条在不在所问的 `[from, to)` 里：起止相同的当一个时间点，算起点、不算终点。
+pub(crate) fn overlaps(start: u64, end: u64, from: u64, to: u64) -> bool {
+    start < to && (end > from || start >= from)
+}
+
 /// 去掉样式标记，留下字和换行；遇到说话人标记时交给调用方处理。
 fn clean(
     s: &str,

@@ -266,6 +266,23 @@ fn markdown_sections_and_raw_markup() {
 }
 
 #[test]
+fn a_zero_length_cue_is_edited_at_its_start() {
+    let srt = "1\n00:00:01,000 --> 00:00:01,000\n河\n\n2\n00:00:02,000 --> 00:00:02,000\n河\n";
+    let r = run(
+        "a.srt",
+        srt.as_bytes(),
+        vec![TextEdit {
+            time: Some("00:00:01-00:00:02".into()),
+            ..change("河", "江")
+        }],
+    );
+    assert_eq!(
+        String::from_utf8(r.bytes.unwrap()).unwrap(),
+        srt.replacen('河', "江", 1)
+    );
+}
+
+#[test]
 fn subtitles_by_cue() {
     let srt = "1\n00:00:01,000 --> 00:00:02,000\n河\n\n2\n00:00:03,000 --> 00:00:04,000\n河\n";
     let r = run(

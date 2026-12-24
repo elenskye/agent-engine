@@ -100,6 +100,38 @@ fn subtitles_by_time() {
     );
 }
 
+/// 起止相同的字幕当一个时间点：算起点，不算终点；没按时间排的也一样。
+#[test]
+fn zero_length_cues_count_at_the_start() {
+    let srt = "1\n00:00:01,500 --> 00:00:01,800\n河一\n\n2\n00:00:05,000 --> 00:00:06,000\n河二\n\n\
+               3\n00:00:01,000 --> 00:00:01,000\n河三\n\n4\n00:00:02,000 --> 00:00:02,000\n河四\n";
+    let d = engine_txt::from_bytes(srt.as_bytes(), Some("a.srt"), &Options::default()).unwrap();
+    for (time, want) in [
+        ("00:00:01-00:00:02", vec![1, 3]),
+        ("00:00:02-00:00:03", vec![4]),
+        ("00:00:00-00:00:01", vec![]),
+    ] {
+        let span = Span::time(time).unwrap();
+        let text = d
+            .read(Some(&span), 1000)
+            .map(|e| e.text)
+            .unwrap_or_default();
+        let read: Vec<u32> = (1..=4)
+            .filter(|n| text.contains(&format!("#{n} ")))
+            .collect();
+        assert_eq!(read, want, "{time}");
+        let hits = engine_txt::testing::find(
+            &d,
+            &engine_core::find::Query::new("河"),
+            Some(&span),
+            &engine_txt::Cancel::new(),
+        )
+        .map(|f| f.total)
+        .unwrap_or(0);
+        assert_eq!(hits, want.len(), "{time}");
+    }
+}
+
 #[test]
 fn next_is_ready_to_send_back_as_txt_read_args() {
     let d = doc("novel.txt");

@@ -331,7 +331,7 @@ impl Document {
             Span::Time { start_ms, end_ms } => {
                 self.cue_count()
                     .ok_or_else(|| Error::BadRange("只有字幕能按时间读".into()))?;
-                let hit = |u: &Unit| matches!(u.loc, Loc::Cue { start_ms: a, end_ms: b, .. } if a < *end_ms && b > *start_ms);
+                let hit = |u: &Unit| in_time(Some(span), u);
                 let first = units.iter().position(hit);
                 let last = units.iter().rposition(hit);
                 let r = first.zip(last).map(|(a, b)| a..b + 1);
@@ -643,7 +643,7 @@ fn in_time(span: Option<&Span>, unit: &Unit) -> bool {
                 end_ms: b,
                 ..
             },
-        ) => a < end_ms && b > start_ms,
+        ) => crate::subtitles::overlaps(*a, *b, *start_ms, *end_ms),
         _ => true,
     }
 }

@@ -467,7 +467,7 @@ impl Ctx<'_> {
             Span::Time { start_ms, end_ms } => self
                 .cues
                 .iter()
-                .filter(|c| c.start_ms < *end_ms && c.end_ms > *start_ms)
+                .filter(|c| crate::subtitles::overlaps(c.start_ms, c.end_ms, *start_ms, *end_ms))
                 .map(|c| lines(c.first, c.last))
                 .collect(),
             _ => {
