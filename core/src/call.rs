@@ -110,6 +110,34 @@ impl<S> Toolkit<S> {
         })
     }
 
+    /// 每个工具登记一项：清单（`tools/*.json` 的原文）和它的实现；工具名取清单里的，先后就是清单的先后。
+    pub fn from_tools(
+        state: S,
+        tools: impl IntoIterator<Item = (&'static str, Handler<S>)>,
+    ) -> Result<Self, SpecError> {
+        let (manifest, handlers): (Vec<ToolSpec>, Vec<_>) = tools
+            .into_iter()
+            .map(|(json, handler)| {
+                let spec = serde_json::from_str(json).expect("tools/*.json 是合法的清单");
+                (spec, handler)
+            })
+            .unzip();
+        let names: Vec<_> = manifest.iter().map(|spec| spec.name.clone()).collect();
+        Self::new(
+            state,
+            manifest,
+            names.iter().map(String::as_str).zip(handlers),
+        )
+    }
+
+    /// 同 [`Toolkit::from_tools`]，全是免费工具的：只写实现函数。
+    pub fn from_free_tools<const N: usize>(
+        state: S,
+        tools: [(&'static str, Run<S>); N],
+    ) -> Result<Self, SpecError> {
+        Self::from_tools(state, tools.map(|(json, run)| (json, Handler::new(run))))
+    }
+
     /// 花钱的规矩查哪份账本（`spend`）：默认所有 App 共用的；App 的开发版、测试换成 `At` 或 `Off`。
     /// 引擎记账用的是自己状态里的那份，两边应当一样。
     pub fn with_ledger(mut self, ledger: Ledger) -> Self {

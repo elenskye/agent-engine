@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-pub(super) static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../tools/web_search.json"))
-        .expect("web_search.json 是合法的清单")
-});
+pub(super) const MANIFEST: &str = include_str!("../../tools/web_search.json");
+
+static SPEC: LazyLock<ToolSpec> =
+    LazyLock::new(|| serde_json::from_str(MANIFEST).expect("web_search.json 是合法的清单"));
 
 fn is_chinese(query: &str) -> bool {
     static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Unified_Ideograph}").unwrap());

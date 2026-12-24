@@ -6,9 +6,7 @@
 
 use std::sync::OnceLock;
 
-use engine_core::call::{
-    Attachment, AttachmentContent, Ctx, Handler, Output, Quote, ToolError, Toolkit,
-};
+use engine_core::call::{Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Toolkit};
 use engine_core::find::{Match, Query};
 use engine_core::tool::ToolSpec;
 use serde_json::{Value, json};
@@ -18,29 +16,16 @@ use crate::{
     Span, UnitKind, timestamp,
 };
 
-const MANIFEST: &[&str] = &[
-    include_str!("../tools/txt_info.json"),
-    include_str!("../tools/txt_outline.json"),
-    include_str!("../tools/txt_read.json"),
-    include_str!("../tools/txt_find.json"),
-    include_str!("../tools/txt_edit.json"),
-];
-
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
 pub fn toolkit() -> Toolkit<()> {
-    let manifest = MANIFEST
-        .iter()
-        .map(|s| serde_json::from_str(s).expect("tools/*.json 是合法的清单"))
-        .collect();
-    Toolkit::new(
+    Toolkit::from_free_tools(
         (),
-        manifest,
         [
-            ("txt_info", Handler::new(txt_info)),
-            ("txt_outline", Handler::new(txt_outline)),
-            ("txt_read", Handler::new(txt_read)),
-            ("txt_find", Handler::new(txt_find)),
-            ("txt_edit", Handler::new(txt_edit)),
+            (include_str!("../tools/txt_info.json"), txt_info),
+            (include_str!("../tools/txt_outline.json"), txt_outline),
+            (include_str!("../tools/txt_read.json"), txt_read),
+            (include_str!("../tools/txt_find.json"), txt_find),
+            (include_str!("../tools/txt_edit.json"), txt_edit),
         ],
     )
     .expect("清单和实现一一对应")

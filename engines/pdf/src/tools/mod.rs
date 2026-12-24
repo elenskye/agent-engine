@@ -37,105 +37,82 @@ pub fn toolkit() -> &'static Toolkit<mathpix::Options> {
 
 /// 给 App 注入 Mathpix 选项，或在同一套入口上模拟传输。单价由调用上下文的 Prices 决定。
 pub fn toolkit_with_mathpix(options: mathpix::Options) -> Toolkit<mathpix::Options> {
-    let handlers = [
-        (
-            "pdf_info",
-            include_str!("../../tools/pdf_info.json"),
-            Handler::new(read::info),
-        ),
-        (
-            "pdf_read",
-            include_str!("../../tools/pdf_read.json"),
-            Handler::new(read::read),
-        ),
-        (
-            "pdf_render",
-            include_str!("../../tools/pdf_render.json"),
-            Handler::new(read::render),
-        ),
-        (
-            "pdf_ocr",
-            include_str!("../../tools/pdf_ocr.json"),
-            Handler::new(read::ocr),
-        ),
-        (
-            "pdf_outline",
-            include_str!("../../tools/pdf_outline.json"),
-            Handler::new(read::outline),
-        ),
-        (
-            "pdf_annotations",
-            include_str!("../../tools/pdf_annotations.json"),
-            Handler::new(read::annotations),
-        ),
-        (
-            "pdf_fields",
-            include_str!("../../tools/pdf_fields.json"),
-            Handler::new(read::fields),
-        ),
-        (
-            "pdf_objects",
-            include_str!("../../tools/pdf_objects.json"),
-            Handler::new(read::objects),
-        ),
-        (
-            "pdf_edit",
-            include_str!("../../tools/pdf_edit.json"),
-            Handler::new(write::edit),
-        ),
-        (
-            "pdf_redact",
-            include_str!("../../tools/pdf_redact.json"),
-            Handler::new(write::redact),
-        ),
-        (
-            "pdf_searchable",
-            include_str!("../../tools/pdf_searchable.json"),
-            Handler::new(write::searchable),
-        ),
-        (
-            "pdf_compose_images",
-            include_str!("../../tools/pdf_compose_images.json"),
-            Handler::new(write::images),
-        ),
-        (
-            "pdf_assemble",
-            include_str!("../../tools/pdf_assemble.json"),
-            Handler::new(write::assemble),
-        ),
-        (
-            "pdf_split",
-            include_str!("../../tools/pdf_split.json"),
-            Handler::new(write::split),
-        ),
-        (
-            "pdf_find",
-            include_str!("../../tools/pdf_find.json"),
-            Handler::new(find::find),
-        ),
-        (
-            "pdf_mathpix_quote",
-            include_str!("../../tools/pdf_mathpix_quote.json"),
-            Handler::new(meter::quote),
-        ),
-        (
-            "pdf_mathpix",
-            include_str!("../../tools/pdf_mathpix.json"),
-            Handler::metered(meter::run, meter::pages),
-        ),
-    ];
-    let mut manifest = Vec::with_capacity(handlers.len());
-    let implementations = handlers
-        .into_iter()
-        .map(|(name, source, handler)| {
-            manifest.push(serde_json::from_str(source).expect("内置 PDF 工具清单 JSON"));
-            (name, handler)
-        })
-        .collect::<Vec<_>>();
     let ledger = options.ledger.clone();
-    Toolkit::new(options, manifest, implementations)
-        .expect("内置 PDF 工具清单与实现一致")
-        .with_ledger(ledger)
+    Toolkit::from_tools(
+        options,
+        [
+            (
+                include_str!("../../tools/pdf_info.json"),
+                Handler::new(read::info),
+            ),
+            (
+                include_str!("../../tools/pdf_read.json"),
+                Handler::new(read::read),
+            ),
+            (
+                include_str!("../../tools/pdf_render.json"),
+                Handler::new(read::render),
+            ),
+            (
+                include_str!("../../tools/pdf_ocr.json"),
+                Handler::new(read::ocr),
+            ),
+            (
+                include_str!("../../tools/pdf_outline.json"),
+                Handler::new(read::outline),
+            ),
+            (
+                include_str!("../../tools/pdf_annotations.json"),
+                Handler::new(read::annotations),
+            ),
+            (
+                include_str!("../../tools/pdf_fields.json"),
+                Handler::new(read::fields),
+            ),
+            (
+                include_str!("../../tools/pdf_objects.json"),
+                Handler::new(read::objects),
+            ),
+            (
+                include_str!("../../tools/pdf_edit.json"),
+                Handler::new(write::edit),
+            ),
+            (
+                include_str!("../../tools/pdf_redact.json"),
+                Handler::new(write::redact),
+            ),
+            (
+                include_str!("../../tools/pdf_searchable.json"),
+                Handler::new(write::searchable),
+            ),
+            (
+                include_str!("../../tools/pdf_compose_images.json"),
+                Handler::new(write::images),
+            ),
+            (
+                include_str!("../../tools/pdf_assemble.json"),
+                Handler::new(write::assemble),
+            ),
+            (
+                include_str!("../../tools/pdf_split.json"),
+                Handler::new(write::split),
+            ),
+            (
+                include_str!("../../tools/pdf_find.json"),
+                Handler::new(find::find),
+            ),
+            (
+                include_str!("../../tools/pdf_mathpix_quote.json"),
+                Handler::new(meter::quote),
+            ),
+            (
+                include_str!("../../tools/pdf_mathpix.json"),
+                Handler::metered(meter::run, meter::pages),
+            ),
+        ],
+    )
+    .expect("内置 PDF 工具清单与实现一致")
+    .with_ledger(ledger)
 }
 
 fn bad_args(hint: &str) -> ToolError {

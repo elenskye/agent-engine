@@ -24,19 +24,6 @@ use serde_json::{Map, Value};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-const MANIFEST: &[&str] = &[
-    include_str!("../../tools/web_extract.json"),
-    include_str!("../../tools/web_find.json"),
-    fetch::MANIFEST,
-    include_str!("../../tools/web_tavily.json"),
-    include_str!("../../tools/web_crawl.json"),
-    include_str!("../../tools/web_map.json"),
-    include_str!("../../tools/web_paper.json"),
-    include_str!("../../tools/web_papers.json"),
-    include_str!("../../tools/web_citations.json"),
-    include_str!("../../tools/web_paper_pdf.json"),
-];
-
 /// 工具包的设置：App 交进来，所有工具共用。
 #[derive(Clone)]
 pub struct Web {
@@ -158,44 +145,50 @@ pub fn toolkit() -> Toolkit<Web> {
 
 /// 用 App 的设置新建一份工具包。App 要改说明、默认值、上限、确认方式或关掉某个工具，再 `with_overrides`。
 pub fn toolkit_with(web: Web) -> Toolkit<Web> {
-    let manifest = MANIFEST
-        .iter()
-        .map(|s| serde_json::from_str(s).expect("tools/*.json 是合法的清单"))
-        .chain(std::iter::once(search_net::SPEC.clone()))
-        .collect();
     let ledger = web.ledger.clone();
-    Toolkit::new(
+    Toolkit::from_tools(
         web,
-        manifest,
         [
-            ("web_extract", Handler::new(run_extract)),
-            ("web_find", Handler::new(run_find)),
-            ("web_fetch", Handler::routed(run_fetch, fetch::route)),
             (
-                "web_tavily",
+                include_str!("../../tools/web_extract.json"),
+                Handler::new(run_extract),
+            ),
+            (
+                include_str!("../../tools/web_find.json"),
+                Handler::new(run_find),
+            ),
+            (fetch::MANIFEST, Handler::routed(run_fetch, fetch::route)),
+            (
+                include_str!("../../tools/web_tavily.json"),
                 Handler::metered(run_tavily, search::quote_tavily),
             ),
-            ("web_search", Handler::routed(run_search, search_net::route)),
             (
-                "web_crawl",
+                include_str!("../../tools/web_crawl.json"),
                 Handler::metered(run_crawl, search::quote_crawl),
             ),
-            ("web_map", Handler::metered(run_map, search::quote_map)),
             (
-                "web_paper",
+                include_str!("../../tools/web_map.json"),
+                Handler::metered(run_map, search::quote_map),
+            ),
+            (
+                include_str!("../../tools/web_paper.json"),
                 Handler::routed(openalex::web_paper, openalex::quote_paper),
             ),
             (
-                "web_papers",
+                include_str!("../../tools/web_papers.json"),
                 Handler::routed(openalex::web_papers, openalex::quote_search),
             ),
             (
-                "web_citations",
+                include_str!("../../tools/web_citations.json"),
                 Handler::routed(openalex::web_citations, openalex::quote_citations),
             ),
             (
-                "web_paper_pdf",
+                include_str!("../../tools/web_paper_pdf.json"),
                 Handler::routed(openalex::web_paper_pdf, openalex::quote_pdf),
+            ),
+            (
+                search_net::MANIFEST,
+                Handler::routed(run_search, search_net::route),
             ),
         ],
     )

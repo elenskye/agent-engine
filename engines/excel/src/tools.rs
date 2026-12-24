@@ -12,9 +12,7 @@ mod ops;
 
 use std::sync::OnceLock;
 
-use engine_core::call::{
-    Attachment, AttachmentContent, Ctx, Handler, Output, Quote, ToolError, Toolkit,
-};
+use engine_core::call::{Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Toolkit};
 use engine_core::find::{Match, Query};
 use engine_core::tool::ToolSpec;
 use serde_json::{Map, Value, json};
@@ -25,21 +23,6 @@ use crate::pages::{self, PagesAsk};
 use crate::{Book, Error, FindScope, Format, Limits, Office, Open, PivotInfo, Read, sniff};
 
 const XLSX_MIME: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-
-const MANIFEST: &[&str] = &[
-    include_str!("../tools/excel_outline.json"),
-    include_str!("../tools/excel_read.json"),
-    include_str!("../tools/excel_find.json"),
-    include_str!("../tools/excel_edit.json"),
-    include_str!("../tools/excel_create.json"),
-    include_str!("../tools/excel_format.json"),
-    include_str!("../tools/excel_sheet.json"),
-    include_str!("../tools/excel_chart.json"),
-    include_str!("../tools/excel_image.json"),
-    include_str!("../tools/excel_table.json"),
-    include_str!("../tools/excel_calc.json"),
-    include_str!("../tools/excel_pages.json"),
-];
 
 /// 工具包的设置：文件上限，和借谁重算、出页图（默认本机 Excel；测试用假的）。
 #[derive(Clone, Copy, Debug, Default)]
@@ -64,22 +47,21 @@ pub fn toolkit_with(limits: Limits) -> Toolkit<Settings> {
 
 /// 指定全部设置的工具包（测试用假 Excel：`Office::Fake`）。
 pub fn toolkit_for(settings: Settings) -> Toolkit<Settings> {
-    Toolkit::new(
+    Toolkit::from_free_tools(
         settings,
-        specs().to_vec(),
         [
-            ("excel_outline", Handler::new(excel_outline)),
-            ("excel_read", Handler::new(excel_read)),
-            ("excel_find", Handler::new(excel_find)),
-            ("excel_edit", Handler::new(excel_edit)),
-            ("excel_create", Handler::new(excel_create)),
-            ("excel_format", Handler::new(excel_format)),
-            ("excel_sheet", Handler::new(excel_sheet)),
-            ("excel_chart", Handler::new(excel_chart)),
-            ("excel_image", Handler::new(excel_image)),
-            ("excel_table", Handler::new(excel_table)),
-            ("excel_calc", Handler::new(excel_calc)),
-            ("excel_pages", Handler::new(excel_pages)),
+            (include_str!("../tools/excel_outline.json"), excel_outline),
+            (include_str!("../tools/excel_read.json"), excel_read),
+            (include_str!("../tools/excel_find.json"), excel_find),
+            (include_str!("../tools/excel_edit.json"), excel_edit),
+            (include_str!("../tools/excel_create.json"), excel_create),
+            (include_str!("../tools/excel_format.json"), excel_format),
+            (include_str!("../tools/excel_sheet.json"), excel_sheet),
+            (include_str!("../tools/excel_chart.json"), excel_chart),
+            (include_str!("../tools/excel_image.json"), excel_image),
+            (include_str!("../tools/excel_table.json"), excel_table),
+            (include_str!("../tools/excel_calc.json"), excel_calc),
+            (include_str!("../tools/excel_pages.json"), excel_pages),
         ],
     )
     .expect("清单和实现一一对应")
@@ -88,22 +70,12 @@ pub fn toolkit_for(settings: Settings) -> Toolkit<Settings> {
 
 /// 默认的工具清单。
 pub fn manifest() -> Vec<ToolSpec> {
-    specs().to_vec()
+    shared().manifest().to_vec()
 }
 
 /// 按名字调一个工具（默认清单、默认设置）。
 pub fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Output, ToolError> {
     shared().call(name, args, ctx)
-}
-
-fn specs() -> &'static [ToolSpec] {
-    static SPECS: OnceLock<Vec<ToolSpec>> = OnceLock::new();
-    SPECS.get_or_init(|| {
-        MANIFEST
-            .iter()
-            .map(|s| serde_json::from_str(s).expect("tools/*.json 是合法的清单"))
-            .collect()
-    })
 }
 
 fn shared() -> &'static Toolkit<Settings> {
@@ -126,7 +98,8 @@ fn tool_error(e: Error) -> ToolError {
     if let Error::InvalidEdit(_) = e {
         return ToolError::new(kind, format!("{e}。"), "照工具参数说明改参数后重试。", true);
     }
-    let declared = specs()
+    let declared = shared()
+        .manifest()
         .iter()
         .flat_map(|s| s.errors.iter())
         .find(|d| d.kind == kind);

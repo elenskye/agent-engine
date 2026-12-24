@@ -32,72 +32,67 @@ mod update;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use engine_core::call::{Ctx, Handler, Output, ToolError, Toolkit};
+use engine_core::call::{Ctx, Output, ToolError, Toolkit};
 use engine_core::tool::ToolSpec;
 use serde_json::Value;
 
+use self::{
+    clean::word_clean,
+    comment::word_comment,
+    compare::word_compare,
+    create::word_create,
+    edit::word_edit,
+    fill::word_fill,
+    format::{word_count, word_format, word_style},
+    image::word_image,
+    math::{word_math, word_math_edit},
+    note::word_note,
+    pages::word_pages,
+    read::{word_find, word_outline, word_read},
+    readback::word_readback,
+    refs::word_ref,
+    revise::word_revise,
+    table::word_table,
+    update::word_update,
+};
 use crate::Error;
 use crate::outline::TableInfo;
 use crate::patch::Refused;
 use crate::read::{Parts, Reading};
 
-const MANIFEST: &[&str] = &[
-    include_str!("../../tools/word_read.json"),
-    include_str!("../../tools/word_outline.json"),
-    include_str!("../../tools/word_find.json"),
-    include_str!("../../tools/word_create.json"),
-    include_str!("../../tools/word_edit.json"),
-    include_str!("../../tools/word_format.json"),
-    include_str!("../../tools/word_count.json"),
-    include_str!("../../tools/word_style.json"),
-    include_str!("../../tools/word_math.json"),
-    include_str!("../../tools/word_math_edit.json"),
-    include_str!("../../tools/word_comment.json"),
-    include_str!("../../tools/word_revise.json"),
-    include_str!("../../tools/word_clean.json"),
-    include_str!("../../tools/word_compare.json"),
-    include_str!("../../tools/word_readback.json"),
-    include_str!("../../tools/word_table.json"),
-    include_str!("../../tools/word_image.json"),
-    include_str!("../../tools/word_note.json"),
-    include_str!("../../tools/word_fill.json"),
-    include_str!("../../tools/word_ref.json"),
-    include_str!("../../tools/word_pages.json"),
-    include_str!("../../tools/word_update.json"),
-];
-
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
 pub fn toolkit() -> Toolkit<()> {
-    let manifest = MANIFEST
-        .iter()
-        .map(|s| serde_json::from_str(s).expect("tools/*.json 是合法的清单"))
-        .collect();
-    Toolkit::new(
+    Toolkit::from_free_tools(
         (),
-        manifest,
         [
-            ("word_read", Handler::new(read::word_read)),
-            ("word_outline", Handler::new(read::word_outline)),
-            ("word_find", Handler::new(read::word_find)),
-            ("word_create", Handler::new(create::word_create)),
-            ("word_edit", Handler::new(edit::word_edit)),
-            ("word_format", Handler::new(format::word_format)),
-            ("word_count", Handler::new(format::word_count)),
-            ("word_style", Handler::new(format::word_style)),
-            ("word_math", Handler::new(math::word_math)),
-            ("word_math_edit", Handler::new(math::word_math_edit)),
-            ("word_comment", Handler::new(comment::word_comment)),
-            ("word_revise", Handler::new(revise::word_revise)),
-            ("word_clean", Handler::new(clean::word_clean)),
-            ("word_compare", Handler::new(compare::word_compare)),
-            ("word_readback", Handler::new(readback::word_readback)),
-            ("word_table", Handler::new(table::word_table)),
-            ("word_image", Handler::new(image::word_image)),
-            ("word_note", Handler::new(note::word_note)),
-            ("word_fill", Handler::new(fill::word_fill)),
-            ("word_ref", Handler::new(refs::word_ref)),
-            ("word_pages", Handler::new(pages::word_pages)),
-            ("word_update", Handler::new(update::word_update)),
+            (include_str!("../../tools/word_read.json"), word_read),
+            (include_str!("../../tools/word_outline.json"), word_outline),
+            (include_str!("../../tools/word_find.json"), word_find),
+            (include_str!("../../tools/word_create.json"), word_create),
+            (include_str!("../../tools/word_edit.json"), word_edit),
+            (include_str!("../../tools/word_format.json"), word_format),
+            (include_str!("../../tools/word_count.json"), word_count),
+            (include_str!("../../tools/word_style.json"), word_style),
+            (include_str!("../../tools/word_math.json"), word_math),
+            (
+                include_str!("../../tools/word_math_edit.json"),
+                word_math_edit,
+            ),
+            (include_str!("../../tools/word_comment.json"), word_comment),
+            (include_str!("../../tools/word_revise.json"), word_revise),
+            (include_str!("../../tools/word_clean.json"), word_clean),
+            (include_str!("../../tools/word_compare.json"), word_compare),
+            (
+                include_str!("../../tools/word_readback.json"),
+                word_readback,
+            ),
+            (include_str!("../../tools/word_table.json"), word_table),
+            (include_str!("../../tools/word_image.json"), word_image),
+            (include_str!("../../tools/word_note.json"), word_note),
+            (include_str!("../../tools/word_fill.json"), word_fill),
+            (include_str!("../../tools/word_ref.json"), word_ref),
+            (include_str!("../../tools/word_pages.json"), word_pages),
+            (include_str!("../../tools/word_update.json"), word_update),
         ],
     )
     .expect("清单和实现一一对应")

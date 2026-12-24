@@ -6,7 +6,7 @@
 
 use std::sync::OnceLock;
 
-use engine_core::call::{Attachment, AttachmentContent, Ctx, Handler, Output, ToolError, Toolkit};
+use engine_core::call::{Attachment, AttachmentContent, Ctx, Output, ToolError, Toolkit};
 use engine_core::tool::ToolSpec;
 use serde_json::Value;
 
@@ -19,31 +19,20 @@ mod ocr;
 mod prep;
 mod render_svg;
 
-const MANIFEST: &[&str] = &[
-    include_str!("../../tools/image_info.json"),
-    include_str!("../../tools/image_prep.json"),
-    include_str!("../../tools/image_crop.json"),
-    include_str!("../../tools/image_render_svg.json"),
-    include_str!("../../tools/image_ocr.json"),
-    include_str!("../../tools/image_find.json"),
-];
-
 /// 新建一份工具包（默认清单）。App 要改说明、默认值、上限、确认方式或关掉某个工具，用 `with_overrides`。
 pub fn toolkit() -> Toolkit<()> {
-    let manifest = MANIFEST
-        .iter()
-        .map(|s| serde_json::from_str(s).expect("tools/*.json 是合法的清单"))
-        .collect();
-    Toolkit::new(
+    Toolkit::from_free_tools(
         (),
-        manifest,
         [
-            ("image_info", Handler::new(info::run)),
-            ("image_prep", Handler::new(prep::run)),
-            ("image_crop", Handler::new(crop::run)),
-            ("image_render_svg", Handler::new(render_svg::run)),
-            ("image_ocr", Handler::new(ocr::ocr)),
-            ("image_find", Handler::new(ocr::find)),
+            (include_str!("../../tools/image_info.json"), info::run),
+            (include_str!("../../tools/image_prep.json"), prep::run),
+            (include_str!("../../tools/image_crop.json"), crop::run),
+            (
+                include_str!("../../tools/image_render_svg.json"),
+                render_svg::run,
+            ),
+            (include_str!("../../tools/image_ocr.json"), ocr::ocr),
+            (include_str!("../../tools/image_find.json"), ocr::find),
         ],
     )
     .expect("清单和实现一一对应")
