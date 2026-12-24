@@ -20,7 +20,7 @@ fn open(limits: &Limits, file: &str, ctx: &Ctx<'_>) -> Result<Document, ToolErro
     if ctx.files.local_path(file).is_some_and(|p| p.is_dir()) {
         return Err(old());
     }
-    if super::written::larger(ctx.files, file, limits.file) {
+    if super::larger(ctx.files, file, limits.file) {
         return Err(super::tool_error(Error::TooLarge));
     }
     let bytes = ctx.files.read(file)?;

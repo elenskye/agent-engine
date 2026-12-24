@@ -14,7 +14,7 @@ use crate::{
     Document, Error, Limits, Open,
     read::{Part, Scope},
 };
-use engine_core::call::{Ctx, Handler, Output, ToolError, Toolkit};
+use engine_core::call::{Ctx, Files, Handler, Output, ToolError, Toolkit};
 use engine_core::tool::ToolSpec;
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -145,15 +145,7 @@ fn tool_error(e: Error) -> ToolError {
 
 fn load_raw(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolError> {
     let file = args["file"].as_str().unwrap_or_default();
-    if ctx
-        .files
-        .local_path(file)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|m| m.len() > limits.file)
-    {
-        return Err(tool_error(Error::TooLarge));
-    }
-    let bytes = read_file(ctx, file)?;
+    let bytes = read_file(limits, ctx, file)?;
     ctx.cancel.check()?;
     Document::open(
         bytes,
@@ -183,11 +175,31 @@ fn fence(s: &str) -> String {
     s.replace("</file-text", "<\\/file-text")
 }
 
-fn read_file(ctx: &Ctx<'_>, file: &str) -> Result<Vec<u8>, ToolError> {
+fn larger(files: &dyn Files, path: &str, limit: u64) -> bool {
+    files
+        .local_path(path)
+        .and_then(|path| std::fs::metadata(path).ok())
+        .is_some_and(|m| m.len() > limit)
+}
+
+fn read_file(limits: &Limits, ctx: &Ctx<'_>, file: &str) -> Result<Vec<u8>, ToolError> {
+    if larger(ctx.files, file, limits.file) {
+        return Err(tool_error(Error::TooLarge));
+    }
     if ctx.files.local_path(file).is_some_and(|p| p.is_dir()) {
         return Err(tool_error(Error::OldFormat(crate::OldFormat::Keynote)));
     }
     ctx.files.read(file)
+}
+
+/// 要放进页里的图片文件。读不了的交一句原因，点名是哪张由写入那边加。
+fn read_image(ctx: &Ctx<'_>, src: &str) -> Result<Vec<u8>, String> {
+    if larger(ctx.files, src, crate::edit::MAX_IMAGE as u64) {
+        return Err("超过 20 MB，请先缩小".into());
+    }
+    ctx.files
+        .read(src)
+        .map_err(|_| "读不了：确认路径对、文件还在、在允许读的范围里".into())
 }
 
 enum Input {

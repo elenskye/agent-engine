@@ -1,9 +1,6 @@
-use super::{
-    tool_error,
-    written::{Written, file_name, larger, refused},
-};
+use super::written::{Written, file_name, refused};
 use crate::{
-    Error, Limits,
+    Limits,
     edit::{Spec, create},
 };
 use engine_core::call::{Ctx, Output, Quote, ToolError};
@@ -20,20 +17,10 @@ pub(super) fn run(
     let spec: Spec = serde_json::from_value(json!({"name": name, "pages": args["pages"]}))
         .map_err(|_| ToolError::of("bad_args"))?;
     let template = match args["template"].as_str().filter(|t| !t.trim().is_empty()) {
-        Some(path) if larger(ctx.files, path, limits.file) => {
-            return Err(tool_error(Error::TooLarge));
-        }
-        Some(path) => Cow::Owned(super::read_file(ctx, path)?),
+        Some(path) => Cow::Owned(super::read_file(limits, ctx, path)?),
         None => Cow::Borrowed(crate::template::builtin()),
     };
-    let images = |src: &str| {
-        if larger(ctx.files, src, crate::edit::MAX_IMAGE as u64) {
-            return Err("超过 20 MB，请先缩小".to_owned());
-        }
-        ctx.files
-            .read(src)
-            .map_err(|_| "读不了：确认路径对、文件还在、在允许读的范围里".into())
-    };
+    let images = |src: &str| super::read_image(ctx, src);
     let made = create(&template, &spec, &images, *limits, ctx.cancel).map_err(|e| {
         let mut e = refused(e);
         if ["not_pptx", "locked", "unsupported"].contains(&e.kind.as_str()) {

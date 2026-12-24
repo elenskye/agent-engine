@@ -1,6 +1,9 @@
-//! 两件写文件的工具共用的：文件名、拒绝怎么说、交回什么。
-use crate::{check::Finding, edit::Refused};
-use engine_core::call::{Attachment, AttachmentContent, Files, Output, ToolError};
+//! 写文件的工具共用的：文件名、拒绝怎么说、交回什么。
+use crate::{
+    check::Finding,
+    edit::{EditItem, Edited, Refused},
+};
+use engine_core::call::{Attachment, AttachmentContent, Output, ToolError};
 use serde_json::{Value, json};
 use std::fmt::Write;
 
@@ -54,11 +57,50 @@ impl Written {
     }
 }
 
-pub(super) fn larger(files: &dyn Files, path: &str, limit: u64) -> bool {
-    files
-        .local_path(path)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|m| m.len() > limit)
+/// 改已有文稿的三件工具交回的：开头，逐条（`line` 写），页码变了的说一句，再接提醒和体检。
+pub(super) fn edited(args: &Value, made: Edited, line: fn(&EditItem) -> String) -> Output {
+    let given = args["name"].as_str().filter(|n| !n.trim().is_empty());
+    let name = file_name(given.or(args["file"].as_str()).unwrap_or_default());
+    let check_only = args["check_only"].as_bool().unwrap_or(false);
+    let total = made.pages_total;
+    let count = made.items.len();
+    let mut text = if check_only {
+        format!("预览「{name}」：{total} 页，改 {count} 处，核对过了，没有交文件。")
+    } else {
+        format!(
+            "改好了「{name}」：{total} 页，改了 {count} 处，没点到的地方核对过没有变。文件在附件里，存到哪由用户定。"
+        )
+    };
+    for item in &made.items {
+        let _ = write!(text, "\n- {}", line(item));
+    }
+    if made.items.iter().any(|item| !item.says.is_empty()) {
+        let _ = write!(text, "\n现在一共 {total} 页。");
+        if made.renumbered {
+            text.push_str("上面没写新页码的，是改之前的页码；体检里的是改完以后的。");
+        }
+    }
+    Written {
+        name,
+        check_only,
+        bytes: made.bytes,
+        pages_total: total,
+        items: json!(made.items),
+        checks: made.checks,
+        warnings: made.warnings,
+    }
+    .output(text)
+}
+
+/// 元素、图表改了一处。
+pub(super) fn element_line(item: &EditItem) -> String {
+    format!(
+        "第 {} 页 [{}]：{} → {}",
+        item.page,
+        item.id.as_deref().unwrap_or_default(),
+        item.before,
+        item.after
+    )
 }
 
 /// 清单里有的种类，建议照清单的。
