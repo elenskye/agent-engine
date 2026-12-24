@@ -2044,8 +2044,11 @@ impl<'a> Cx<'a> {
 
     // ---------- 样式、关系 ----------
 
-    /// 要补的「超链接」样式：（部件，位置，XML）
-    pub(crate) fn style_piece(&self, plans: &[Plan]) -> Result<Option<(String, usize, String)>> {
+    /// 要补的「超链接」样式：（部件，换哪几个字节，换成什么）
+    pub(crate) fn style_piece(
+        &self,
+        plans: &[Plan],
+    ) -> Result<Option<(String, (usize, usize), String)>> {
         let Some((part, id, w, based)) = &self.new_style else {
             return Ok(None);
         };
@@ -2054,19 +2057,15 @@ impl<'a> Cx<'a> {
         }
         let x = self.doc.package().get_str(part)?;
         let t = verify::parse(&x).map_err(|e| e.in_part(part))?;
-        let r = t.root_element().range();
-        let at = r.start + x[r.clone()].rfind("</").unwrap_or(r.end - r.start);
         let based = based
             .as_deref()
             .map(|b| format!(r#"<{w}:basedOn {w}:val="{}"/>"#, escape_attr(b)))
             .unwrap_or_default();
-        Ok(Some((
-            part.clone(),
-            at,
-            format!(
-                r#"<{w}:style {w}:type="character" {w}:styleId="{id}"><{w}:name {w}:val="Hyperlink"/>{based}<{w}:uiPriority {w}:val="99"/><{w}:unhideWhenUsed/><{w}:rPr><{w}:color {w}:val="0563C1" {w}:themeColor="hyperlink"/><{w}:u {w}:val="single"/></{w}:rPr></{w}:style>"#
-            ),
-        )))
+        let style = format!(
+            r#"<{w}:style {w}:type="character" {w}:styleId="{id}"><{w}:name {w}:val="Hyperlink"/>{based}<{w}:uiPriority {w}:val="99"/><{w}:unhideWhenUsed/><{w}:rPr><{w}:color {w}:val="0563C1" {w}:themeColor="hyperlink"/><{w}:u {w}:val="single"/></{w}:rPr></{w}:style>"#
+        );
+        let (range, text) = patch::append_piece(&x, t.root_element(), &style);
+        Ok(Some((part.clone(), range, text)))
     }
 
     /// 改完的关系部件（和要是新建了关系部件时的内容类型）：加新链接的、去掉没人用了的
@@ -2135,21 +2134,7 @@ impl<'a> Cx<'a> {
                     )
                 })
                 .collect();
-            let t = verify::parse(&xml).map_err(|e| e.in_part(&path))?;
-            let r = t.root_element().range();
-            let s = &xml[r.clone()];
-            let x = if s.ends_with("/>") {
-                let head = s.trim_end_matches("/>").trim_end();
-                format!(
-                    "{}{head}>{new}</Relationships>{}",
-                    &xml[..r.start],
-                    &xml[r.end..]
-                )
-            } else {
-                let at = r.start + s.rfind("</").unwrap_or(s.len());
-                format!("{}{new}{}", &xml[..at], &xml[at..])
-            };
-            xml = x;
+            xml = patch::append_child(&xml, &new).map_err(|e| e.in_part(&path))?;
         }
         out.push((path, xml.into_bytes()));
         Ok(out)

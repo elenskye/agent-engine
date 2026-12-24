@@ -142,6 +142,60 @@ fn adds_an_endnote_into_a_new_part() {
     assert_eq!(out.totals.endnotes, 1);
 }
 
+/// 部件换成自闭合的空根（根上的命名空间声明留着）
+fn empty_root(pkg: &mut Package, name: &str, tag: &str) {
+    let xml = format!(r#"<w:{tag} xmlns:w="{}" />"#, engine_word::NS_W);
+    pkg.set(name, xml.into_bytes());
+}
+
+#[test]
+fn adds_into_self_closed_settings_and_styles() {
+    let mut pkg = samples::build_notes_none();
+    empty_root(&mut pkg, "word/settings.xml", "settings");
+    empty_root(&mut pkg, "word/styles.xml", "styles");
+    let out = run(
+        &open(&pkg),
+        json!([
+            {"op": "add", "in": "endnote", "para": 3, "starts_with": "第二段", "text": "尾注的字"},
+            {"op": "add", "para": 3, "starts_with": "第二段", "before": "段", "text": "脚注的字"}
+        ]),
+    );
+    let new = ok(&out);
+    let settings = part(&new, "word/settings.xml");
+    assert!(settings.ends_with(
+        r#"><w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr><w:endnotePr><w:endnote w:id="-1"/><w:endnote w:id="0"/></w:endnotePr></w:settings>"#
+    ), "{settings}");
+    let styles = part(&new, "word/styles.xml");
+    assert!(styles.ends_with("</w:style></w:styles>"), "{styles}");
+    assert!(styles.contains(r#"w:styleId="FootnoteText""#));
+    assert!(styles.contains(r#"w:styleId="EndnoteText""#));
+}
+
+#[test]
+fn adds_several_into_self_closed_notes_parts() {
+    let both = json!([
+        {"op": "add", "para": 2, "starts_with": "这是", "after": "加粗", "text": "脚注甲"},
+        {"op": "add", "para": 3, "starts_with": "第二段", "text": "脚注乙"},
+        {"op": "add", "in": "endnote", "para": 2, "starts_with": "这是", "text": "尾注甲"},
+        {"op": "add", "in": "endnote", "para": 3, "starts_with": "第二段", "before": "段", "text": "尾注乙"}
+    ]);
+    let first = run(&open(&samples::build_notes_none()), both.clone());
+    let made = ok(&first);
+    // 正文照旧，两个部件清成空根
+    let mut pkg = made.package().clone();
+    let main = samples::build_notes_none()
+        .get("word/document.xml")
+        .unwrap()
+        .to_vec();
+    pkg.set("word/document.xml", main);
+    empty_root(&mut pkg, "word/footnotes.xml", "footnotes");
+    empty_root(&mut pkg, "word/endnotes.xml", "endnotes");
+    let new = ok(&run(&open(&pkg), both));
+    assert_eq!(notes_of(&read(&new)), notes_of(&read(&made)));
+    assert!(part(&new, "word/footnotes.xml").ends_with("</w:footnote></w:footnotes>"));
+    assert!(part(&new, "word/endnotes.xml").ends_with("</w:endnote></w:endnotes>"));
+}
+
 #[test]
 fn splits_a_run_and_keeps_its_format() {
     let doc = open(&samples::build_notes_none());

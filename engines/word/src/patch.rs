@@ -17,6 +17,7 @@ use roxmltree::{Document as Tree, Node};
 use serde::Serialize;
 
 use crate::document::Document;
+use crate::dom::qname;
 pub(crate) use crate::dom::{child, is, on, wval};
 use crate::outline;
 use crate::package::{Package, relationships};
@@ -1243,27 +1244,25 @@ pub(crate) fn relative_target(source: &str, part: &str) -> String {
     out.join("/")
 }
 
-/// 在根元素最后加一个子元素（原文别处一字不动）
-fn append_child(xml: &str, child: &str) -> Result<String> {
-    let tree = verify::parse(xml)?;
-    let root = tree.root_element();
-    let r = root.range();
-    let s = &xml[r.clone()];
-    if s.ends_with("/>") {
-        let qname: String = s[1..]
-            .chars()
-            .take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>')
-            .collect();
-        let head = s.strip_suffix("/>").unwrap_or(s).trim_end();
-        Ok(format!(
-            "{}{head}>{child}</{qname}>{}",
-            &xml[..r.start],
-            &xml[r.end..]
-        ))
+/// 在元素最后加内容要做的替换。自闭合的（`<w:styles/>`）整个 `/>` 换掉、补上结束标签：
+/// 同一个元素加几样要先拼成一段，不能各换各的
+pub(crate) fn append_piece(src: &str, n: Node, inner: &str) -> ((usize, usize), String) {
+    let r = n.range();
+    let s = &src[r.clone()];
+    if let Some(head) = s.strip_suffix("/>") {
+        let at = r.start + head.trim_end().len();
+        ((at, r.end), format!(">{inner}</{}>", qname(src, n)))
     } else {
         let at = r.start + s.rfind("</").unwrap_or(s.len());
-        Ok(format!("{}{child}{}", &xml[..at], &xml[at..]))
+        ((at, at), inner.to_string())
     }
+}
+
+/// 在根元素最后加一个子元素（原文别处一字不动）
+pub(crate) fn append_child(xml: &str, child: &str) -> Result<String> {
+    let tree = verify::parse(xml)?;
+    let ((a, b), text) = append_piece(xml, tree.root_element(), child);
+    Ok(format!("{}{text}{}", &xml[..a], &xml[b..]))
 }
 
 /// 去掉根元素下第一个满足 `pick` 的子元素（原文别处一字不动）；没有交 None

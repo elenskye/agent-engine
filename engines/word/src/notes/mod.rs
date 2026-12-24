@@ -1302,8 +1302,13 @@ fn tally(
     Ok(())
 }
 
-/// `settings.xml` 的 `footnotePr` 里补上 id -1、0 两条（Word 新建脚注部件时就这样写）；交回（位置，要插的字）
-fn settings_piece(src: &str, tree: &Tree, kind: NoteKind) -> Option<((usize, usize), String)> {
+/// `settings.xml` 的 `footnotePr` 里补上 id -1、0 两条（Word 新建脚注部件时就这样写）；交回（位置，要插的字），
+/// 位置是 None 的加在根元素最后
+fn settings_piece(
+    src: &str,
+    tree: &Tree,
+    kind: NoteKind,
+) -> Option<(Option<(usize, usize)>, String)> {
     let root = tree.root_element();
     let w = w_prefix(root);
     let refs = |have: &[String]| -> String {
@@ -1327,10 +1332,11 @@ fn settings_piece(src: &str, tree: &Tree, kind: NoteKind) -> Option<((usize, usi
         let s = &src[r.clone()];
         if let Some(open) = s.strip_suffix("/>") {
             let q = qname(src, pr);
-            return Some(((r.start, r.end), format!("{}>{add}</{q}>", open.trim_end())));
+            let text = format!("{}>{add}</{q}>", open.trim_end());
+            return Some((Some((r.start, r.end)), text));
         }
         let at = r.start + s.rfind("</").unwrap_or(s.len());
-        return Some(((at, at), add));
+        return Some((Some((at, at)), add));
     }
     // 没有：照 CT_Settings 的先后，放在它后面那些元素的前面
     const AFTER: &[&str] = &[
@@ -1360,13 +1366,9 @@ fn settings_piece(src: &str, tree: &Tree, kind: NoteKind) -> Option<((usize, usi
         .find(|c| {
             c.tag_name().namespace() != Some(NS_W) || AFTER[skip..].contains(&c.tag_name().name())
         })
-        .map(|c| c.range().start)
-        .unwrap_or_else(|| {
-            let r = root.range();
-            r.start + src[r.clone()].rfind("</").unwrap_or(r.end - r.start)
-        });
+        .map(|c| (c.range().start, c.range().start));
     Some((
-        (at, at),
+        at,
         format!("<{w}:{pr}>{}</{w}:{pr}>", refs(&[]), pr = kind.pr()),
     ))
 }
@@ -1586,19 +1588,20 @@ fn write(
     let mut ex = Expect::default();
     let mut batch = Batch::default();
     let mut new_parts: BTreeMap<NoteKind, String> = BTreeMap::new();
+    // 加在部件根元素最后的：一个部件的拼成一段（根是自闭合的只能换一次）
+    let mut tails: BTreeMap<String, String> = BTreeMap::new();
     for p in &plans {
         batch.extend(cx.main, p.op, p.main.clone());
         let (np, has) = cx.parts[&p.kind];
-        if let Some((psrc, ptree)) = has {
+        if has.is_some() {
             batch.extend(&np.name, p.op, p.part.clone());
-            if let Some((_, xml)) = &p.added {
-                let root = ptree.root_element();
-                let r = root.range();
-                let at = r.start + psrc[r.clone()].rfind("</").unwrap_or(r.end - r.start);
-                batch.push(&np.name, p.op, (at, at), xml.clone());
+        }
+        if let Some((_, xml)) = &p.added {
+            match has {
+                Some(_) => tails.entry(np.name.clone()).or_default(),
+                None => new_parts.entry(p.kind).or_default(),
             }
-        } else if let Some((_, xml)) = &p.added {
-            new_parts.entry(p.kind).or_default().push_str(xml);
+            .push_str(xml);
         }
     }
     // 样式、设置
@@ -1608,12 +1611,9 @@ fn write(
     {
         let x = pkg.get_str(sp)?;
         let t = verify::parse(&x).map_err(|e| e.in_part(sp))?;
-        let root = t.root_element();
-        let defs = styles.definitions(w_prefix(root));
+        let defs = styles.definitions(w_prefix(t.root_element()));
         if !defs.is_empty() {
-            let r = root.range();
-            let at = r.start + x[r.clone()].rfind("</").unwrap_or(r.end - r.start);
-            extra.push((sp.to_string(), (at, at), defs));
+            tails.insert(sp.to_string(), defs);
         }
     }
     let rels = patch::Rels::of(cx.doc, cx.main);
@@ -1624,17 +1624,29 @@ fn write(
         let t = verify::parse(&x).map_err(|e| e.in_part(sp))?;
         // 两种都要补的，插在同一处时脚注在前
         for kind in new_parts.keys() {
-            if let Some((range, text)) = settings_piece(&x, &t, *kind) {
-                extra.push((sp.to_string(), range, text));
+            match settings_piece(&x, &t, *kind) {
+                Some((Some(range), text)) => extra.push((sp.to_string(), range, text)),
+                Some((None, text)) => tails.entry(sp.to_string()).or_default().push_str(&text),
+                None => {}
             }
         }
     }
+    for (part, inner) in &tails {
+        let x = pkg.get_str(part)?;
+        let t = verify::parse(&x).map_err(|e| e.in_part(part))?;
+        let root = t.root_element();
+        let (range, text) = patch::append_piece(&x, root, inner);
+        batch.push(part, usize::MAX, range, text);
+        // 数的是加进去的元素，不是换掉的那截字
+        let at = root.range().start;
+        tally(&mut ex, part, &x, &t, (at, at), inner)?;
+    }
     for (k, (part, range, text)) in extra.iter().enumerate() {
-        batch.push(part, usize::MAX - k, *range, text.clone());
+        batch.push(part, usize::MAX - 1 - k, *range, text.clone());
     }
     if let Some((a, b)) = batch.clash() {
         let name = |i: usize| {
-            if i >= usize::MAX - extra.len() {
+            if i >= usize::MAX - 1 - extra.len() {
                 "补样式、设置".to_string()
             } else {
                 format!("第 {} 处", i + 1)
@@ -1715,11 +1727,6 @@ fn write(
             ex.free_text.insert(np.name.clone());
             for piece in &p.part {
                 tally(&mut ex, &np.name, psrc, ptree, piece.range, &piece.text)?;
-            }
-            if let Some((_, xml)) = &p.added {
-                let r = ptree.root_element().range();
-                let at = r.start + psrc[r.clone()].rfind("</").unwrap_or(r.end - r.start);
-                tally(&mut ex, &np.name, psrc, ptree, (at, at), xml)?;
             }
         }
     }

@@ -328,6 +328,20 @@ fn links_add_the_hyperlink_style_when_missing() {
 }
 
 #[test]
+fn links_add_the_hyperlink_style_to_self_closed_styles() {
+    let mut pkg = samples::build_notes_none();
+    let xml = format!(r#"<w:styles xmlns:w="{}"/>"#, engine_word::NS_W);
+    pkg.set("word/styles.xml", xml.into_bytes());
+    let out = run(
+        &open(&pkg),
+        json!([{"op": "add_link", "para": 2, "starts_with": "这是", "quote": "第一段", "url": "https://example.org"}]),
+    );
+    let styles = part(&ok(&out), "word/styles.xml");
+    assert!(styles.contains(r#"w:styleId="Hyperlink""#), "{styles}");
+    assert!(styles.ends_with("</w:style></w:styles>"), "{styles}");
+}
+
+#[test]
 fn edits_and_deletes_links() {
     let doc = refs_doc();
     let out = run(

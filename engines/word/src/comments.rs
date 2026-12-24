@@ -364,18 +364,6 @@ fn prefix_of<'a>(root: Node<'a, '_>, ns: &str) -> Option<&'a str> {
         .and_then(|n| n.name())
 }
 
-/// 根元素开始标签的结尾（`>` 或 `/>` 之前，字节位置），和是不是自闭合
-fn root_tag_end(src: &str, root: Node) -> (usize, bool) {
-    let r = root.range();
-    let s = &src[r.clone()];
-    if s.ends_with("/>") && root.first_child().is_none() {
-        (r.end - 2, true)
-    } else {
-        let end = patch::start_tag_end(src, root);
-        (end - 1, false)
-    }
-}
-
 /// 样式：按名字或 id 找段落、字符样式的 id
 fn style_id(styles: Option<&str>, kind: &str, names: &[&str], ids: &[&str]) -> Option<String> {
     let xml = styles?;
@@ -1611,20 +1599,8 @@ fn write(
         match part.src.as_deref() {
             Some(src) => {
                 let t = verify::parse(src)?;
-                let root = t.root_element();
-                let (at, closed) = root_tag_end(src, root);
-                if closed {
-                    batch.push(
-                        &part.name,
-                        first,
-                        (at, at + 2),
-                        format!(">{inner}</{}>", qname(src, root)),
-                    );
-                } else {
-                    let r = root.range();
-                    let close = r.start + src[r.clone()].rfind("</").unwrap_or(r.len());
-                    batch.push(&part.name, first, (close, close), inner);
-                }
+                let (range, text) = patch::append_piece(src, t.root_element(), &inner);
+                batch.push(&part.name, first, range, text);
             }
             None => new_parts.push((*i, inner)),
         }

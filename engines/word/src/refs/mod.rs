@@ -582,8 +582,8 @@ fn write(
         ex.text.insert(*para, Some(out));
     }
     // 补「超链接」样式
-    if let Some((part, at, xml)) = cx.style_piece(&plans)? {
-        batch.push(&part, usize::MAX, (at, at), xml);
+    if let Some((part, range, xml)) = cx.style_piece(&plans)? {
+        batch.push(&part, usize::MAX, range, xml);
         ex.part(&part);
     }
     if let Some((a, b)) = batch.clash() {
