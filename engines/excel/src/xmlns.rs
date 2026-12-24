@@ -51,38 +51,24 @@ fn tag_end(s: &str) -> Option<usize> {
     None
 }
 
-/// 一个开始标签里的命名空间声明：(前缀, 地址)，默认命名空间的前缀是空串。
+/// 一个开始标签里的命名空间声明：(前缀, 地址)，默认命名空间的前缀是空串。一个属性一个属性地走，值里的字不算。
 fn declarations(tag: &str) -> Vec<(&str, &str)> {
     let mut out = vec![];
-    let mut rest = tag;
-    while let Some(k) = rest.find("xmlns") {
-        let before = rest[..k].chars().last();
-        let after = &rest[k + 5..];
-        rest = after;
-        if !before.is_some_and(char::is_whitespace) {
-            continue;
+    let mut rest = tag.find(char::is_whitespace).map_or("", |k| &tag[k..]);
+    while let Some((key, tail)) = rest.split_once('=') {
+        let tail = tail.trim_start();
+        let Some(q) = tail.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            break;
+        };
+        let Some((value, next)) = tail[1..].split_once(q) else {
+            break;
+        };
+        match key.trim().strip_prefix("xmlns") {
+            Some("") => out.push(("", value)),
+            Some(p) if p.starts_with(':') => out.push((&p[1..], value)),
+            _ => {}
         }
-        let (prefix, tail) = match after.strip_prefix(':') {
-            Some(t) => {
-                let n = t
-                    .find(|c: char| c == '=' || c.is_whitespace())
-                    .unwrap_or(t.len());
-                (&t[..n], &t[n..])
-            }
-            None => ("", after),
-        };
-        let tail = tail.trim_start();
-        let Some(tail) = tail.strip_prefix('=') else {
-            continue;
-        };
-        let tail = tail.trim_start();
-        let Some(q) = tail.chars().next().filter(|c| *c == '"' || *c == '\'') else {
-            continue;
-        };
-        let Some(close) = tail[1..].find(q) else {
-            continue;
-        };
-        out.push((prefix, &tail[1..1 + close]));
+        rest = next;
     }
     out
 }
@@ -100,7 +86,7 @@ pub(crate) fn unprefix(xml: &str) -> Result<Cow<'_, str>, Fail> {
         return Ok(Cow::Borrowed(xml));
     }
     // 整份里绑在主命名空间上的前缀；同一个前缀别处另有所指、默认命名空间另有所指，都认不出
-    let mut prefixes: Vec<String> = vec![prefix.to_string()];
+    let (mut prefixes, mut others) = (vec![prefix], vec![]);
     let mut i = 0;
     while let Some(k) = xml[i..].find('<') {
         let lt = i + k;
@@ -112,36 +98,23 @@ pub(crate) fn unprefix(xml: &str) -> Result<Cow<'_, str>, Fail> {
         let Some(len) = tag_end(rest) else { break };
         if !rest.starts_with("</") {
             for (p, uri) in declarations(&rest[..len]) {
-                if p.is_empty() {
-                    if uri != MAIN {
-                        return Err(Fail);
-                    }
-                } else if uri == MAIN && !prefixes.iter().any(|x| x == p) {
-                    prefixes.push(p.to_string());
+                if p.is_empty() && uri != MAIN {
+                    return Err(Fail);
+                }
+                let seen = if uri == MAIN {
+                    &mut prefixes
+                } else {
+                    &mut others
+                };
+                if !p.is_empty() && !seen.contains(&p) {
+                    seen.push(p);
                 }
             }
         }
         i = lt + len;
     }
-    for p in &prefixes {
-        let mut i = 0;
-        while let Some(k) = xml[i..].find("xmlns:") {
-            let at = i + k + 6;
-            i = at;
-            let n = xml[at..]
-                .find(|c: char| c == '=' || c.is_whitespace())
-                .unwrap_or(0);
-            if &xml[at..at + n] == p.as_str() {
-                let tail = xml[at + n..]
-                    .trim_start()
-                    .trim_start_matches('=')
-                    .trim_start();
-                let q = tail.chars().next().unwrap_or('"');
-                if !tail[1..].starts_with(MAIN) || !tail[1 + MAIN.len()..].starts_with(q) {
-                    return Err(Fail);
-                }
-            }
-        }
+    if prefixes.iter().any(|p| others.contains(p)) {
+        return Err(Fail);
     }
 
     let mut out = String::with_capacity(xml.len() + MAIN.len() + 10);
@@ -167,7 +140,8 @@ pub(crate) fn unprefix(xml: &str) -> Result<Cow<'_, str>, Fail> {
             None => ("<", &tag[1..]),
         };
         let body = match prefixes.iter().find(|p| {
-            body.len() > p.len() && body.starts_with(p.as_str()) && body[p.len()..].starts_with(':')
+            body.strip_prefix(**p)
+                .is_some_and(|rest| rest.starts_with(':'))
         }) {
             Some(p) => &body[p.len() + 1..],
             None => body,
@@ -263,6 +237,11 @@ mod tests {
         let xml =
             format!("<x:worksheet xmlns:x=\"{MAIN}\"><x:a xmlns:x=\"urn:other\"/></x:worksheet>");
         assert_eq!(unprefix(&xml), Err(Fail));
+        // 先别有所指、里面才绑回主命名空间的也认不出
+        let xml = format!(
+            "<x:worksheet xmlns:x=\"{MAIN}\"><a xmlns:y=\"urn:other\"/><y:b xmlns:y=\"{MAIN}\"/></x:worksheet>"
+        );
+        assert_eq!(unprefix(&xml), Err(Fail));
         // 默认命名空间也是主命名空间：照样去掉前缀，不再声明一次
         let xml = format!(
             "<x:worksheet xmlns=\"{MAIN}\" xmlns:x=\"{MAIN}\"><x:sheetData/><cols/></x:worksheet>"
@@ -273,5 +252,25 @@ mod tests {
                 "<worksheet xmlns=\"{MAIN}\" xmlns:x=\"{MAIN}\"><sheetData/><cols/></worksheet>"
             )
         );
+    }
+
+    #[test]
+    fn declarations_are_only_read_from_start_tags() {
+        // 正文、注释、CDATA、别的属性的值里写着像声明的字，都不是声明
+        for inside in [
+            "<x:t>xmlns:x=\"示例\"</x:t>",
+            "<x:t>xmlns:x=中文</x:t>",
+            "<!-- <a xmlns:x=\"urn:other\"/> --><x:t/>",
+            "<x:t><![CDATA[<a xmlns:x=\"urn:other\"/>]]></x:t>",
+            "<x:c f=\"a xmlns:x='urn:other'\"/>",
+            "<x:c f=\"a xmlns='urn:other'\"/>",
+        ] {
+            let xml = format!("<x:sst xmlns:x=\"{MAIN}\">{inside}</x:sst>");
+            let want = inside.replace("<x:", "<").replace("</x:", "</");
+            assert_eq!(
+                unprefix(&xml).unwrap(),
+                format!("<sst xmlns=\"{MAIN}\" xmlns:x=\"{MAIN}\">{want}</sst>")
+            );
+        }
     }
 }
