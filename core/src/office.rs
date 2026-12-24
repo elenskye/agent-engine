@@ -410,7 +410,7 @@ impl Default for Tools {
     }
 }
 
-/// 拿到的槽位：丢掉时关掉打开过的文档、删副本、改回宏的设置、放开锁。
+/// 拿到的槽位：丢掉时关掉打开过的文档、删副本、改回宏和提示的设置、放开锁。
 pub struct Slot {
     app: App,
     dir: PathBuf,
@@ -428,6 +428,8 @@ pub struct Slot {
     opening: Option<std::time::Instant>,
     /// 改宏的设置之前的值。
     security: Option<String>,
+    /// 改 Word 的提示设置之前的值（AppleScript 的常量）。
+    alerts: Option<&'static str>,
     was_running: Option<bool>,
     outputs: Vec<PathBuf>,
 }
@@ -491,6 +493,7 @@ impl Slot {
             cleanup_deadline: None,
             opening: None,
             security: None,
+            alerts: None,
             was_running: None,
             outputs: vec![],
         };
@@ -634,6 +637,32 @@ impl Slot {
         Ok(String::from_utf8_lossy(&done.stdout)
             .trim_end_matches('\n')
             .to_owned())
+    }
+
+    /// Word 在脚本运行时不弹提示；槽位丢掉时改回原来的（取消了也改回）。
+    pub fn quiet_word(&mut self) -> Result<(), Error> {
+        let tell = |line: &str| {
+            format!(
+                "tell application id \"{}\"\nwith timeout of 30 seconds\n{line}\nend timeout\nend tell",
+                App::Word.bundle_id()
+            )
+        };
+        // 交回固定的词，不把 Word 的写法拼回脚本
+        let was = self.script(
+            &tell(
+                "set a to display alerts\nif a is alerts none then return \"none\"\nif a is alerts message box then return \"message box\"\nreturn \"all\"",
+            ),
+            &[],
+            STEP,
+        )?;
+        // 先记下再改：改到一半被取消也知道原来是什么
+        self.alerts = match was.as_str() {
+            "none" => return Ok(()),
+            "message box" => Some("alerts message box"),
+            _ => Some("alerts all"),
+        };
+        self.script(&tell("set display alerts to alerts none"), &[], STEP)?;
+        Ok(())
     }
 
     /// 首次借用时，冷启动加进程级防 App Nap 参数，避免后台空闲后脚本被降优先级。
@@ -916,10 +945,17 @@ impl Slot {
             let _ = std::fs::remove_file(marker);
             return;
         };
+        if self.put_back(&format!("set automation security to {was}")) {
+            let _ = std::fs::remove_file(marker);
+        }
+    }
+
+    /// 改回一项设置：自己的时限、不看取消；软件没在跑就不为它启动。交回做成了没有。
+    fn put_back(&self, line: &str) -> bool {
         let name = self.app.bundle_id();
         let script = format!(
             "if application id \"{name}\" is running then\ntell application id \"{name}\"\nwith timeout of 10 seconds\n\
-             set automation security to {was}\nend timeout\nend tell\nend if"
+             {line}\nend timeout\nend tell\nend if"
         );
         let mut cmd = std::process::Command::new(&self.tools.osascript);
         cmd.arg("-e").arg(script);
@@ -930,9 +966,7 @@ impl Slot {
                 ..crate::process::Run::default()
             },
         );
-        if done.is_ok_and(|d| d.status.success()) {
-            let _ = std::fs::remove_file(marker);
-        }
+        done.is_ok_and(|d| d.status.success())
     }
 }
 
@@ -948,6 +982,9 @@ enum Closed {
 impl Drop for Slot {
     fn drop(&mut self) {
         self.close_all();
+        if let Some(was) = self.alerts.take() {
+            self.put_back(&format!("set display alerts to {was}"));
+        }
         self.restore_macros();
         self.quit_if_owned();
         if self.opened.is_empty() {
@@ -1080,12 +1117,14 @@ mod tests {
         let osascript = write(
             "osascript",
             format!(
-                "#!/bin/sh\nshift; echo \"$1\" >> '{scripts}'; source=$1; shift\ncase \"$source\" in *'set ownedNames to'*) echo recovery >> '{log}'; exit 0 ;; esac\ncase \"$source\" in \"application id \"*' is running') case \"$(cat '{mode}' 2>/dev/null)\" in cold|cold_other) echo false ;; *) echo true ;; esac; exit 0 ;; esac\necho \"script $*\" >> '{log}'\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
+                "#!/bin/sh\nshift; echo \"$1\" >> '{scripts}'; source=$1; shift\ncase \"$source\" in *'set ownedNames to'*) echo recovery >> '{log}'; exit 0 ;; esac\ncase \"$source\" in \"application id \"*' is running') case \"$(cat '{mode}' 2>/dev/null)\" in cold|cold_other) echo false ;; *) echo true ;; esac; exit 0 ;; esac\necho \"script $*\" >> '{log}'\nif [ -f '{hang_on}' ]; then case \"$source\" in *\"$(cat '{hang_on}')\"*) rm '{hang_on}'; touch '{hung}'; sleep 30 ;; esac; fi\ncase \"$(cat '{mode}' 2>/dev/null)\" in\n\
                  cold|cold_other) case \"$source\" in *'quit saving ask'*) if [ \"$(cat '{mode}')\" = cold ]; then echo quit >> '{log}'; fi ;; *'set done to'*) echo closed ;; *) echo low ;; esac ;;\n                 warm) case \"$source\" in *'set done to'*) echo closed ;; *) echo true ;; esac ;;\n                 late) case \"$source\" in *'set done to'*) rm '{mode}' ;; *) echo low ;; esac ;;\n                 hang) rm '{mode}'; sleep 30 ;;\nfail) rm '{mode}'; echo '/tmp/x.scpt: execution error: Parameter error. (-50)' >&2; exit 1 ;;\ndenied) echo 'execution error: Not authorized (-1743)' >&2; exit 1 ;;\n\
                  *) case \"$source\" in *'set done to'*) echo closed ;; *) echo low ;; esac ;;\nesac\n",
                 log = log.display(),
                 mode = mode.display(),
-                scripts = scripts.display()
+                scripts = scripts.display(),
+                hang_on = dir.join("hang_on").display(),
+                hung = dir.join("hung").display()
             ),
         );
         Tools { open, osascript }
@@ -1769,6 +1808,54 @@ mod tests {
         let path = slot.put("xlsx", b"x").unwrap();
         slot.open(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "by_ui");
+    }
+
+    #[test]
+    fn word_alerts_are_put_back_even_after_a_cancel() {
+        let scripts = |dir: &Path| std::fs::read_to_string(dir.join("scripts")).unwrap();
+        let off = "set display alerts to alerts none";
+        let back = "set display alerts to alerts all";
+        // 正常走完；导出的时候取消；关提示的那一步上取消
+        for stop_at in ["", "export", "quiet"] {
+            let (dir, tools) = setup();
+            let cancel = Cancel::new();
+            let base = dir.path().join("slots");
+            let mut slot = Slot::take_in(App::Word, &base, &cancel, WAIT, tools).unwrap();
+            let cancel_on = |line: &'static str| {
+                let (stop, dir) = (cancel.clone(), dir.path().to_owned());
+                std::fs::write(dir.join("hang_on"), line).unwrap();
+                std::thread::spawn(move || {
+                    while !dir.join("hung").exists() {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    stop.cancel();
+                })
+            };
+            if stop_at == "quiet" {
+                let stopper = cancel_on(off);
+                assert_eq!(slot.quiet_word(), Err(Error::Cancelled));
+                stopper.join().unwrap();
+            } else {
+                slot.quiet_word().unwrap();
+                assert!(scripts(dir.path()).contains(off));
+            }
+            if stop_at == "export" {
+                let stopper = cancel_on("export");
+                assert_eq!(slot.script("export", &[], STEP), Err(Error::Cancelled));
+                stopper.join().unwrap();
+            }
+            assert!(!scripts(dir.path()).contains(back));
+            drop(slot);
+            let all = scripts(dir.path());
+            let last = all
+                .rfind(back)
+                .unwrap_or_else(|| panic!("{stop_at}：{all}"));
+            assert!(last > all.rfind(off).unwrap(), "{stop_at}");
+            // 先看 Word 在不在跑，不为改回去启动它
+            assert!(all[..last].ends_with(
+                "if application id \"com.microsoft.Word\" is running then\ntell application id \"com.microsoft.Word\"\nwith timeout of 10 seconds\n"
+            ));
+        }
     }
 
     #[test]

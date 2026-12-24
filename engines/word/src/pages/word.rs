@@ -130,17 +130,6 @@ mod imp {
     /// 快速查看的时限。
     const QUICKLOOK: Duration = Duration::from_secs(60);
 
-    /// 记下原来的提示设置、改成不提示，交回原来的（固定的词）。
-    const QUIET: &str = r#"tell application "Microsoft Word"
-with timeout of 30 seconds
-set a to display alerts
-set display alerts to alerts none
-if a is alerts all then return "all"
-if a is alerts message box then return "message box"
-return "none"
-end timeout
-end tell"#;
-
     /// 等这份出现在 Word 里（最多一分钟）。
     const WAIT: &str = r#"on run argv
 set docName to item 1 of argv
@@ -170,26 +159,8 @@ end run"#;
 
     pub(super) fn pdf(ext: &str, copy: &[u8], cancel: &Cancel) -> Result<Vec<u8>> {
         let mut slot = Slot::take(App::Word, cancel).map_err(from_office)?;
-        let was = slot
-            .script(QUIET, &[], Duration::from_secs(45))
-            .map_err(from_office)?;
-        let out = export(&mut slot, ext, copy);
-        // 改回原来的提示设置（尽力而为；Word 卡住时改不回，它只管脚本运行时的提示）
-        let level = match was.as_str() {
-            "all" => "alerts all",
-            "message box" => "alerts message box",
-            _ => "alerts none",
-        };
-        if level != "alerts none" {
-            let _ = slot.script(
-                &format!(
-                    "tell application \"Microsoft Word\"\nwith timeout of 10 seconds\nset display alerts to {level}\nend timeout\nend tell"
-                ),
-                &[],
-                Duration::from_secs(15),
-            );
-        }
-        out
+        slot.quiet_word().map_err(from_office)?;
+        export(&mut slot, ext, copy)
     }
 
     fn export(slot: &mut Slot, ext: &str, copy: &[u8]) -> Result<Vec<u8>> {

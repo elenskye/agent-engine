@@ -32,21 +32,11 @@ mod imp {
     use engine_core::office;
 
     use super::super::{Job, Saved};
-    use crate::{Cancel, Error, Result};
+    use crate::pages::{failed, from_office};
+    use crate::{Cancel, Result};
 
     /// 整段脚本的时限（脚本里的 `with timeout` 比它短一点）
     const LIMIT: Duration = Duration::from_secs(600);
-
-    /// 记下原来的提示设置、改成不提示，交回原来的（固定的词，同 `pages::word`）
-    const QUIET: &str = r#"tell application "Microsoft Word"
-with timeout of 30 seconds
-set a to display alerts
-set display alerts to alerts none
-if a is alerts all then return "all"
-if a is alerts message box then return "message box"
-return "none"
-end timeout
-end tell"#;
 
     const SCRIPT: &str = r#"on run argv
 set docName to item 1 of argv
@@ -226,37 +216,19 @@ return n
 end pass"#;
 
     pub(super) fn update(copy: &[u8], ext: &str, job: &Job, cancel: &Cancel) -> Result<Saved> {
-        let mut slot = office::Slot::take(office::App::Word, cancel).map_err(borrowed)?;
-        let was = slot
-            .script(QUIET, &[], Duration::from_secs(45))
-            .map_err(borrowed)?;
-        let out = run(&mut slot, copy, ext, job);
-        // 改回原来的提示设置（尽力而为）
-        let level = match was.as_str() {
-            "all" => "alerts all",
-            "message box" => "alerts message box",
-            _ => "alerts none",
-        };
-        if level != "alerts none" {
-            let _ = slot.script(
-                &format!(
-                    "tell application \"Microsoft Word\"\nwith timeout of 10 seconds\nset display alerts to {level}\nend timeout\nend tell"
-                ),
-                &[],
-                Duration::from_secs(15),
-            );
-        }
-        out
+        let mut slot = office::Slot::take(office::App::Word, cancel).map_err(from_office)?;
+        slot.quiet_word().map_err(from_office)?;
+        run(&mut slot, copy, ext, job)
     }
 
     fn run(slot: &mut office::Slot, copy: &[u8], ext: &str, job: &Job) -> Result<Saved> {
-        let path = slot.put(ext, copy).map_err(borrowed)?;
+        let path = slot.put(ext, copy).map_err(from_office)?;
         let base = job.base.then(|| slot.reserve("docx"));
         let out = job.save.then(|| slot.reserve("docx"));
         for p in base.iter().chain(out.iter()) {
             slot.renamed(p);
         }
-        slot.open(&path).map_err(borrowed)?;
+        slot.open(&path).map_err(from_office)?;
         let name = office::Slot::name(&path);
         let s = |p: &Option<std::path::PathBuf>| {
             p.as_ref()
@@ -283,9 +255,9 @@ end pass"#;
                 &args.iter().map(String::as_str).collect::<Vec<_>>(),
                 LIMIT,
             )
-            .map_err(borrowed)?;
+            .map_err(from_office)?;
         if said == "missing" {
-            return Err(crate::pages::failed(
+            return Err(failed(
                 "Word 没能打开这份文件（可能要修复、要密码，或格式不认）",
             ));
         }
@@ -301,10 +273,10 @@ end pass"#;
             }
         }
         if let Some(p) = &out {
-            saved.updated = Some(slot.read(p).map_err(borrowed)?);
+            saved.updated = Some(slot.read(p).map_err(from_office)?);
         }
         if let Some(p) = &base {
-            saved.base = Some(slot.read(p).map_err(borrowed)?);
+            saved.base = Some(slot.read(p).map_err(from_office)?);
         }
         Ok(saved)
     }
@@ -319,10 +291,6 @@ end pass"#;
             .iter()
             .filter(|n| n.starts_with("word/") && n.ends_with(".xml"))
             .any(|n| pkg.get_str(n).is_ok_and(|x| re.is_match(&x)))
-    }
-
-    fn borrowed(e: office::Error) -> Error {
-        crate::pages::from_office(e)
     }
 }
 
