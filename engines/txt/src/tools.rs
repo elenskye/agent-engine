@@ -6,7 +6,9 @@
 
 use std::sync::OnceLock;
 
-use engine_core::call::{Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Toolkit};
+use engine_core::call::{
+    Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Toolkit, read_limited,
+};
 use engine_core::find::{Match, Query};
 use engine_core::tool::ToolSpec;
 use serde_json::{Value, json};
@@ -58,10 +60,18 @@ fn tool_error(e: Error) -> ToolError {
 /// 读文件、认格式、解码、切单元。参数已照清单校验、补过默认值。
 fn load(args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolError> {
     let file = args["file"].as_str().unwrap_or_default();
-    let bytes = ctx.files.read(file)?;
-    ctx.cancel.check()?;
     let name = file.rsplit(['/', '\\']).next().filter(|n| !n.is_empty());
-    let opts = Options {
+    let opts = options(args, ctx);
+    let limit = opts.max_bytes;
+    let bytes = read_limited(ctx.files, file, limit, |_| {
+        tool_error(Error::TooLarge { limit })
+    })?;
+    ctx.cancel.check()?;
+    crate::from_bytes(&bytes, name, &opts).map_err(tool_error)
+}
+
+fn options(args: &Value, ctx: &Ctx<'_>) -> Options {
+    Options {
         encoding: args["encoding"]
             .as_str()
             .map(str::trim)
@@ -69,8 +79,7 @@ fn load(args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolError> {
             .map(str::to_string),
         cancel: ctx.cancel.clone(),
         ..Options::default()
-    };
-    crate::from_bytes(&bytes, name, &opts).map_err(tool_error)
+    }
 }
 
 /// `lines` / `section` / `cues` / `time` / `pages` 五选一（`lines` 可以带 `column`）；EPUB 接着读的 `from`
@@ -586,19 +595,13 @@ fn txt_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
             true,
         )
     })?;
-    let bytes = ctx.files.read(file)?;
+    let limit = crate::EDIT_MAX;
+    let bytes = read_limited(ctx.files, file, limit, |_| {
+        edit_error(Error::TooLarge { limit })
+    })?;
     ctx.cancel.check()?;
     let name = file.rsplit(['/', '\\']).next().filter(|n| !n.is_empty());
-    let opts = Options {
-        encoding: args["encoding"]
-            .as_str()
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-            .map(str::to_string),
-        cancel: ctx.cancel.clone(),
-        ..Options::default()
-    };
-    let edited = crate::edit(&bytes, name, &req, &opts).map_err(edit_error)?;
+    let edited = crate::edit(&bytes, name, &req, &options(args, ctx)).map_err(edit_error)?;
     Ok(edit_output(edited, name.unwrap_or("新文件.txt"), &req))
 }
 

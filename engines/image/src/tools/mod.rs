@@ -6,7 +6,9 @@
 
 use std::sync::OnceLock;
 
-use engine_core::call::{Attachment, AttachmentContent, Ctx, Output, ToolError, Toolkit};
+use engine_core::call::{
+    Attachment, AttachmentContent, Ctx, Output, ToolError, Toolkit, read_limited,
+};
 use engine_core::tool::ToolSpec;
 use serde_json::Value;
 
@@ -89,27 +91,11 @@ impl Input {
 /// 经 `ctx.files` 读 `file`，查 200 MB 上限。参数已照清单校验、补过默认值。
 pub(crate) fn read_input(args: &Value, ctx: &Ctx<'_>) -> Result<Input, ToolError> {
     let file = args["file"].as_str().unwrap_or_default();
-    // 能拿到本机路径的先看大小，超了不读进内存
-    if let Some(len) = ctx
-        .files
-        .local_path(file)
-        .and_then(|p| std::fs::metadata(p).ok())
-        .map(|m| m.len())
-        && len > MAX_FILE_BYTES
-    {
-        return Err(tool_error(Error::TooLarge(format!(
-            "文件 {} MB，超过 200 MB",
-            len / (1024 * 1024)
-        ))));
-    }
-    let bytes = ctx.files.read(file)?;
+    let bytes = read_limited(ctx.files, file, MAX_FILE_BYTES, |len| {
+        let mb = len / (1024 * 1024);
+        tool_error(Error::TooLarge(format!("文件 {mb} MB，超过 200 MB")))
+    })?;
     ctx.cancel.check()?;
-    if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(tool_error(Error::TooLarge(format!(
-            "文件 {} MB，超过 200 MB",
-            bytes.len() / (1024 * 1024)
-        ))));
-    }
     let name = file
         .rsplit(['/', '\\'])
         .next()

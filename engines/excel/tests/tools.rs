@@ -220,6 +220,28 @@ fn errors_say_what_to_do() {
         )
         .unwrap_err();
     assert_eq!(e.kind, "too_large");
+    // 超限的本机文件不读进内存
+    struct Big;
+    impl engine_core::call::Files for Big {
+        fn read(&self, _: &str) -> Result<Vec<u8>, engine_core::call::ToolError> {
+            panic!("不该读进内存")
+        }
+        fn local_path(&self, path: &str) -> Option<std::path::PathBuf> {
+            Some(path.into())
+        }
+    }
+    let ctx = engine_core::call::Ctx {
+        files: &Big,
+        ..host.ctx(&cancel)
+    };
+    let e = toolkit
+        .call(
+            "excel_read",
+            &json!({ "file": "samples/out/xlsx/budget.xlsx" }),
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(e.kind, "too_large");
     // 取消
     cancel.cancel();
     let e = engine_excel::tools::call(

@@ -703,6 +703,25 @@ pub trait Files {
     }
 }
 
+/// 经 `files` 读 `path`，最多 `max` 字节：给得出本机路径的先看大小，超了不读进内存；给不出的读完再查。
+/// 超了的说法归引擎，`too_large` 收到实际的字节数。
+pub fn read_limited(
+    files: &dyn Files,
+    path: &str,
+    max: u64,
+    too_large: impl FnOnce(u64) -> ToolError,
+) -> Result<Vec<u8>, ToolError> {
+    let on_disk = files.local_path(path).and_then(|p| fs::metadata(p).ok());
+    if let Some(meta) = on_disk.filter(|meta| meta.len() > max) {
+        return Err(too_large(meta.len()));
+    }
+    let bytes = files.read(path)?;
+    if bytes.len() as u64 > max {
+        return Err(too_large(bytes.len() as u64));
+    }
+    Ok(bytes)
+}
+
 pub trait Approve {
     /// 普通免费、本机工具设置了每次确认时，quote 为 None。
     fn ask(&self, tool: &ToolSpec, quote: Option<&Quote>) -> bool;

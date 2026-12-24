@@ -34,6 +34,40 @@ fn manifest_passes_the_self_check_and_every_example_runs() {
     toolkit.check_examples(&host.ctx(&cancel)).unwrap();
 }
 
+/// 超过上限的本机文件不读进内存：读和改各报自己的上限
+#[test]
+fn oversized_files_are_refused_before_reading() {
+    struct Big(engine_core::call::NamedTempFile);
+    impl engine_core::call::Files for Big {
+        fn read(&self, _: &str) -> Result<Vec<u8>, engine_core::call::ToolError> {
+            panic!("不该读进内存")
+        }
+        fn local_path(&self, _: &str) -> Option<std::path::PathBuf> {
+            Some(self.0.path().into())
+        }
+    }
+    let big = Big(engine_core::call::NamedTempFile::new().unwrap());
+    big.0.as_file().set_len(201 * 1024 * 1024).unwrap();
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    let ctx = engine_core::call::Ctx {
+        files: &big,
+        ..host.ctx(&cancel)
+    };
+    for (tool, args, limit) in [
+        ("txt_read", json!({"file": "大.txt"}), 200),
+        (
+            "txt_edit",
+            json!({"file": "大.txt", "edits": [{"old": "甲", "new": "乙"}]}),
+            50,
+        ),
+    ] {
+        let e = engine_txt::tools::call(tool, &args, &ctx).unwrap_err();
+        assert_eq!(e.kind, "too_large");
+        assert!(e.message.contains(&format!("{limit} MB")), "{}", e.message);
+    }
+}
+
 fn call(
     name: &str,
     args: Value,

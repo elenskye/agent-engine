@@ -14,7 +14,7 @@ use crate::{
     Document, Error, Limits, Open,
     read::{Part, Scope},
 };
-use engine_core::call::{Ctx, Files, Output, ToolError, Toolkit};
+use engine_core::call::{Ctx, Output, ToolError, Toolkit, read_limited};
 use engine_core::tool::ToolSpec;
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -139,26 +139,27 @@ fn fence(s: &str) -> String {
     s.replace("</file-text", "<\\/file-text")
 }
 
-fn larger(files: &dyn Files, path: &str, limit: u64) -> bool {
-    files
-        .local_path(path)
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|m| m.len() > limit)
+/// 读文件，超过调用方给的上限报 `too_large`。
+fn read_bytes(limits: &Limits, ctx: &Ctx<'_>, file: &str) -> Result<Vec<u8>, ToolError> {
+    read_limited(ctx.files, file, limits.file, |_| {
+        tool_error(Error::TooLarge)
+    })
 }
 
 fn read_file(limits: &Limits, ctx: &Ctx<'_>, file: &str) -> Result<Vec<u8>, ToolError> {
-    if larger(ctx.files, file, limits.file) {
-        return Err(tool_error(Error::TooLarge));
-    }
     if ctx.files.local_path(file).is_some_and(|p| p.is_dir()) {
         return Err(tool_error(Error::OldFormat(crate::OldFormat::Keynote)));
     }
-    ctx.files.read(file)
+    read_bytes(limits, ctx, file)
 }
 
 /// 要放进页里的图片文件。读不了的交一句原因，点名是哪张由写入那边加。
 fn read_image(ctx: &Ctx<'_>, src: &str) -> Result<Vec<u8>, String> {
-    if larger(ctx.files, src, crate::edit::MAX_IMAGE as u64) {
+    let on_disk = ctx
+        .files
+        .local_path(src)
+        .and_then(|p| std::fs::metadata(p).ok());
+    if on_disk.is_some_and(|m| m.len() > crate::edit::MAX_IMAGE as u64) {
         return Err("超过 20 MB，请先缩小".into());
     }
     ctx.files
@@ -172,17 +173,14 @@ enum Input {
 }
 impl Input {
     fn get(limits: &Limits, file: &str, ctx: &Ctx<'_>) -> Result<Self, ToolError> {
-        if let Some(path) = ctx.files.local_path(file) {
-            if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                return crate::office::Held::copy(&path, *limits, ctx.cancel)
-                    .map(Self::Directory)
-                    .map_err(tool_error);
-            }
-            if path.metadata().is_ok_and(|m| m.len() > limits.file) {
-                return Err(tool_error(Error::TooLarge));
-            }
+        if let Some(path) = ctx.files.local_path(file)
+            && path.symlink_metadata().is_ok_and(|m| m.is_dir())
+        {
+            return crate::office::Held::copy(&path, *limits, ctx.cancel)
+                .map(Self::Directory)
+                .map_err(tool_error);
         }
-        Ok(Self::Bytes(ctx.files.read(file)?))
+        read_bytes(limits, ctx, file).map(Self::Bytes)
     }
     fn source(&self) -> crate::office::Source<'_> {
         match self {

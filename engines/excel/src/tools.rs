@@ -12,7 +12,9 @@ mod ops;
 
 use std::sync::OnceLock;
 
-use engine_core::call::{Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Toolkit};
+use engine_core::call::{
+    Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Toolkit, read_limited,
+};
 use engine_core::find::{Match, Query};
 use engine_core::tool::ToolSpec;
 use serde_json::{Map, Value, json};
@@ -165,7 +167,9 @@ fn source<'a>(
     ctx: &Ctx<'a>,
 ) -> Result<(Vec<u8>, Open<'a>), ToolError> {
     let file = args["file"].as_str().unwrap_or_default();
-    let bytes = ctx.files.read(file)?;
+    let bytes = read_limited(ctx.files, file, limits.max_file, |_| {
+        tool_error(Error::too_large(limits.max_file))
+    })?;
     ctx.cancel.check()?;
     let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
     let encoding = args["encoding"]
