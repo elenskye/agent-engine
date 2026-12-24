@@ -24,7 +24,6 @@ use crate::{decode, svg, transform};
 const QUALITY: u8 = 90;
 /// 没写 DPI、写得离谱时用的。
 const DEFAULT_DPI: f64 = 96.0;
-const CM_PER_INCH: f64 = 2.54;
 const EMU_PER_INCH: f64 = 914_400.0;
 
 /// 上限，由各家给；默认是 §3 的 `office` 档。
@@ -129,12 +128,6 @@ impl Prepared {
     pub fn natural_emu(&self) -> (f64, f64) {
         let (w, h) = self.natural_inches;
         (w * EMU_PER_INCH, h * EMU_PER_INCH)
-    }
-
-    /// 自然宽高，厘米。
-    pub fn natural_cm(&self) -> (f64, f64) {
-        let (w, h) = self.natural_inches;
-        (w * CM_PER_INCH, h * CM_PER_INCH)
     }
 }
 

@@ -1128,7 +1128,7 @@ fn real_samples() {
         if marks(&bytes) != marks(&p.raster.bytes) {
             problems.push(format!("{label}：标识没带全"));
         }
-        let cm = p.natural_cm();
+        let inches = p.natural_inches;
         println!(
             "| {label} | {} {w}×{h} | {} | {} {}×{} {} KB{} | {:.1}×{:.1} | {took:.2?} | {} |",
             probe.format.label(),
@@ -1142,8 +1142,8 @@ fn real_samples() {
             } else {
                 ""
             },
-            cm.0,
-            cm.1,
+            inches.0 * 2.54,
+            inches.1 * 2.54,
             p.notes.join(" ")
         );
         if let Ok(out) = std::env::var("ENGINE_IMAGE_OUT") {
