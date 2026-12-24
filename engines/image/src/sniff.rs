@@ -703,7 +703,9 @@ fn png(b: &[u8]) -> Option<Probe> {
     let mut p = base(Format::Png, 0, 0);
     p.raw_size = None;
     let mut pos = 8usize;
-    let (mut animated, mut data_first, mut framed, mut palette) = (false, false, false, false);
+    let (mut animated, mut seen_data, mut palette) = (false, false, false);
+    // 第一个 fcTL 前面有没有 IDAT
+    let mut cover = None;
     while let (Some(len), Some(kind)) = (be32(b, pos).map(|l| l as usize), b.get(pos + 4..pos + 8))
     {
         let start = pos + 8;
@@ -763,23 +765,23 @@ fn png(b: &[u8]) -> Option<Probe> {
             }
             b"caBX" => p.blocks.c2pa.push(start..end),
             // 规范：在 PLTE、IDAT 之前才算，矩阵只能是 0
-            b"cICP" if data.len() == 4 && data[2] == 0 && !data_first && !palette => {
+            b"cICP" if data.len() == 4 && data[2] == 0 && !seen_data && !palette => {
                 p.blocks.png_cicp = data.try_into().ok();
             }
             b"PLTE" => palette = true,
-            b"acTL" if !data_first => {
+            b"acTL" if !seen_data => {
                 p.frames = be32(data, 0)?.max(1);
                 animated = true;
             }
-            b"IDAT" => data_first |= !framed,
-            b"fcTL" => framed = true,
+            b"IDAT" => seen_data = true,
+            b"fcTL" => cover = cover.or(Some(seen_data)),
             b"IEND" => break,
             _ => {}
         }
         pos = end + 4;
     }
     p.raw_size?;
-    p.blocks.apng_cover = animated && data_first && framed;
+    p.blocks.apng_cover = animated && cover == Some(true);
     Some(p)
 }
 

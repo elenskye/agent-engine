@@ -358,6 +358,31 @@ fn an_animation_with_a_separate_cover_gives_its_first_frame() {
     }
 }
 
+/// 规范：`cICP`、`acTL` 排在图像数据后面的不算。首帧就是 IDAT（`fcTL` 在它前面）时也一样。
+#[test]
+fn colour_and_animation_chunks_after_the_picture_data_do_not_count() {
+    let idat = (b"IDAT", solid(40, 30, [255, 0, 0]));
+    let head = (b"fcTL", fctl(0, (40, 30, 0, 0)));
+    let control = (b"acTL", [1u32.to_be_bytes(), [0; 4]].concat());
+    let p3 = (b"cICP", vec![12, 13, 0, 1]);
+    let end = (b"IEND", Vec::new());
+    let late = png(
+        40,
+        30,
+        &[control.clone(), head.clone(), idat.clone(), p3, end.clone()],
+    );
+    let info = call("image_info", "a.png", &late, json!({})).unwrap();
+    assert_eq!(info.data["color_space"], "sRGB");
+    assert!(!info.text.contains("封面"), "{}", info.text);
+    let out = call("image_prep", "a.png", &late, json!({"format": "png"})).unwrap();
+    assert_eq!(pixels(file(&out)).get_pixel(5, 5), &Rgba([255, 0, 0, 255]));
+
+    let frames = (b"acTL", [7u32.to_be_bytes(), [0; 4]].concat());
+    let late = png(40, 30, &[head, idat, frames, end]);
+    let info = call("image_info", "a.png", &late, json!({})).unwrap();
+    assert_eq!(info.data["frames"], 1);
+}
+
 #[test]
 fn a_first_frame_smaller_than_the_canvas_is_placed() {
     let d = decode::decode(&covered(2, (10, 6, 4, 3), None), &Cancel::new()).unwrap();
