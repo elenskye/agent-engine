@@ -304,7 +304,12 @@ pub(crate) fn time(s: &str) -> Option<u64> {
     if m >= 60 || sec >= 60 {
         return None;
     }
-    Some(((h * 60 + m) * 60 + sec) * 1000 + ms)
+    h.checked_mul(60)?
+        .checked_add(m)?
+        .checked_mul(60)?
+        .checked_add(sec)?
+        .checked_mul(1000)?
+        .checked_add(ms)
 }
 
 /// 去掉样式标记，留下字和换行；遇到说话人标记时交给调用方处理。
@@ -480,6 +485,10 @@ mod tests {
         assert_eq!(time("100:00:00,000"), Some(360_000_000));
         assert_eq!(time("00:61:00,000"), None);
         assert_eq!(time("abc"), None);
+        // 装得下的最大一毫秒；再大的不回绕
+        assert_eq!(time("5124095576030:25:51.615"), Some(u64::MAX));
+        assert_eq!(time("5124095576030:25:51.616"), None);
+        assert_eq!(time("5124095576031:00:00.000"), None);
         assert_eq!(
             timing_line("00:00:01.000 --> 00:00:02.500 align:start"),
             Some((1000, 2500))
