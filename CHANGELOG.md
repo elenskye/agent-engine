@@ -2,6 +2,18 @@
 
 只写发出去的版本里调用方要知道的：工具和 Rust 接口的变化、已有行为的变化、升级要改什么。参数细则以 `engines/*/tools/*.json` 为准。两家 App 都接上以后，那一版压成几行；当时的全文在各版的 tag 里（`git show v1.7.0:CHANGELOG.md`，旧卡片的参数怎么转成新写法的对照表也在那里）。
 
+## 1.7.1（2026-12-25）
+
+修毛病、整理代码和文档，工具和参数没有增减。**升级不用改代码**：装 1.7.1 的 `engine` 就生效，钉着 1.7.0 的 App 照常用；删掉的 Rust 公开项（core `process::wait`、`runtime::Engine::manifest_full`、`Hold::renew_at` / `settle_at`，engine-pdf `terminal_toolkit`，engine-image `natural_cm`，engine-excel `CreateRequest`，engine-txt `markdown_plain`）两家都没用过。
+
+- **花钱**：网页搜索、抓取换到后备的付费服务时也先占额度；Mathpix 准备以后单价变了报 `denied`，要重新报价；Parallel 回得残缺又没写用量时按请求页数估着记账；百炼的时长和 token 分两次报的，合起来再结清。
+- **调用**：取消时不再等后台的孙进程；取消时只读到报价的算 `cancelled`，不当成做完；`--out` 里同名的全文改了名，`text_file` 照样指对。
+- **Excel**：`.xlsx` 里 1900 年 3 月前的 ISO 日期读得对，写坏的时间和时区不当日期；`excel_pages` 有东西却没导出来的表报错，老格式里分不清是不是空表的列在新字段 `unsure`。
+- **Word**：设置、样式、注释部件的根是自闭合时能往里加；改完字两头的空格都留得住；借 Word 中途取消也把它的提示设置改回去；编号大得离谱的照数字写。
+- **PPT、图片**：EXIF 缩略图的位置信息清得干净；SVG 的 PNG 后备不超像素上限；GIF 里的 XMP 逐块找，块对不齐又带位置的报 `metadata_unsupported`。
+- **PDF**：页面写着离谱的旋转值时转页不出错。
+- **文字、网页、录音**：字幕时间大到溢出的不认；零时长的字幕按时间读、找、改时算起点；正则从范围中间起找，前面的字不会吞掉命中；只计数的 `web_find` 不再写「只列了前 0 处」；转写接缝两边拆词不同时少留重复。
+
 ## 1.7.0（2026-12-23）
 
 - 新引擎 engine-image（`image_*` 六件）、engine-audio（`audio_*` 六件，流式接口在 feature `stream`），工具 76 → 88。

@@ -96,6 +96,6 @@ pub const NS_V: &str = "urn:schemas-microsoft-com:vml";
 mod tests {
     #[test]
     fn version_matches_manifest() {
-        assert_eq!(super::VERSION, "1.7.0");
+        assert_eq!(super::VERSION, "1.7.1");
     }
 }
