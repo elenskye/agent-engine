@@ -817,19 +817,7 @@ impl Slot {
             return false;
         };
         let prefix = format!("{}/", dir.to_string_lossy());
-        let (id, doc) = (self.app.bundle_id(), self.app.document());
-        let path = match self.app {
-            App::Keynote => format!("set p to POSIX path of (file of {doc} n)"),
-            App::PowerPoint => format!(
-                "try\nset p to full name of {doc} n as text\nif p does not start with \"/\" then set p to POSIX path of (p as alias)\non error\nset p to path of {doc} n as text\nif p does not start with \"/\" then set p to POSIX path of (p as alias)\nif p does not end with \"/\" then set p to p & \"/\"\nset p to p & n\nend try"
-            ),
-            _ => format!(
-                "set p to full name of {doc} n as text\nif p does not start with \"/\" then set p to POSIX path of (p as alias)"
-            ),
-        };
-        let script = format!(
-            "on run argv\nset slotPrefix to item 1 of argv\nset ownedNames to {{}}\nset couldNotClose to false\nif application id \"{id}\" is running then\ntell application id \"{id}\"\nwith timeout of 8 seconds\nrepeat with d in every {doc}\ntry\nset n to name of d as text\nif n starts with \"engine-\" then\n{path}\nconsidering case\nif p is (slotPrefix & n) or p is (slotPrefix & n & \"/\") then set end of ownedNames to n\nend considering\nend if\nend try\nend repeat\nrepeat with n in ownedNames\ntry\nclose {doc} (n as text) saving no\non error\nset couldNotClose to true\nend try\nend repeat\nend timeout\nend tell\nend if\nreturn couldNotClose\nend run"
-        );
+        let script = recovery_script(self.app);
         let mut cmd = std::process::Command::new(&self.tools.osascript);
         cmd.arg("-e").arg(script).arg(prefix);
         crate::process::run(
@@ -1018,6 +1006,25 @@ impl Slot {
         );
         done.is_ok_and(|d| d.status.success())
     }
+}
+
+/// 按路径认出槽位里还开着的副本、按名字关；交回有没有关不掉的。
+fn recovery_script(app: App) -> String {
+    let (id, doc) = (app.bundle_id(), app.document());
+    let path = match app {
+        App::Keynote => format!("set p to POSIX path of (file of {doc} n)"),
+        App::PowerPoint => format!(
+            "try\nset p to full name of {doc} n as text\nif p does not start with \"/\" then set p to POSIX path of (p as alias)\non error\nset p to path of {doc} n as text\nif p does not start with \"/\" then set p to POSIX path of (p as alias)\nif p does not end with \"/\" then set p to p & \"/\"\nset p to p & n\nend try"
+        ),
+        _ => format!(
+            "set p to full name of {doc} n as text\nif p does not start with \"/\" then set p to POSIX path of (p as alias)"
+        ),
+    };
+    // 先要一串名字再逐个看：Word 不认 `repeat with d in every document`（-1708）。
+    // `considering case` 放在 `tell` 外面：Word 自己有个属性叫 case，写在里面编译不过。
+    format!(
+        "on run argv\nset slotPrefix to item 1 of argv\nset ownedNames to {{}}\nset allNames to {{}}\nset couldNotClose to false\nconsidering case\nif application id \"{id}\" is running then\ntell application id \"{id}\"\nwith timeout of 8 seconds\nif (count of {doc}s) > 0 then set allNames to name of every {doc}\nrepeat with d in allNames\ntry\nset n to d as text\nif n starts with \"engine-\" then\n{path}\nif p is (slotPrefix & n) or p is (slotPrefix & n & \"/\") then set end of ownedNames to n\nend if\nend try\nend repeat\nrepeat with n in ownedNames\ntry\nclose {doc} (n as text) saving no\non error\nset couldNotClose to true\nend try\nend repeat\nend timeout\nend tell\nend if\nend considering\nreturn couldNotClose\nend run"
+    )
 }
 
 /// 关一份文稿的结果。
@@ -1908,6 +1915,32 @@ mod tests {
             assert!(all[..last].ends_with(
                 "if application id \"com.microsoft.Word\" is running then\ntell application id \"com.microsoft.Word\"\nwith timeout of 10 seconds\n"
             ));
+        }
+    }
+
+    /// 照真软件的词典编译（不运行、不打开它）：假的 osascript 看不出词典里的名字撞了。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_recovery_script_compiles_against_the_real_apps() {
+        let dir = tempfile::tempdir().unwrap();
+        for (app, name) in [
+            (App::Word, "Microsoft Word"),
+            (App::Excel, "Microsoft Excel"),
+            (App::PowerPoint, "Microsoft PowerPoint"),
+            (App::Keynote, "Keynote"),
+        ] {
+            if !Path::new(&format!("/Applications/{name}.app")).exists() {
+                continue;
+            }
+            let done = std::process::Command::new("/usr/bin/osacompile")
+                .arg("-o")
+                .arg(dir.path().join("a.scpt"))
+                .arg("-e")
+                .arg(recovery_script(app))
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&done.stderr);
+            assert!(done.status.success(), "{app:?}: {error}");
         }
     }
 
