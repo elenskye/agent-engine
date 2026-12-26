@@ -434,14 +434,16 @@ pub(crate) fn codes_in(p: Node) -> Vec<String> {
     // 复杂域：(代码, 到了 separate 没有)；只收最外层的
     let mut stack: Vec<(String, bool)> = Vec::new();
     for n in p.descendants().filter(|n| n.is_element()) {
-        if n.tag_name().namespace() != Some(NS_W) && !crate::math::instruction(n) {
-            continue;
-        }
-        match if crate::math::instruction(n) {
+        let tag = if n.has_tag_name((crate::NS_M, "t"))
+            && stack.last().is_some_and(|(_, result)| !*result)
+        {
             "instrText"
-        } else {
+        } else if n.tag_name().namespace() == Some(NS_W) {
             n.tag_name().name()
-        } {
+        } else {
+            continue;
+        };
+        match tag {
             "fldSimple" if stack.is_empty() => {
                 out.push(n.attribute((NS_W, "instr")).unwrap_or("").to_string());
             }

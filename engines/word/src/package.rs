@@ -113,9 +113,9 @@ impl Package {
             }
             let mut tree = crate::xml::parse(src).map_err(|e| e.in_part(&part.name))?;
             // 图形命名空间常常只在本次 drawing 内声明，子树继承当时的前缀表。
-            let mut pending = vec![(&mut tree.root, std::rc::Rc::new(BTreeMap::new()))];
+            let mut pending = vec![(&mut tree.root, std::rc::Rc::new(BTreeMap::new()), false)];
             let mut changed = false;
-            while let Some((el, mut spaces)) = pending.pop() {
+            while let Some((el, mut spaces, sides)) = pending.pop() {
                 for (key, value) in &el.attrs {
                     let name = match key.strip_prefix("xmlns") {
                         Some("") => "",
@@ -152,7 +152,7 @@ impl Package {
                     reason = format!("{} 的 {}@{key}", part.name, el.local());
                 }
                 if let Some(space) = space {
-                    match crate::strict::convert(el, space) {
+                    match crate::strict::convert(el, space, sides) {
                         Ok(any) => changed |= any,
                         Err(attr) => reason = format!("{} 的 {}@{attr}", part.name, el.local()),
                     }
@@ -188,8 +188,13 @@ impl Package {
                     el.set_attr(&key, &value);
                     changed = true;
                 }
+                let sides = space == Some(crate::strict::Space::Word)
+                    && matches!(
+                        el.local(),
+                        "pBdr" | "tblBorders" | "tcBorders" | "tblCellMar" | "tcMar" | "pgBorders"
+                    );
                 pending.extend(el.children.iter_mut().filter_map(|child| match child {
-                    crate::xml::Node::El(child) => Some((child, spaces.clone())),
+                    crate::xml::Node::El(child) => Some((child, spaces.clone(), sides)),
                     crate::xml::Node::Raw(_) => None,
                 }));
             }

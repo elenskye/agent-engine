@@ -277,24 +277,118 @@ fn sections(ends: &[usize]) -> Vec<Section> {
         .collect()
 }
 
+/// 借 Word 另存前去掉的外链改指各不相同的记号，另存后按记号还原：Word 存盘会给关系重编号，照编号对不上。
+fn mark_links(original: &Package, copy: &[u8]) -> Result<(Vec<u8>, Vec<(String, String)>)> {
+    let mut quiet = Package::read(copy)?;
+    let mut links = Vec::new();
+    for name in original.names() {
+        let low = name.to_ascii_lowercase();
+        if low.ends_with("vbaproject.bin") || low.ends_with("vbadata.xml") {
+            return Err(Error::VerifyFailed("带宏的 Strict 文档另存会丢宏".into()));
+        }
+        if !low.ends_with(".rels") || original.get(name) == quiet.get(name) {
+            continue;
+        }
+        let urls: std::collections::HashMap<_, _> = crate::package::relationships(original, name)
+            .into_iter()
+            .map(|(id, _, url, _)| (id, url))
+            .collect();
+        let mut xml = quiet.get_str(name)?;
+        let tree = crate::outline::parse(&xml)?;
+        let mut edits = Vec::new();
+        for rel in tree.root_element().children().filter(|n| n.is_element()) {
+            let Some(target) = rel
+                .attribute_node("Target")
+                .filter(|t| t.value() == engine_core::office::NOWHERE)
+            else {
+                continue;
+            };
+            let url = rel
+                .attribute("Id")
+                .and_then(|id| urls.get(id))
+                .ok_or_else(|| Error::damaged("外链的关系对不上"))?;
+            let mark = format!("{}-{}-end", engine_core::office::NOWHERE, links.len());
+            edits.push((target.range_value(), mark.clone()));
+            links.push((mark, url.clone()));
+        }
+        for (range, mark) in edits.into_iter().rev() {
+            xml.replace_range(range, &mark);
+        }
+        quiet.set(name, xml.into_bytes());
+    }
+    if links.is_empty() {
+        return Ok((copy.to_vec(), links));
+    }
+    Ok((quiet.write()?, links))
+}
+
 pub(crate) fn convert_strict(bytes: &[u8], word: &dyn Word, cancel: &Cancel) -> Result<Document> {
+    let (copy, links) = mark_links(&Package::read(bytes)?, &for_word(bytes)?)?;
     let saved = word.update(
-        &for_word(bytes)?,
+        &copy,
         "docx",
         &Job {
-            toc: false,
             fields: false,
+            toc: false,
             save: false,
             base: true,
         },
         cancel,
     )?;
     cancel.check()?;
-    Document::open(
-        &saved
-            .base
-            .ok_or_else(|| Error::Internal("Word 没交回常规文件".into()))?,
-    )
+    let base = saved
+        .base
+        .ok_or_else(|| Error::Internal("Word 没交回常规文件".into()))?;
+    if links.is_empty() {
+        return Document::open(&base);
+    }
+    let mut result = Package::read(&base)?;
+    let names: Vec<String> = result
+        .names()
+        .iter()
+        .filter(|n| n.ends_with(".rels"))
+        .map(|n| n.to_string())
+        .collect();
+    let mut found = vec![false; links.len()];
+    for name in names {
+        let mut xml = result.get_str(&name)?;
+        let tree = crate::outline::parse(&xml)?;
+        let mut edits = Vec::new();
+        for rel in tree.root_element().children().filter(|n| n.is_element()) {
+            let Some(target) = rel.attribute_node("Target") else {
+                continue;
+            };
+            if let Some(k) = links.iter().position(|(m, _)| target.value() == m) {
+                found[k] = true;
+                let url = crate::xml::escape_attr(&links[k].1).replace('\'', "&apos;");
+                edits.push((target.range_value(), url));
+            }
+        }
+        for (range, url) in edits.into_iter().rev() {
+            xml.replace_range(range, &url);
+        }
+        result.set(&name, xml.into_bytes());
+    }
+    let out = result.write()?;
+    // 另读一遍：每个外链都在，记号一个不剩
+    let checked = crate::verify::pkg::read(&out)?;
+    let targets: std::collections::HashSet<String> = checked
+        .names()
+        .iter()
+        .filter(|n| n.ends_with(".rels"))
+        .flat_map(|n| crate::package::relationships(&checked, n))
+        .filter(|r| r.3 == "External")
+        .map(|r| r.2)
+        .collect();
+    if found.contains(&false)
+        || links.iter().any(|(_, url)| !targets.contains(url))
+        || targets
+            .iter()
+            .any(|t| t.starts_with(engine_core::office::NOWHERE))
+    {
+        return Err(Error::VerifyFailed("Word 另存后外链对不上".into()));
+    }
+    Document::open(&out)
 }
 
 /// 交给 Word 的副本：去掉「打开时更新域」（`updateFields`、`dirty`，会弹框）、宏（`open -g` 打开的不受「强制禁用宏」管）、
@@ -539,7 +633,7 @@ mod strict_tests {
     use super::*;
 
     #[test]
-    fn strict_uses_the_unmodified_save_as_copy() {
+    fn strict_restores_external_relationships() {
         struct Stub;
         impl Word for Stub {
             fn update(&self, copy: &[u8], ext: &str, job: &Job, _: &Cancel) -> Result<Saved> {
@@ -557,6 +651,12 @@ mod strict_tests {
                     .replace("18qu", "360")
                     .into_bytes(),
                 );
+                // Word 存盘会重编关系号
+                let rels = "word/_rels/document.xml.rels";
+                let x = pkg.get_str(rels)?;
+                assert!(!x.contains("example.org"));
+                let x = x.replace("rId1\"", "rId9\"").replace("rId2\"", "rId1\"");
+                pkg.set(rels, x.into_bytes());
                 Ok(Saved {
                     base: Some(pkg.write()?),
                     ..Saved::default()
@@ -567,9 +667,24 @@ mod strict_tests {
         pkg.set("[Content_Types].xml", b"<Types/>".to_vec());
         let src = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body><w:p><w:r><w:t>正文</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="18qu"/></w:sectPr></w:body></w:document>"#;
         pkg.set("word/document.xml", src.as_bytes().to_vec());
+        let rels = "word/_rels/document.xml.rels";
+        let image = |id: &str, url: &str| {
+            format!(
+                r#"<Relationship Id="{id}" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/image" TargetMode="External" Target="{url}"/>"#
+            )
+        };
+        let both = image("rId1", "https://example.org/a.png?x=1&amp;y=2")
+            + &image("rId2", "https://example.org/b.png");
+        pkg.set(
+            rels,
+            format!("<Relationships>{both}</Relationships>").into_bytes(),
+        );
         let bytes = pkg.write().unwrap();
         let doc = convert_strict(&bytes, &Stub, &Cancel::new()).unwrap();
         assert!(!doc.package().is_strict());
+        let got = doc.package().get_str(rels).unwrap();
+        assert!(got.contains(&image("rId9", "https://example.org/a.png?x=1&amp;y=2")));
+        assert!(got.contains(&image("rId1", "https://example.org/b.png")));
         assert_eq!(doc.text().unwrap().trim(), "正文");
     }
 }

@@ -600,8 +600,8 @@ fn footer_xml(align: &str, style: &HeaderStyle) -> String {
 /// 新部件：攒起来最后一起写进包、关系和内容类型
 struct Parts {
     taken: Vec<String>,
-    rels: String,
-    new: Vec<(String, String, bool)>,
+    ids: Vec<String>,
+    new: Vec<(String, String, bool, String)>,
     cache: BTreeMap<String, String>,
     next: usize,
 }
@@ -610,7 +610,10 @@ impl Parts {
     fn new(pkg: &Package) -> Result<Self> {
         Ok(Parts {
             taken: pkg.names().into_iter().map(String::from).collect(),
-            rels: pkg.get_str("word/_rels/document.xml.rels")?,
+            ids: crate::package::relationships(pkg, "word/_rels/document.xml.rels")
+                .into_iter()
+                .map(|r| r.0)
+                .collect(),
             new: Vec::new(),
             cache: BTreeMap::new(),
             next: 1,
@@ -627,21 +630,12 @@ impl Parts {
             let n = self.next;
             self.next += 1;
             let (file, id) = (format!("{base}{n}.xml"), format!("rIdPith{n}"));
-            if !self.taken.contains(&format!("word/{file}"))
-                && !self.rels.contains(&format!(r#"Id="{id}""#))
-            {
+            if !self.taken.contains(&format!("word/{file}")) && !self.ids.contains(&id) {
                 break (file, id);
             }
         };
         self.taken.push(format!("word/{file}"));
-        let rel = format!(
-            r#"<Relationship Id="{id}" Type="{}" Target="{file}"/>"#,
-            if header { TYPE_HEADER } else { TYPE_FOOTER }
-        );
-        self.rels = self
-            .rels
-            .replacen("</Relationships>", &format!("{rel}</Relationships>"), 1);
-        self.new.push((file, make(), header));
+        self.new.push((file, make(), header, id.clone()));
         self.cache.insert(key.to_string(), id.clone());
         id
     }
@@ -651,16 +645,22 @@ impl Parts {
             return Ok(());
         }
         let mut ct = pkg.get_str("[Content_Types].xml")?;
-        for (file, xml, header) in &self.new {
+        let mut rels = pkg.get_str("word/_rels/document.xml.rels")?;
+        for (file, xml, header, id) in &self.new {
+            let ty = if *header { TYPE_HEADER } else { TYPE_FOOTER };
+            rels = crate::patch::append_child(
+                &rels,
+                &format!(r#"<Relationship Id="{id}" Type="{ty}" Target="{file}"/>"#),
+            )?;
             let over = format!(
                 r#"<Override PartName="/word/{file}" ContentType="{}"/>"#,
                 if *header { CT_HEADER } else { CT_FOOTER }
             );
-            ct = ct.replacen("</Types>", &format!("{over}</Types>"), 1);
+            ct = crate::patch::append_child(&ct, &over)?;
             pkg.set(&format!("word/{file}"), xml.clone().into_bytes());
         }
         pkg.set("[Content_Types].xml", ct.into_bytes());
-        pkg.set("word/_rels/document.xml.rels", self.rels.into_bytes());
+        pkg.set("word/_rels/document.xml.rels", rels.into_bytes());
         Ok(())
     }
 }

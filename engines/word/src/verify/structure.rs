@@ -129,6 +129,18 @@ fn content_types_ok(
     let entries = |pkg: &Package| -> Option<BTreeSet<Entry>> {
         let xml = pkg.get_str(TYPES).ok()?;
         let doc = Document::parse(&xml).ok()?;
+        let root = doc.root_element();
+        if !root.has_tag_name("Types")
+            || root.tag_name().namespace().is_some_and(|ns| {
+                ns != "http://schemas.openxmlformats.org/package/2006/content-types"
+            })
+            || root.children().filter(|c| c.is_element()).any(|c| {
+                c.tag_name().namespace() != root.tag_name().namespace()
+                    || c.attributes().any(|a| a.namespace().is_some())
+            })
+        {
+            return None;
+        }
         Some(
             doc.root_element()
                 .children()
@@ -147,6 +159,9 @@ fn content_types_ok(
     let (Some(b), Some(a)) = (entries(before), entries(after)) else {
         return false;
     };
+    if a.len() != b.len() + new_parts.len() {
+        return false;
+    }
     let mut want = b;
     for (name, kind) in new_parts {
         let ct =
@@ -165,6 +180,32 @@ fn content_types_ok(
 /// 主文档的关系：排版后 = 排版前 + 每个新部件正好一条页眉 / 页脚关系
 fn rels_ok(before: &Package, after: &Package, new_parts: &BTreeMap<String, &'static str>) -> bool {
     let (b, a) = (relationships(before, RELS), relationships(after, RELS));
+    let mut ids = BTreeSet::new();
+    if a.iter().any(|r| r.0.is_empty() || !ids.insert(&r.0)) {
+        return false;
+    }
+    if !a.is_empty() {
+        let Ok(xml) = after.get_str(RELS) else {
+            return false;
+        };
+        let Ok(doc) = Document::parse(&xml) else {
+            return false;
+        };
+        let root = doc.root_element();
+        if root.children().filter(|c| c.is_element()).count() != a.len()
+            || !root.has_tag_name("Relationships")
+            || root.tag_name().namespace().is_some_and(|ns| {
+                ns != "http://schemas.openxmlformats.org/package/2006/relationships"
+            })
+            || root.children().filter(|c| c.is_element()).any(|c| {
+                !c.has_tag_name("Relationship")
+                    || c.attributes().any(|a| a.namespace().is_some())
+                    || c.tag_name().namespace() != root.tag_name().namespace()
+            })
+        {
+            return false;
+        }
+    }
     if a.len() != b.len() + new_parts.len() || a[..b.len()] != b[..] {
         return false;
     }
@@ -173,9 +214,11 @@ fn rels_ok(before: &Package, after: &Package, new_parts: &BTreeMap<String, &'sta
         let name = format!("word/{target}");
         !id.is_empty()
             && mode.is_empty()
-            && new_parts
-                .get(&name)
-                .is_some_and(|kind| ty.ends_with(&format!("/relationships/{kind}")))
+            && new_parts.get(&name).is_some_and(|kind| {
+                ty == &format!(
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"
+                )
+            })
             && seen.insert(name)
     }) && seen.len() == new_parts.len()
 }
@@ -963,4 +1006,42 @@ pub fn check(before: &Package, after: &Package, spec: &Spec, plan: &Plan) -> Res
         before, after, spec, original, &ex,
     )?);
     Ok(out)
+}
+
+#[cfg(test)]
+#[test]
+fn invalid_registrations() {
+    let mut p = Package::new();
+    p.set(
+        RELS,
+        br#"<Relationships><Relationship Id="one" Type="link" Target="a"/></Relationships>"#
+            .to_vec(),
+    );
+    p.set(
+        TYPES,
+        br#"<ct:Types xmlns:ct="http://schemas.openxmlformats.org/package/2006/content-types"/>"#
+            .to_vec(),
+    );
+    let parts = BTreeMap::from([("word/styles.xml".into(), "styles")]);
+    let mut q = p.clone();
+    q.set(RELS,br#"<Relationships><Relationship Id="one" Type="link" Target="a"/><Relationship Id="one" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_vec());
+    q.set(TYPES,br#"<ct:Types xmlns:ct="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></ct:Types>"#.to_vec());
+    assert!(!rels_ok(&p, &q, &parts));
+    q.set(
+        RELS,
+        q.get_str(RELS)
+            .unwrap()
+            .replace(r#"Id="one" Type="http"#, r#"Id="two" Type="http"#)
+            .into_bytes(),
+    );
+    assert!(rels_ok(&p, &q, &parts));
+    q.set(
+        RELS,
+        q.get_str(RELS)
+            .unwrap()
+            .replace(r#"Id="two""#, r#"xmlns="urn:wrong" Id="two""#)
+            .into_bytes(),
+    );
+    assert!(!rels_ok(&p, &q, &parts));
+    assert!(!content_types_ok(&p, &q, &parts));
 }

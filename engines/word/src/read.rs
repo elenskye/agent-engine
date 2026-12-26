@@ -806,6 +806,7 @@ fn paragraph(
     view: View,
     field: Option<FieldHere>,
     marks: &Marks,
+    cancel: Option<&Cancel>,
 ) -> Para {
     let ppr = child(p, "pPr");
     let mut list = Vec::new();
@@ -845,7 +846,9 @@ fn paragraph(
     let mut ole: Vec<&'static str> = Vec::new();
     for f in &formulas {
         match f {
-            crate::math::Own::Omml { node, .. } => math_latex.push(crate::math::latex_of(*node).0),
+            crate::math::Own::Omml { node, .. } => {
+                math_latex.push(crate::math::latex_with(*node, cancel).0)
+            }
             crate::math::Own::Ole { prog_id } => {
                 if let Some(name) = crate::math::ole_program(prog_id) {
                     ole.push(name);
@@ -1181,10 +1184,13 @@ fn note_anchors(pkg: &Package, refs: &Refs) -> Result<HashMap<String, (Anchor, S
                     open.retain(|o| *o != cid);
                 } else if is(&n, "t") && !n.ancestors().any(|a| is(&a, "del")) {
                     for o in &open {
-                        if let Some(a) = out.get_mut(o)
-                            && a.2.chars().count() < 40
-                        {
-                            a.2.push_str(n.text().unwrap_or(""));
+                        if let Some(a) = out.get_mut(o) {
+                            a.2.extend(
+                                n.text()
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(40 - a.2.chars().count()),
+                            );
                         }
                     }
                 }
@@ -1301,7 +1307,7 @@ fn snippet(s: &str, max: usize) -> String {
 
 /// 读一份文档（`Document::read` 用）。
 pub fn read(pkg: &Package, opts: &ReadOptions) -> Result<Reading> {
-    read_impl(pkg, opts, None)
+    read_impl(pkg, opts, None, None)
 }
 
 #[derive(Default)]
@@ -1340,16 +1346,21 @@ pub(crate) fn readback_details<'a>(
     cancel: &Cancel,
 ) -> Result<(Vec<Revision>, ReadbackDetails<'a>)> {
     let mut details = ReadbackDetails::default();
-    let reading = read_impl(pkg, &ReadOptions::ALL, Some((&mut details, cancel)))?;
+    let reading = read_impl(pkg, &ReadOptions::ALL, Some(&mut details), Some(cancel))?;
     Ok((reading.revisions, details))
+}
+
+pub(crate) fn read_for_math(pkg: &Package, opts: &ReadOptions, cancel: &Cancel) -> Result<Reading> {
+    read_impl(pkg, opts, None, Some(cancel))
 }
 
 fn read_impl<'a>(
     pkg: &'a Package,
     opts: &ReadOptions,
-    mut special: Option<(&mut ReadbackDetails<'a>, &Cancel)>,
+    mut special: Option<&mut ReadbackDetails<'a>>,
+    cancel: Option<&Cancel>,
 ) -> Result<Reading> {
-    if let Some((_, cancel)) = &special {
+    if let Some(cancel) = cancel {
         cancel.check()?;
     }
     let outline: Outline = outline::read(pkg)?;
@@ -1420,10 +1431,13 @@ fn read_impl<'a>(
                 && !crate::dom::in_fallback(d) =>
             {
                 for o in &open {
-                    if let Some(a) = anchors.get_mut(o)
-                        && (special.is_some() || a.1.chars().count() < 40)
-                    {
-                        a.1.push_str(d.text().unwrap_or(""));
+                    if let Some(a) = anchors.get_mut(o) {
+                        let text = d.text().unwrap_or("");
+                        if special.is_some() {
+                            a.1.push_str(text);
+                        } else {
+                            a.1.extend(text.chars().take(40 - a.1.chars().count()));
+                        }
                     }
                 }
             }
@@ -1496,6 +1510,9 @@ fn read_impl<'a>(
         let mut stopping = false;
         for (i, p) in ps.iter().enumerate().skip(from - 1) {
             let no = i + 1;
+            if let Some(c) = cancel {
+                c.check()?;
+            }
             let mut para = paragraph(
                 *p,
                 &styles,
@@ -1503,6 +1520,7 @@ fn read_impl<'a>(
                 opts.view,
                 field.get(&p.id()).copied(),
                 &body_marks,
+                cancel,
             );
             debug_assert_eq!(para.plain, outline.paragraphs[i].text);
             para.para = no;
@@ -1535,8 +1553,7 @@ fn read_impl<'a>(
                 count += 1;
                 used += n;
             }
-            if let Some((details, cancel)) = &mut special {
-                cancel.check()?;
+            if let Some(details) = &mut special {
                 details.locate("word/document.xml", *p, &para);
             }
             paras.push(para);
@@ -1618,7 +1635,7 @@ fn read_impl<'a>(
         for note in list {
             let id_s = note.attribute((NS_W, "id")).unwrap_or("");
             let id: i64 = id_s.parse().unwrap_or(0);
-            if let Some((details, _)) = &mut special
+            if let Some(details) = &mut special
                 && let Some(&number) = map.get(id_s)
             {
                 details.notes.insert((foot, id), number);
@@ -1634,6 +1651,9 @@ fn read_impl<'a>(
             let nps: Vec<Node> = note.descendants().filter(|n| is(n, "p")).collect();
             let many = nps.len() > 1;
             for (k, p) in nps.into_iter().enumerate() {
+                if let Some(c) = cancel {
+                    c.check()?;
+                }
                 let mut para = paragraph(
                     p,
                     &styles,
@@ -1641,6 +1661,7 @@ fn read_impl<'a>(
                     opts.view,
                     field.get(&p.id()).copied(),
                     &marks,
+                    cancel,
                 );
                 para.para = k + 1;
                 para.key = keys[&p.id()].clone();
@@ -1663,8 +1684,7 @@ fn read_impl<'a>(
                         (para.container.clone(), para.para, para.label.clone(), at),
                     );
                 }
-                if let Some((details, cancel)) = &mut special {
-                    cancel.check()?;
+                if let Some(details) = &mut special {
                     details.locate(part, p, &para);
                 }
                 if opts.parts.notes {
@@ -1769,8 +1789,7 @@ fn read_impl<'a>(
                     part: &c_part,
                     scan: &scan,
                 };
-                if let Some((details, cancel)) = &mut special {
-                    cancel.check()?;
+                if let Some(details) = &mut special {
                     details.comments.push(CommentDetails {
                         number: k,
                         id,
@@ -1789,6 +1808,9 @@ fn read_impl<'a>(
                     });
                 }
                 for (j, p) in c.descendants().filter(|n| is(n, "p")).enumerate() {
+                    if let Some(c) = cancel {
+                        c.check()?;
+                    }
                     let mut para = paragraph(
                         p,
                         &styles,
@@ -1796,6 +1818,7 @@ fn read_impl<'a>(
                         opts.view,
                         field.get(&p.id()).copied(),
                         &marks,
+                        cancel,
                     );
                     para.para = j + 1;
                     para.key = keys[&p.id()].clone();
@@ -1909,6 +1932,9 @@ fn read_impl<'a>(
             let marks = Marks { part, scan: &scan };
             let cells = cells_of(d.root_element(), base_of(part));
             for (k, p) in hps.into_iter().enumerate() {
+                if let Some(c) = cancel {
+                    c.check()?;
+                }
                 let mut para = paragraph(
                     p,
                     &styles,
@@ -1916,6 +1942,7 @@ fn read_impl<'a>(
                     opts.view,
                     field.get(&p.id()).copied(),
                     &marks,
+                    cancel,
                 );
                 para.para = k + 1;
                 para.key = keys[&p.id()].clone();
@@ -1943,15 +1970,14 @@ fn read_impl<'a>(
                         .entry((part.to_string(), p.range().start))
                         .or_insert((para.container.clone(), para.para, para.label.clone(), None));
                 }
-                if let Some((details, cancel)) = &mut special {
-                    cancel.check()?;
+                if let Some(details) = &mut special {
                     details.locate(part, p, &para);
                 }
                 if opts.parts.headers {
                     headers.push(para);
                 }
             }
-            if let Some((details, _)) = &mut special {
+            if let Some(details) = &mut special {
                 details.header_parts.insert(part.clone(), d);
             }
         }
@@ -1962,7 +1988,7 @@ fn read_impl<'a>(
     } else {
         Vec::new()
     };
-    if let Some((details, _)) = special {
+    if let Some(details) = special {
         details.scan = scan;
     }
     Ok(Reading {
@@ -2328,4 +2354,22 @@ impl Reading {
         }
         (!rest.is_empty()).then(|| format!("还有{}没列出来。", rest.join("、")))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn bounded_note_excerpt() {
+    let mut p = Package::new();
+    let xml = format!(
+        r#"<w:footnotes xmlns:w="{NS_W}"><w:footnote w:id="1"><w:p><w:commentRangeStart w:id="1"/><w:r><w:t>{}</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+        "字".repeat(5000)
+    );
+    p.set("word/footnotes.xml", xml.into_bytes());
+    assert_eq!(
+        note_anchors(&p, &Refs::default()).unwrap()["1"]
+            .2
+            .chars()
+            .count(),
+        40
+    );
 }

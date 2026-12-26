@@ -173,7 +173,7 @@
                   "minimum": 1
                 }
               },
-              "details": "to.math 指 word_math 列的公式，默认含括号，show:number 只引数字，编号可用 seq"
+              "details": "to.math 跨容器按全文序号引用，默认带括号，show:number 只引数字"
             },
             "show": {
               "type": "string",

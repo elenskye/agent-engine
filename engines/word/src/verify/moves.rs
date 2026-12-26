@@ -36,14 +36,16 @@ pub(crate) fn check(input: &[u8], output: &[u8], order: &[usize]) -> Result<()> 
     if blocks.len() != actual.len() || order.len() != actual.len() {
         return Err(fail());
     }
-    let mut seen = vec![false; blocks.len()];
+    let mut positions = vec![None; blocks.len()];
     let mut expected = String::with_capacity(before.len());
     let mut last = 0;
-    for ((slot, &i), got) in blocks.iter().zip(order).zip(actual) {
-        if i >= seen.len() || seen[i] || before[blocks[i].range()] != after[got.range()] {
+    for (index, ((slot, &i), got)) in blocks.iter().zip(order).zip(actual).enumerate() {
+        if i >= positions.len()
+            || positions[i].replace(index).is_some()
+            || before[blocks[i].range()] != after[got.range()]
+        {
             return Err(fail());
         }
-        seen[i] = true;
         expected.push_str(&before[last..slot.range().start]);
         expected.push_str(&before[blocks[i].range()]);
         last = slot.range().end;
@@ -51,6 +53,35 @@ pub(crate) fn check(input: &[u8], output: &[u8], order: &[usize]) -> Result<()> 
     expected.push_str(&before[last..]);
     if expected != after {
         return Err(fail());
+    }
+    let mut starts = std::collections::HashMap::new();
+    for (i, b) in blocks.iter().enumerate() {
+        for n in b
+            .descendants()
+            .filter(|n| n.tag_name().namespace() == Some(NS_W))
+        {
+            let key = match n.tag_name().name() {
+                "bookmarkStart" | "bookmarkEnd" => "bookmark",
+                "permStart" | "permEnd" => "perm",
+                "commentRangeStart" | "commentRangeEnd" => "commentRange",
+                _ => continue,
+            };
+            let id = n.attribute((NS_W, "id"));
+            if n.tag_name().name().ends_with("Start") {
+                let name = n.attribute((NS_W, "name")).unwrap_or_default();
+                if key != "bookmark" || !(name.starts_with("OLE_LINK") || name == "_GoBack") {
+                    starts.insert((key, id), i);
+                }
+            } else if let Some(first) = starts.remove(&(key, id)) {
+                let slot = positions[first].ok_or_else(fail)?;
+                let Some(members) = order.get(slot..=slot + i - first) else {
+                    return Err(fail());
+                };
+                if members.last() != Some(&i) || members.iter().any(|j| !(first..=i).contains(j)) {
+                    return Err(fail());
+                }
+            }
+        }
     }
     for accept in [true, false] {
         let mut x = revisions::view(&before, &|_| accept).map_err(Error::VerifyFailed)?;
@@ -83,4 +114,25 @@ mod tests {
         );
         assert!(check(&input, &p.write().unwrap(), &[0, 1]).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn catches_lost_member() {
+    let mut p = crate::package::Package::new();
+    p.set("[Content_Types].xml", b"<Types/>".to_vec());
+    let a = r#"<w:p><w:bookmarkStart w:id="1" w:name="a"/></w:p>"#;
+    let b = "<w:p/>";
+    let c = r#"<w:p><w:bookmarkEnd w:id="1"/></w:p>"#;
+    let mut bytes = Vec::new();
+    for body in [format!("{a}{b}{c}"), format!("{a}{c}{b}")] {
+        p.set(
+            "word/document.xml",
+            format!(r#"<w:document xmlns:w="{NS_W}"><w:body>{body}</w:body></w:document>"#)
+                .into_bytes(),
+        );
+        bytes.push(p.write().unwrap());
+    }
+    assert!(check(&bytes[0], &bytes[0], &[0, 1, 2]).is_ok());
+    assert!(check(&bytes[0], &bytes[1], &[0, 2, 1]).is_err());
 }

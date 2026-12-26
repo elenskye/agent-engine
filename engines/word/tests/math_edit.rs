@@ -1216,3 +1216,43 @@ fn seq_insert_and_delete_in_the_same_batch() {
     assert_eq!(f[0].number.as_deref(), Some("(1)"));
     assert_eq!(f[1].number.as_deref(), Some("(2)"));
 }
+
+#[test]
+fn separate_sequences() {
+    let d = open(&samples::build_math());
+    let mut a = MathOp::display(1, "italic", "u", Some("(3)"));
+    a.number_mode = Some("seq".into());
+    let mut b = MathOp::display(1, "italic", "v", Some("(1)"));
+    b.number_mode = Some("seq".into());
+    let (d, _, _) = after(&edit::apply(&d, &[a, b]).unwrap());
+    let src = main_xml(&d)
+        .replacen("SEQ Equation", "SEQ A", 1)
+        .replace("SEQ Equation", "SEQ B");
+    let mut p = d.into_package();
+    p.set("word/document.xml", src.into_bytes());
+    let (new, _, _) = after(&edit::apply(&open(&p), &[MathOp::renumber(1, "u", "(5)")]).unwrap());
+    assert!(main_xml(&new).contains(r"SEQ A \r 5"));
+}
+
+#[test]
+fn delimiter_reference() {
+    let d = open(&samples::build_math());
+    let (d, _, _) =
+        after(&edit::apply(&d, &[MathOp::display(1, "italic", "u", Some("(3)"))]).unwrap());
+    let ops: Vec<engine_word::refs::RefOp> = serde_json::from_value(
+        serde_json::json!([{"op":"add_cross_ref","para":1,"starts_with":"italic","to":{"math":1}}]),
+    )
+    .unwrap();
+    let out = engine_word::refs::apply(&d, &ops, &engine_core::Cancel::new()).unwrap();
+    assert!(main_xml(&Document::open(&out.bytes).unwrap()).contains("<m:t>(3)</m:t>"));
+    let broken = engine_word::refs::apply_tampered(&d, &ops, &engine_core::Cancel::new(), |pkg| {
+        let xml = pkg.get_str("word/document.xml").unwrap();
+        pkg.set(
+            "word/document.xml",
+            xml.replace("<m:d>", "<m:d><m:dPr><m:begChr m:val=\"[\"/></m:dPr>")
+                .replace("<m:t>(3)</m:t>", "<m:t>3</m:t>")
+                .into_bytes(),
+        );
+    });
+    assert!(broken.is_err());
+}

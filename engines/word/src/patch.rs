@@ -1217,6 +1217,24 @@ pub(crate) fn append_piece(src: &str, n: Node, inner: &str) -> ((usize, usize), 
 /// 在根元素最后加一个子元素（原文别处一字不动）
 pub(crate) fn append_child(xml: &str, child: &str) -> Result<String> {
     let tree = verify::parse(xml)?;
+    let root = tree.root_element();
+    // OPC 的空元素通常继承默认命名空间，前缀根下沿用根的前缀。
+    let qualified;
+    let child = if matches!(root.tag_name().name(), "Types" | "Relationships")
+        && let Some(ns) = root.tag_name().namespace()
+        && root.default_namespace() != Some(ns)
+        && let Some(prefix) = root.lookup_prefix(ns)
+        && child.strip_prefix('<').is_some_and(|x| {
+            !x.split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .contains(':')
+        }) {
+        qualified = child.replacen('<', &format!("<{prefix}:"), 1);
+        &qualified
+    } else {
+        child
+    };
     let ((a, b), text) = append_piece(xml, tree.root_element(), child);
     Ok(format!("{}{text}{}", &xml[..a], &xml[b..]))
 }

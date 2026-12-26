@@ -25,7 +25,7 @@ pub(super) fn word_math(
     let bytes = ctx.files.read(args["file"].as_str().unwrap_or_default())?;
     let stamp = engine_core::cursor::Stamp::new(args, &bytes)?;
     let doc = super::parse_docx(&bytes, args, ctx, "读")?;
-    let all = math::list(&doc).map_err(tool_error)?;
+    let all = math::list_cancellable(&doc, ctx.cancel).map_err(tool_error)?;
     ctx.cancel.check()?;
     let picked: Vec<&math::Formula> = all
         .iter()

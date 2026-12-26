@@ -580,10 +580,13 @@ fn attempt(
             },
         )?;
         for d in &out.changed {
-            let note = ops[d.op].to.as_ref().is_some_and(|t| t.caption.is_none());
+            let note = ops[d.op].to.as_ref().is_some_and(|t| t.note.is_some());
             let text = d.text.clone().unwrap_or_default();
             let target = match &goals[d.op] {
-                Goal::Wrap(_, None, _) => note_name(&ops[d.op]),
+                Goal::Wrap(_, None, _) => match ops[d.op].to.as_ref().and_then(|t| t.math) {
+                    Some(index) => format!("公式 {index}"),
+                    None => note_name(&ops[d.op]),
+                },
                 Goal::Wrap(_, _, s) => s.clone(),
                 _ => String::new(),
             };
@@ -777,6 +780,14 @@ fn prove(
                     return Err(format!("{at}的交叉引用或它指着的书签「{name}」不在"));
                 };
                 let words: Vec<&str> = code.split(' ').collect();
+                if ops[c.op].to.as_ref().is_some_and(|t| t.math.is_some())
+                    && words.first() == Some(&"REF")
+                    && !words.contains(&"\\P")
+                    && ops[c.op].show.unwrap_or_default() != super::Show::AboveBelow
+                    && c.text.as_deref().is_some_and(|expected| m.text != expected)
+                {
+                    return Err(format!("{at}的公式书签没有包住所选编号"));
+                }
                 let want = match words.first() {
                     Some(&"REF") if !words.iter().any(|x| ["\\N", "\\P"].contains(x)) => {
                         Some(m.text.clone())

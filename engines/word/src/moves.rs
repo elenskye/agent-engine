@@ -272,10 +272,15 @@ pub(crate) fn apply(doc: &Document, requests: &[Move], edits: &mut [Edit]) -> Re
     for (slot, &from) in order.iter().enumerate() {
         place[from] = slot;
     }
-    if let Some(s) = spans
-        .iter()
-        .find(|s| place[s.start] > place[s.end.unwrap()])
-    {
+    if let Some(s) = spans.iter().find(|s| {
+        let end = s.end.unwrap();
+        place[s.start] > place[end]
+            || !s.automatic()
+                && (place[end] - place[s.start] != end - s.start
+                    || place[s.start..=end]
+                        .iter()
+                        .any(|&i| !(place[s.start]..=place[end]).contains(&i)))
+    }) {
         return Err(s.cut());
     }
     let mut numbers = vec![0; paras.len() + 1];
@@ -303,6 +308,31 @@ pub(crate) fn apply(doc: &Document, requests: &[Move], edits: &mut [Edit]) -> Re
         }
     }
     xml.push_str(&src[pos..]);
+    for (kind, tag) in [
+        (In::Footnote, "footnoteReference"),
+        (In::Endnote, "endnoteReference"),
+    ] {
+        if !edits.iter().any(|e| e.place == kind && e.note.is_some()) {
+            continue;
+        }
+        let mut seen = HashSet::new();
+        let ids: Vec<_> = tree
+            .descendants()
+            .filter(|n| is(n, tag))
+            .filter_map(|n| wattr(n, "id"))
+            .filter(|id| seen.insert(*id))
+            .collect();
+        for e in edits.iter_mut().filter(|e| e.place == kind) {
+            if let Some(k) = e.note.filter(|k| *k > 0 && *k <= ids.len()) {
+                e.id = Some(
+                    ids.get(k - 1)
+                        .and_then(|id| id.parse().ok())
+                        .ok_or_else(|| Error::BadRange(format!("原稿找不到第 {k} 条注释")))?,
+                );
+                e.note = None;
+            }
+        }
+    }
     for e in edits.iter_mut().filter(|e| e.place == In::Body) {
         if moves
             .iter()

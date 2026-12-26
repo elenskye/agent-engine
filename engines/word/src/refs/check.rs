@@ -20,10 +20,11 @@ use crate::verify::pkg::{read, rels_path};
 use crate::{NS_R, NS_W};
 
 /// 交叉引用的结果怎么核对
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Expect {
     /// 等于书签里的字
     MarkText,
+    Formula(String),
     /// 照段落先后的上方、下方
     Direction,
     /// 自己数的脚注、尾注号
@@ -604,6 +605,9 @@ pub(crate) fn verify(
                     return Err(format!("{at}的交叉引用指着的书签「{target}」不在"));
                 };
                 let ok = match look {
+                    Expect::Formula(expected) => {
+                        m.text == *expected && hits.iter().all(|h| h.result == *expected)
+                    }
                     Expect::MarkText => hits.iter().all(|h| h.result == m.text),
                     Expect::Direction => {
                         let above = m.para < f.para;

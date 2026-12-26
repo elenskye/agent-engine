@@ -1471,6 +1471,9 @@ impl<'a> Cx<'a> {
             let (name, text, ..) =
                 self.mark_caption(seen, o.show.unwrap_or_default(), 0, &mut plan)?;
             (name, text)
+        } else if let Some(index) = to.math {
+            let (name, text, _) = self.mark_math(index, o.show.unwrap_or_default(), &mut plan)?;
+            (name, text)
         } else {
             let got = self.mark_note(to.note.unwrap_or(NoteRef::No(0)), &mut plan)?;
             (got.2, got.4)
@@ -1827,7 +1830,11 @@ impl<'a> Cx<'a> {
             para,
             code: code.clone(),
             target: name.clone(),
-            look,
+            look: if math {
+                Look::Formula(prefill.clone())
+            } else {
+                look
+            },
         };
         if show == Show::Page {
             plan.warnings

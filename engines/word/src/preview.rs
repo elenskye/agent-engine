@@ -1333,11 +1333,17 @@ pub(crate) fn deliver(
             }
         }
         for item in &mut preview.items {
-            if item.container.is_none()
+            if item.spot.group == "body"
                 && let Some(n) = item.old_para
                 && let Some(&orig) = order.get(n)
             {
                 item.old_para = Some(orig);
+                if item.kind == Kind::Deleted {
+                    item.para = orig;
+                    item.label = item
+                        .label
+                        .replace(&format!("第 {n} 段"), &format!("第 {orig} 段"));
+                }
             }
         }
         for (index, m) in moves.iter().enumerate() {

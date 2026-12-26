@@ -149,6 +149,21 @@ impl State<'_> {
         }
     }
 
+    fn math_text(&mut self, text: &str, deleted: bool) {
+        if deleted {
+            return;
+        }
+        if self.fields.is_empty() {
+            for i in self.marks.values() {
+                self.out.marks[*i].text.push_str(text);
+            }
+        } else {
+            for ch in text.chars() {
+                self.emit(ch, false);
+            }
+        }
+    }
+
     fn para(&self) -> usize {
         self.cur.last().map_or(0, |p| p + 1)
     }
@@ -168,11 +183,37 @@ impl State<'_> {
             {
                 continue;
             }
+            if ns == Some(crate::NS_M) && name == "d" {
+                let props = c.children().find(|n| n.has_tag_name((crate::NS_M, "dPr")));
+                for (k, arg) in c
+                    .children()
+                    .filter(|n| n.has_tag_name((crate::NS_M, "e")))
+                    .map(Some)
+                    .chain(std::iter::once(None))
+                    .enumerate()
+                {
+                    let (key, default) = match (arg, k) {
+                        (None, _) => ("endChr", ")"),
+                        (Some(_), 0) => ("begChr", "("),
+                        _ => ("sepChr", "|"),
+                    };
+                    let val = props
+                        .and_then(|p| p.children().find(|n| n.has_tag_name((crate::NS_M, key))))
+                        .map_or(default, |n| n.attribute((crate::NS_M, "val")).unwrap_or(""));
+                    self.math_text(val, deleted);
+                    if let Some(e) = arg {
+                        self.walk(e, deleted, copy);
+                    }
+                }
+                continue;
+            }
             if ns == Some(crate::NS_M) && name != "t" {
                 self.walk(c, deleted, copy);
                 continue;
             }
-            let name = if crate::math::instruction(c) {
+            let name = if c.has_tag_name((crate::NS_M, "t"))
+                && self.fields.last().is_some_and(|f| !f.in_result)
+            {
                 "instrText"
             } else {
                 name
@@ -188,15 +229,10 @@ impl State<'_> {
                     self.walk(c, deleted, copy);
                     self.cur.pop();
                 }
+                "t" if ns == Some(crate::NS_M) => self.math_text(c.text().unwrap_or(""), deleted),
                 "t" => {
                     for ch in c.text().unwrap_or("").chars() {
-                        if ns == Some(crate::NS_M) && self.fields.is_empty() {
-                            for i in self.marks.values() {
-                                self.out.marks[*i].text.push(ch);
-                            }
-                        } else {
-                            self.emit(ch, deleted);
-                        }
+                        self.emit(ch, deleted);
                     }
                 }
                 "tab" => self.emit('\t', deleted),

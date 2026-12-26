@@ -68,7 +68,14 @@ pub struct Formula {
 
 /// 一个 `m:oMath` 读成 LaTeX：LaTeX 和读不准的几处
 pub fn latex_of(omath: X) -> (String, Vec<String>) {
-    let (row, mut unsure) = omml_read::read(omath);
+    latex_with(omath, None)
+}
+
+pub(crate) fn latex_with(omath: X, cancel: Option<&engine_core::Cancel>) -> (String, Vec<String>) {
+    let (row, mut unsure) = omml_read::read_with(omath, cancel);
+    if cancel.is_some_and(|c| c.check().is_err()) {
+        return Default::default();
+    }
     let (latex, more) = latex_write::latex(&row);
     unsure.extend(more);
     (latex, unsure)
@@ -180,25 +187,38 @@ fn number_of(p: X, next: Option<X>) -> Option<String> {
 
 /// 正文（含表格、文本框）里的全部公式，按段落顺序。兼容副本里的不算
 pub fn list(doc: &Document) -> Result<Vec<Formula>> {
-    let reading = doc.read(&ReadOptions {
-        from: 1,
-        limit: usize::MAX,
-        max_chars: usize::MAX,
-        parts: Parts {
-            body: true,
-            notes: false,
-            headers: false,
-            comments: false,
-            revisions: false,
+    list_cancellable(doc, &engine_core::Cancel::new())
+}
+
+pub(crate) fn list_cancellable(
+    doc: &Document,
+    cancel: &engine_core::Cancel,
+) -> Result<Vec<Formula>> {
+    cancel.check()?;
+    let reading = crate::read::read_for_math(
+        &doc.view(),
+        &ReadOptions {
+            from: 1,
+            limit: usize::MAX,
+            max_chars: usize::MAX,
+            parts: Parts {
+                body: true,
+                notes: false,
+                headers: false,
+                comments: false,
+                revisions: false,
+            },
+            view: View::Plain,
         },
-        view: View::Plain,
-    })?;
+        cancel,
+    )?;
     let main = doc.main_part();
     let xml = doc.package().get_str(main)?;
     let tree = outline::parse(&xml).map_err(|e| e.in_part(main))?;
     let ps = crate::patch::body_paras(&tree);
     let mut out = Vec::new();
     for (i, p) in ps.iter().enumerate() {
+        cancel.check()?;
         let Some(info) = reading.paras.get(i) else {
             break;
         };
@@ -250,7 +270,9 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
             };
             let mut item = match f {
                 Own::Omml { node, display } => {
-                    let (latex, unsure) = latex_of(node);
+                    cancel.check()?;
+                    let (latex, unsure) = latex_with(node, Some(cancel));
+                    cancel.check()?;
                     // Word 自己的编号（`#(1.3)`）读成了 `\tag{1.3}`
                     let tagged = tag_of(&latex);
                     let display = display || alone || tagged.is_some();
@@ -301,6 +323,7 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
             out.push(item);
         }
     }
+    cancel.check()?;
     Ok(out)
 }
 
@@ -506,4 +529,32 @@ pub(crate) fn instruction(n: X) -> bool {
                 .next()
                 == Some("begin")
         })
+}
+
+#[cfg(test)]
+#[test]
+fn long_equation_cancel() {
+    let xml = format!(
+        r#"<w:document xmlns:w="{}" xmlns:m="{}"><w:body><w:p><m:oMath>{}</m:oMath></w:p></w:body></w:document>"#,
+        crate::NS_W,
+        crate::NS_M,
+        "<m:r><m:t>x</m:t></m:r>".repeat(50000)
+    );
+    let mut pkg = crate::package::Package::new();
+    pkg.set("[Content_Types].xml", b"<Types/>".to_vec());
+    pkg.set("word/document.xml", xml.into_bytes());
+    let doc = Document::open(&pkg.write().unwrap()).unwrap();
+    let cancel = engine_core::Cancel::new();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cancel.cancel()
+        });
+        let now = std::time::Instant::now();
+        assert!(matches!(
+            list_cancellable(&doc, &cancel),
+            Err(crate::Error::Cancelled)
+        ));
+        assert!(now.elapsed().as_secs() < 5);
+    });
 }

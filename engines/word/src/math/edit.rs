@@ -714,7 +714,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
     let tree = outline::parse(&src).map_err(|e| e.in_part(&main))?;
     let root = tree.root_element();
     let ps = patch::body_paras(&tree);
-    let listed = super::list(doc)?;
+    let listed = super::list_cancellable(doc, cancel)?;
     let mut spots = Vec::new();
     for (pi, p) in ps.iter().enumerate() {
         cancel.check()?;
@@ -830,10 +830,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
     }
     // 已有序列按物理段顺序消费。跳过本批删除和改号的旧域；字编号只占号。
     let mut seq = BTreeMap::new();
-    let mut counter = 0i64;
-    let mut cursor = 0;
-    let mut chapter_start = 0;
-    let mut last_seq = 0;
+    let mut counters = BTreeMap::new();
     let skip_paras: BTreeSet<_> = cut
         .iter()
         .chain(renamed.keys())
@@ -844,26 +841,41 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
     } else {
         crate::wordcount::numbers(doc.package()).unwrap_or_default()
     };
-    let mut names = BTreeSet::new();
+    let mut series = BTreeMap::new();
     for (i, spot) in cx.spots.iter().enumerate() {
-        if cut.contains(&i) || renamed.contains_key(&i) || cx.listed[i].number.is_none() {
+        if cut.contains(&i) || cx.listed[i].number.is_none() {
             continue;
         }
         for code in crate::fields::codes_in(cx.ps[spot.pi]) {
-            if let Some(name) = crate::fields::seq_name(&code) {
-                names.insert(name.to_string());
+            if let Some(name) = crate::fields::seq_name(&code)
+                && let Some(old) = series.insert(i, name.to_string())
+                && !old.eq_ignore_ascii_case(name)
+            {
+                return Err(Error::BadRange("同段有多个 SEQ 序列，不能安全改号".into()));
             }
         }
     }
-    if names.len() > 1 && explicit_dynamic {
-        return Err(Error::BadRange(
-            "公式使用不同 SEQ 序列，无法决定该接哪一组".into(),
-        ));
-    }
-    let name = names.first().map(String::as_str).unwrap_or("Equation");
+    let names: BTreeSet<_> = series.values().collect();
     for (pi, k, given) in numbering {
         let at = plans.iter().position(|(x, _)| *x == k).expect("这一处在");
-        let retag = matches!(plans[at].1, Planned::Retag { .. });
+        let retag = match plans[at].1 {
+            Planned::Retag { k: fk, .. } => Some(fk),
+            _ => None,
+        };
+        let current = retag.and_then(|fk| series.get(&fk));
+        let retag = retag.is_some();
+        if current.is_none() && names.len() > 1 && explicit_dynamic {
+            return Err(Error::BadRange(
+                "公式使用不同 SEQ 序列，无法决定该接哪一组".into(),
+            ));
+        }
+        let name = current
+            .or_else(|| names.first().copied())
+            .map(String::as_str)
+            .unwrap_or("Equation");
+        let key = name.to_ascii_lowercase();
+        let (mut counter, mut cursor, mut chapter_start, mut last_seq) =
+            counters.get(&key).copied().unwrap_or((0i64, 0, 0, 0));
         let dynamic = ops[k].number_mode.is_some() || retag;
         let automatic = given.is_none();
         let para = if retag { pi } else { pi + 1 };
@@ -990,7 +1002,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
                 }
                 last_seq = pi + 1;
                 seq.insert(k, (n.clone(), Some(value) != counter.checked_add(1), name));
-                counter = value;
+                counters.insert(key, (value, cursor, chapter_start, last_seq));
                 Ok(n)
             })
         } else {
@@ -1195,6 +1207,41 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
             want_numbers.push((at + 1, n.clone()));
         }
     }
+    // 重读域代码，改号前后的序列名也必须一致。
+    for (&index, original) in &series {
+        if renumbered.contains_key(&index)
+            && let Some(&pi) = moved.get(&cx.spots[index].pi)
+        {
+            let saved = new_ps
+                .get(pi)
+                .ok_or_else(|| Error::VerifyFailed("公式编号段丢失".into()))?;
+            let mut instr = String::new();
+            let mut code = false;
+            for n in saved.descendants().filter(|n| n.is_element()) {
+                if let Some(kind) = n.attribute((crate::NS_W, "fldCharType")) {
+                    code = kind == "begin";
+                    instr.push(' ');
+                }
+                if code
+                    && (n.has_tag_name((crate::NS_M, "t"))
+                        || n.has_tag_name((crate::NS_W, "instrText")))
+                {
+                    instr.push_str(n.text().unwrap_or(""));
+                }
+            }
+            if !instr
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| pair[0].eq_ignore_ascii_case("SEQ") && pair[1] == original)
+            {
+                return Err(Error::VerifyFailed(format!(
+                    "第 {} 段的 SEQ 序列被改动",
+                    pi + 1
+                )));
+            }
+        }
+    }
     if want.len() != new_ps.len() {
         return Err(Error::VerifyFailed(format!(
             "正文应该 {} 段，读回来 {} 段",
@@ -1230,7 +1277,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
             )));
         }
     }
-    let after = super::list(&new)?;
+    let after = super::list_cancellable(&new, cancel)?;
     for (para, n) in &want_numbers {
         if !after
             .iter()
@@ -1302,11 +1349,10 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
     let mut parts = batch.parts();
     let (bytes, fields) = if renumber || !renamed.is_empty() && src.contains("REF ") {
         let updated = crate::fields::refresh_cancellable(&new, cancel)?;
-        if updated
-            .pending
-            .iter()
-            .any(|p| crate::fields::seq_name(&p.code).is_some_and(|v| v.eq_ignore_ascii_case(name)))
-        {
+        if updated.pending.iter().any(|p| {
+            crate::fields::seq_name(&p.code)
+                .is_some_and(|v| seq.values().any(|(_, _, n)| v.eq_ignore_ascii_case(n)))
+        }) {
             return Err(Error::BadRange(
                 "已有公式域算不出，不能保证重算后的编号".into(),
             ));
@@ -1326,7 +1372,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
             updated.bytes
         };
         let mut taken = BTreeMap::new();
-        for f in super::list(&Document::open(&result)?)? {
+        for f in super::list_cancellable(&Document::open(&result)?, cancel)? {
             if let Some(n) = f.number {
                 let key = number_key(&n);
                 let count = taken.entry(key.clone()).or_insert(0);

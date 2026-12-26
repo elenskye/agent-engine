@@ -83,6 +83,16 @@ impl Reader {
         }
     }
 
+    fn math_text(&mut self, s: &str) {
+        if self.fields.is_empty() {
+            for (_, t) in self.marks.values_mut() {
+                t.push_str(s);
+            }
+        } else {
+            self.text(s);
+        }
+    }
+
     fn open(&mut self, instr: String, simple: bool) {
         let in_code = self.fields.iter().any(|o| o.code);
         let k = self.ex.fields.len();
@@ -118,11 +128,37 @@ impl Reader {
             {
                 continue;
             }
+            if ns == Some(crate::NS_M) && name == "d" {
+                let props = c.children().find(|n| n.has_tag_name((crate::NS_M, "dPr")));
+                for (k, arg) in c
+                    .children()
+                    .filter(|n| n.has_tag_name((crate::NS_M, "e")))
+                    .map(Some)
+                    .chain(std::iter::once(None))
+                    .enumerate()
+                {
+                    let (key, default) = match (arg, k) {
+                        (None, _) => ("endChr", ")"),
+                        (Some(_), 0) => ("begChr", "("),
+                        _ => ("sepChr", "|"),
+                    };
+                    let val = props
+                        .and_then(|p| p.children().find(|n| n.has_tag_name((crate::NS_M, key))))
+                        .map_or(default, |n| n.attribute((crate::NS_M, "val")).unwrap_or(""));
+                    self.math_text(val);
+                    if let Some(e) = arg {
+                        self.walk(e);
+                    }
+                }
+                continue;
+            }
             if ns == Some(crate::NS_M) && name != "t" {
                 self.walk(c);
                 continue;
             }
-            let name = if crate::math::instruction(c) {
+            let name = if c.has_tag_name((crate::NS_M, "t"))
+                && self.fields.last().is_some_and(|f| f.code)
+            {
                 "instrText"
             } else {
                 name
@@ -141,11 +177,7 @@ impl Reader {
                 }
                 "del" | "moveFrom" | "pPr" | "rPr" | "sectPr" | "tblPr" | "trPr" | "tcPr"
                 | "sdtPr" | "tblGrid" => {}
-                "t" if ns == Some(crate::NS_M) && self.fields.is_empty() => {
-                    for (_, t) in self.marks.values_mut() {
-                        t.push_str(c.text().unwrap_or(""));
-                    }
-                }
+                "t" if ns == Some(crate::NS_M) => self.math_text(c.text().unwrap_or("")),
                 "t" => self.text(c.text().unwrap_or("")),
                 "tab" => self.text("\t"),
                 "br" | "cr" => self.text("\n"),

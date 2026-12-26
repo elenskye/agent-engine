@@ -29,7 +29,7 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 
 ## 4. 读的编号和 find 的位置
 
-- **Strict Open XML**：按属性换算样式、纸张和表格等的量值。写之前从原包另读一遍对照（`verify::strict`）；有迁移不了的属性，实际修改时借本机 Word 从副本另存，再核正文。只读和预览不为转格式启动 Word。
+- **Strict Open XML**：按属性换算样式、纸张和表格等的量值。写之前从原包另读一遍对照（`verify::strict`）；有迁移不了的属性，实际修改时借本机 Word 从副本另存，再核正文。副本里每个外链改指各不相同的记号，另存后照记号还原（Word 会重编关系号），有一个找不回就拒绝交付。只读和预览不为转格式启动 Word。
 - **段落编号**：正文里每个 `w:p` 按文档顺序从 1 编号，表格、文本框里的也编，和 Pith `outline` 的 `index` 一致。脚注、尾注、页眉页脚、批注各自从 1 编。
 - **「读」的写法**：每段一行「[编号]（说明）文字」；格式标记是 Markdown 的 `#`、`-`、`**`、`*` 加 `<u>`，字面的 `*` 写成 `\*`，行内公式 `$LaTeX$`。
 - **不能改**：整段不能改（`fixed`）的是目录、参考文献表、页码、跨段的域、整段在内容控件里的、带修订的、独立公式段；段内的引文、交叉引用、题注编号、超链接、日期、插件的域和内容控件只锁里面的字（`locked`）。
@@ -107,7 +107,7 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 - **新题注只在正文和正文文本框**。脚注、尾注、页眉页脚里的 `SEQ` 在 Word 更新后报 `Error! Main Document Only.`，照旧可引用已有题注。
 - `edit`、`notes`、`math` 没走这条路：`word_edit` 本来就按部件改，`word_note`、`word_math_edit` 只在正文。
 
-- **移动**：`word_edit.moves` 用原稿编号，正文顶层块按原字节换序，整节止于下一同级或更高标题。先核块顺序及修订的两种视图，再按映射改字，最后由 `fields::after_edit` 重算。预览按源区间列一次移动，重复文字也不靠猜。
+- **移动**：`word_edit.moves` 用原稿编号，正文顶层块按原字节换序，整节止于下一同级或更高标题。先按原稿解析脚注和尾注 ID，核对块顺序、修订两种视图和书签、批注、权限范围覆盖的块，再按映射改字，最后由 `fields::after_edit` 重算。预览按源区间列一次移动，重复文字也不靠猜。
 
 ### 12.2 公式：`word_math`、`word_math_edit`（`math`）
 - 公式交叉引用按全文序号取目标，公式段、编号段、编号段书签分别见 `para`、`number_para`、`bookmarks`。`number_mode` 是 `seq` 或 `text`。按章须一级标题有自动编号。`word_create` 可用 `number_mode: seq` 把 Markdown 独立公式的整数 `\tag` 和 `\label`、正文 `\ref` 写成域。
@@ -116,7 +116,7 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 - **读写共用一棵树**：OMML ↔ 树 ↔ LaTeX，符号表一份。读不认的元素写成 `\text{?}`、记进 `unsure`，不丢。写只认论文常见的 LaTeX，不认的、会写出不同意思的报 `bad_latex`。
 - **读回是规范写法**，和输入可能不同；读→写→再读记号一样。
 - **自查**（`math::compile`）写成 OMML 再读回按记号比；查不出 Word 里的样子，靠用例表和借 Word 打开（`tests/word_app.rs`）。
-- **编号**：写成 Word 自己的写法（方程组 + `m:maxDist`，行末 `#` 后是编号）；半角括号里只有数字和点的读回 `\tag{…}`，其余当正文字（`\tag*{…}`）。`auto` 接前一个编号公式，隔了一级标题换章号。读和排版认的编号写法一样多（同一段、下一段、表格、中间有字、点线、`#`）。插入或改号用 `number_mode:seq` 写公式域。Word 另存后把代码挪进 `m:t`，另认原件的 `w:instrText`。引用用 `to.math`，书签包整号或括号内的号，REF 结果是行内公式。
+- **编号**：写成 Word 自己的写法（方程组 + `m:maxDist`，行末 `#` 后是编号）；半角括号里只有数字和点的读回 `\tag{…}`，其余当正文字（`\tag*{…}`）。`auto` 接前一个编号公式，隔了一级标题换章号。读和排版认的编号写法一样多（同一段、下一段、表格、中间有字、点线、`#`）。插入或改号用 `number_mode:seq` 写公式域。Word 另存后把代码挪进 `m:t`，另认原件的 `w:instrText`。改号沿用原 SEQ 名，各序列分开计数。引用用 `to.math`，书签包整号或括号内的号，REF 结果是行内公式。
 - **不改**夹着书签、超链接的（别的见 `details`）。
 
 ### 12.3 批注：`word_comment`（`comments`）

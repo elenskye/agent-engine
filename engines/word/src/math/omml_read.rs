@@ -14,7 +14,12 @@ use crate::{NS_M, NS_W};
 
 /// 读一个公式（`m:oMath`）：树和读不准的几处（元素名、符号）
 pub fn read(omath: X) -> (Row, Vec<String>) {
+    read_with(omath, None)
+}
+
+pub(super) fn read_with(omath: X, cancel: Option<&engine_core::Cancel>) -> (Row, Vec<String>) {
     let mut r = Reader {
+        cancel,
         unsure: Vec::new(),
         depth: 0,
     };
@@ -26,7 +31,8 @@ pub fn read(omath: X) -> (Row, Vec<String>) {
 /// `latex_read` 读得成的公式（[`MAX_DEPTH`](super::latex_read::MAX_DEPTH) 层以内）写成 OMML 都在这个深度以内
 pub const MAX_DEPTH: usize = super::latex_read::MAX_DEPTH + 10;
 
-struct Reader {
+struct Reader<'a> {
+    cancel: Option<&'a engine_core::Cancel>,
     unsure: Vec<String>,
     /// 现在套了几层 `row`
     depth: usize,
@@ -60,7 +66,7 @@ fn chr(n: X, pr: &str, name: &str, default: char) -> Option<char> {
     }
 }
 
-impl Reader {
+impl Reader<'_> {
     /// 一个参数（`m:e`、`m:num`……）；没有是空的
     fn arg(&mut self, n: X, name: &str) -> Row {
         child(n, name).map(|a| self.row(a)).unwrap_or_default()
@@ -91,12 +97,22 @@ impl Reader {
 
     fn row_inner(&mut self, n: X) -> Row {
         let mut out: Row = Vec::new();
-        for c in n.children().filter(|c| c.is_element()) {
+        let mut field = None;
+        for (index, c) in n.children().filter(|c| c.is_element()).enumerate() {
+            if index % 256 == 0 && self.cancel.is_some_and(|c| c.check().is_err()) {
+                break;
+            }
+            if let Some(kind) = c
+                .children()
+                .find_map(|x| x.attribute((NS_W, "fldCharType")))
+            {
+                field = Some(kind);
+            }
             let ns = c.tag_name().namespace().unwrap_or("");
             let name = c.tag_name().name();
             if ns == NS_M {
                 if name == "r"
-                    && (c.children().any(super::instruction)
+                    && (field == Some("begin") && c.children().any(|x| is_m(&x, "t"))
                         || c.children().any(|x| is_ns(&x, NS_W, "fldChar")))
                 {
                     continue;
@@ -121,14 +137,7 @@ impl Reader {
                         append(&mut out, inner);
                     }
                     "r" if c.children().any(|t| is_ns(&t, NS_W, "t"))
-                        && c.prev_siblings()
-                            .skip(1)
-                            .filter_map(|s| {
-                                s.children()
-                                    .find_map(|x| x.attribute((NS_W, "fldCharType")))
-                            })
-                            .next()
-                            == Some("separate") =>
+                        && field == Some("separate") =>
                     {
                         push_run(
                             &mut out,

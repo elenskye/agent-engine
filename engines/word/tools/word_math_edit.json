@@ -51,7 +51,8 @@
             "number_mode": {
               "type": "string",
               "enum": ["seq"],
-              "description": "insert、number 用 seq 写 SEQ 域，number 给 auto 或起始号；按章需自动编号的一级标题"
+              "description": "seq 写域，改号沿用原序列",
+              "details": "number 给 auto 或起始号，按章需自动编号的一级标题"
             },
             "number": {
               "type": "string",

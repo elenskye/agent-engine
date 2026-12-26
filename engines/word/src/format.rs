@@ -1760,37 +1760,25 @@ fn complete(pkg: &mut Package, settings: bool) -> Result<()> {
     if add.is_empty() {
         return Ok(());
     }
-    let insert = |src: String, root: &str, new: String| -> Result<String> {
-        let mut doc = xml::parse(&src)?;
-        if doc.root.local() != root {
-            return Err(Error::damaged(format!("根元素不是 {root}")));
-        }
-        let extra = xml::parse(&new)?;
-        doc.root.children.extend(extra.root.children);
-        Ok(doc.to_xml())
-    };
     let mut rels = match pkg.get(RELS) {
         Some(_) => pkg.get_str(RELS)?,
         None => r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#.into(),
     };
     let mut types = pkg.get_str(TYPES)?;
+    let used: HashSet<_> = known.iter().map(|r| r.0.as_str()).collect();
+    let mut free = (1..)
+        .map(|n| format!("rIdBase{n}"))
+        .filter(|id| !used.contains(id.as_str()));
     for (kind, body) in add {
-        let id = (1..)
-            .map(|n| format!("rIdBase{n}"))
-            .find(|id| !rels.contains(&format!("\"{id}\"")))
-            .unwrap_or_default();
-        rels = insert(
-            rels,
-            "Relationships",
-            format!(
-                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="{id}" Type="{OFFICE}/{kind}" Target="{kind}.xml"/></Relationships>"#
-            ),
+        let id = free.next().expect("关系号有限");
+        rels = crate::patch::append_child(
+            &rels,
+            &format!(r#"<Relationship Id="{id}" Type="{OFFICE}/{kind}" Target="{kind}.xml"/>"#),
         )?;
-        types = insert(
-            types,
-            "Types",
-            format!(
-                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/></Types>"#
+        types = crate::patch::append_child(
+            &types,
+            &format!(
+                r#"<Override PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
             ),
         )?;
         pkg.set(
@@ -2018,4 +2006,29 @@ pub fn run_cancellable(
         checks,
         markdown,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn prefixed_registration() {
+    let mut p = Package::new();
+    let rels = "word/_rels/document.xml.rels";
+    p.set(rels,br#"<r:Relationships xmlns:r="http://schemas.openxmlformats.org/package/2006/relationships"><r:Relationship Id='rIdBase1' Type="link" Target="a"/></r:Relationships>"#.to_vec());
+    p.set(
+        "[Content_Types].xml",
+        br#"<ct:Types xmlns:ct="http://schemas.openxmlformats.org/package/2006/content-types"/>"#
+            .to_vec(),
+    );
+    complete(&mut p, true).unwrap();
+    assert_eq!(crate::package::relationships(&p, rels)[1].0, "rIdBase2");
+    for part in [rels, "[Content_Types].xml"] {
+        let xml = p.get_str(part).unwrap();
+        let d = roxmltree::Document::parse(&xml).unwrap();
+        let root = d.root_element();
+        assert!(
+            root.children()
+                .filter(|n| n.is_element())
+                .all(|n| n.tag_name().namespace() == root.tag_name().namespace())
+        );
+    }
 }

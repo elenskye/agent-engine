@@ -219,7 +219,34 @@ impl<'t, 'i> Walker<'t, 'i> {
                     if name == "oMath" && self.stacks[self.cur].is_empty() {
                         self.push(OBJ);
                     }
-                    if name == "t" && crate::math::instruction(c) {
+                    if name == "d"
+                        && (!self.open_bms.is_empty() || !self.stacks[self.cur].is_empty())
+                    {
+                        let pr = c.children().find(|n| n.has_tag_name((NS_M, "dPr")));
+                        let mut args = c
+                            .children()
+                            .filter(|n| n.has_tag_name((NS_M, "e")))
+                            .peekable();
+                        let delim = |name| {
+                            pr.and_then(|p| p.children().find(|x| x.has_tag_name((NS_M, name))))
+                                .map(|x| x.attribute((NS_M, "val")).unwrap_or_default())
+                        };
+                        for ch in delim("begChr").unwrap_or("(").chars() {
+                            self.push(ch);
+                        }
+                        while let Some(arg) = args.next() {
+                            self.walk(arg);
+                            if args.peek().is_some() {
+                                for ch in delim("sepChr").unwrap_or("|").chars() {
+                                    self.push(ch);
+                                }
+                            }
+                        }
+                        let end = delim("endChr").unwrap_or(")");
+                        for ch in end.chars() {
+                            self.push(ch);
+                        }
+                    } else if name == "t" && self.stacks[self.cur].last().is_some_and(|f| f.code) {
                         self.element(c, "instrText");
                     } else if name == "t"
                         && (!self.stacks[self.cur].is_empty() || !self.open_bms.is_empty())

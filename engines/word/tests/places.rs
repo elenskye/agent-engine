@@ -760,3 +760,21 @@ fn a_reference_lost_in_a_footnote_is_named() {
         out.text
     );
 }
+
+#[test]
+fn header_math_ref() {
+    for (odd, doc) in both() {
+        let first = doc.read(&ReadOptions::ALL).unwrap().paras[0].plain.clone();
+        let op = engine_word::math::edit::MathOp::display(1, &first, "x", Some("(3)"));
+        let out = engine_word::math::edit::apply(&doc, &[op]).unwrap();
+        assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+        let d = engine_word::Document::open(&out.bytes).unwrap();
+        let result = link_up(
+            &d,
+            json!([{"op":"add_cross_ref","in":"header","para":1,"starts_with":"页眉","to":{"math":1}}]),
+        );
+        assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+        let header = common::part(&result.bytes, &part(odd, "word/header1.xml"));
+        assert!(header.contains(" REF ") && header.contains("(3)"));
+    }
+}

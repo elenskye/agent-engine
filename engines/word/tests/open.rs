@@ -497,7 +497,12 @@ fn move_inside_a_long_bookmark() {
     };
     for name in ["研究问题", "OLE_LINK12"] {
         go(name, 2, "甲", 4, "丙").unwrap();
-        go(name, 3, "乙", 7, "外").unwrap();
+        let outside = go(name, 3, "乙", 7, "外");
+        if name.starts_with("OLE_LINK") {
+            outside.unwrap();
+        } else {
+            assert!(outside.is_err());
+        }
     }
     let why = go("研究问题", 6, "尾", 7, "外").unwrap_err();
     assert!(why.contains("书签「研究问题」"), "{why}");
@@ -547,4 +552,56 @@ fn move_revision_pair() {
     assert!(common::call_docx("word_edit", args.clone(), &file).is_err());
     args["moves"][0]["end_para"] = json!(2);
     assert!(common::call_docx("word_edit", args, &file).is_ok());
+}
+
+#[test]
+fn ranges_keep_members() {
+    use serde_json::json;
+    let body = r#"<w:p><w:bookmarkStart w:id="7" w:name="a"/><w:r><w:t>甲</w:t></w:r></w:p><w:p><w:r><w:t>乙</w:t></w:r></w:p><w:p><w:r><w:t>丙</w:t></w:r><w:bookmarkEnd w:id="7"/></w:p><w:p><w:r><w:t>丁</w:t></w:r></w:p>"#;
+    let file = docx(&DOC.replace("<w:p><w:r><w:t>你好</w:t></w:r></w:p>", body));
+    for m in [
+        json!({"para":2,"starts_with":"乙","after":4,"target_starts_with":"丁"}),
+        json!({"para":4,"starts_with":"丁","after":1,"target_starts_with":"甲"}),
+    ] {
+        assert!(
+            common::call_docx(
+                "word_edit",
+                json!({"file":"m.docx","moves":[m],"edits":[]}),
+                &file
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn moved_notes_keep_identity() {
+    use serde_json::json;
+    let body = r#"<w:p><w:r><w:t>甲</w:t><w:footnoteReference w:id="9"/></w:r></w:p><w:p><w:r><w:t>乙</w:t><w:footnoteReference w:id="8"/></w:r></w:p>"#;
+    let mut p = Package::read(&docx(
+        &DOC.replace("<w:p><w:r><w:t>你好</w:t></w:r></w:p>", body),
+    ))
+    .unwrap();
+    p.set("word/footnotes.xml",br#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="9"><w:p><w:r><w:t>sourceA</w:t></w:r></w:p></w:footnote><w:footnote w:id="8"><w:p><w:r><w:t>sourceB</w:t></w:r></w:p></w:footnote></w:footnotes>"#.to_vec());
+    let out=common::call_docx("word_edit",json!({"file":"m.docx","moves":[{"para":2,"starts_with":"乙","before":1,"target_starts_with":"甲"}],"edits":[{"in":"footnote","note":1,"para":1,"starts_with":"source","text":"updated"}]}),&p.write().unwrap()).unwrap();
+    let engine_core::call::AttachmentContent::Bytes(b) = &out.attachments[0].content else {
+        panic!()
+    };
+    assert!(common::part(b, "word/footnotes.xml").contains("sourceB"));
+}
+
+#[test]
+fn moved_deletion_label() {
+    use serde_json::json;
+    let body = "<w:p><w:r><w:t>甲</w:t></w:r></w:p><w:p><w:r><w:t>乙</w:t></w:r></w:p><w:p><w:r><w:t>丙</w:t></w:r></w:p>";
+    let file = docx(&DOC.replace("<w:p><w:r><w:t>你好</w:t></w:r></w:p>", body));
+    let out=common::call_docx("word_edit",json!({"file":"m.docx","moves":[{"para":3,"starts_with":"丙","before":1,"target_starts_with":"甲"}],"edits":[{"para":2,"starts_with":"乙","text":""}]}),&file).unwrap();
+    let item = out.data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "deleted")
+        .unwrap_or_else(|| panic!("{}", out.data));
+    assert_eq!(item["para"], 2, "{item}");
+    assert_eq!(item["label"], "第 2 段");
 }

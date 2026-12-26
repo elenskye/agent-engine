@@ -25,15 +25,15 @@ impl Space {
         })
     }
 }
-pub(crate) fn convert(el: &mut El, space: Space) -> std::result::Result<bool, String> {
+pub(crate) fn convert(el: &mut El, space: Space, sides: bool) -> std::result::Result<bool, String> {
     if space == Space::Word {
-        properties(el)
+        properties(el, sides)
     } else {
         coordinates(el, space)
     }
 }
 
-fn properties(el: &mut El) -> std::result::Result<bool, String> {
+fn properties(el: &mut El, sides: bool) -> std::result::Result<bool, String> {
     let prefix = el.prefix().to_string();
     let tag = el.local().to_owned();
     let mut changed = false;
@@ -54,7 +54,7 @@ fn properties(el: &mut El) -> std::result::Result<bool, String> {
         changed = true;
         *s = new.into();
     };
-    let border = matches!(tag.as_str(), "start" | "end");
+    let border = sides && matches!(tag.as_str(), "start" | "end");
     if border {
         let side = if tag == "start" { "left" } else { "right" };
         el.name = if prefix.is_empty() {
@@ -238,15 +238,39 @@ fn coordinates(el: &mut El, space: Space) -> std::result::Result<bool, String> {
     let tag = el.local().to_owned();
     let mut changed = false;
     for (k, x) in &mut el.attrs {
-        let percent = match space {
-            Space::Drawing => Some(1000.),
-            Space::Chart => Some(1.),
+        let percent = match (space, tag.as_str(), k.as_str()) {
+            (
+                Space::Chart,
+                "gapWidth" | "gapDepth" | "overlap" | "holeSize" | "bubbleScale" | "hPercent"
+                | "depthPercent",
+                "val",
+            ) => Some(1.),
+            (
+                Space::Drawing,
+                "srcRect" | "fillRect" | "fillToRect" | "tileRect" | "stretchRect",
+                "l" | "r" | "t" | "b",
+            )
+            | (
+                Space::Drawing,
+                "alpha" | "alphaMod" | "alphaOff" | "lum" | "lumMod" | "lumOff" | "sat" | "satMod"
+                | "satOff" | "red" | "green" | "blue" | "redMod" | "greenMod" | "blueMod"
+                | "redOff" | "greenOff" | "blueOff" | "tint" | "shade" | "hueMod" | "spcPct"
+                | "buSzPct",
+                "val",
+            )
+            | (Space::Drawing, "hslClr", "sat" | "lum")
+            | (Space::Drawing, "scrgbClr", "r" | "g" | "b")
+            | (Space::Drawing, "gs", "pos")
+            | (Space::Drawing, "tile" | "outerShdw" | "reflection", "sx" | "sy")
+            | (Space::Drawing, "lum", "bright" | "contrast")
+            | (Space::Drawing, "alphaModFix", "amt")
+            | (Space::Drawing, "normAutofit", "fontScale" | "lnSpcReduction")
+            | (Space::Drawing, "rPr" | "defRPr" | "endParaRPr", "baseline")
+            | (Space::Drawing, "ds", "d" | "sp") => Some(1000.),
             _ => None,
         };
         if let Some(mult) = percent
             && let Some(raw) = x.strip_suffix('%')
-            // 这几样是人写的字，以 % 结尾也不是量值
-            && !matches!(k.as_str(), "name" | "descr" | "title" | "tooltip")
             && let Some(new) = number(raw, mult)
         {
             *x = new;
