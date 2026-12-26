@@ -1385,6 +1385,7 @@ fn real_compare() {
     let opts = Options {
         author: "engine 验收".into(),
         date: "2026-12-08T03:04:05Z".into(),
+        track_formats: std::env::var_os("ENGINE_COMPARE_FORMATS").is_some(),
     };
     let read = |d: &Document| -> Reading { d.read(&ReadOptions::ALL).unwrap() };
     let plains = |r: &Reading| -> Vec<String> { r.paras.iter().map(|p| p.plain.clone()).collect() };
@@ -1544,6 +1545,7 @@ fn real_compare_pairs() {
     let opts = Options {
         author: "engine 验收".into(),
         date: "2026-12-08T03:04:05Z".into(),
+        track_formats: std::env::var_os("ENGINE_COMPARE_FORMATS").is_some(),
     };
     let plains = |d: &Document| -> Vec<String> {
         let r = d.read(&ReadOptions::ALL).unwrap();

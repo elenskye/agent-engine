@@ -1,12 +1,11 @@
-//! 两份 .docx 对比（`docs/decisions.md`「对比和清稿」）：`word_compare` 的实现。以新稿为底，只比字，交回一份带修订的
+//! 两份 .docx 对比（`docs/decisions.md`「对比和清稿」）：`word_compare` 的实现。以新稿为底，默认只比字，交回一份带修订的
 //! 文档和一份改动清单。
 //!
 //! - **比什么**：正文和表格格子里的段（段落编号照「读」）。脚注、尾注、页眉页脚、文本框、块级内容控件里的字不同只列在
-//!   清单里（`unmarked`），不写修订。格式（加粗、字号、样式）不同的段不写修订，清单里记一句（`format`）。
+//!   清单里（`unmarked`），不写修订。格式不同默认只记清单，track_formats 打开时写直接格式修订（`format`）。
 //! - **对齐**：一个容器（正文、格子）里的段和表格按记号串（段的字 + 段里的域、公式、图、脚注引用）用 Myers 对齐；
 //!   没对上的一块里，按字的重合度（≥ [`SIMILAR`]）配成「改了的段」，其余整段加、整段删。表格两边配上了就逐行比：
-//!   行按每格的字对齐，没对上的几行格数一样的按先后配；新稿多的行标成插入行（`w:trPr/w:ins`），旧稿多的行不插回，
-//!   只列在清单里。
+//!   行按每格的字对齐，没对上的几行格数一样的按先后配；新稿多的行标成插入行（`w:trPr/w:ins`），旧稿多的行在网格相容时抄回标删除。
 //! - **段内**（[`Cx::partial`]）：按记号求差（汉字、假名一个字一个记号；字母数字连成的词一个；空白、标点各一个；
 //!   域、内容控件、公式、图、脚注引用各算一个不透明的记号）。新稿多的字包进 `w:ins`（落在 run 中间就把 run 切开，
 //!   两半照抄 rPr），旧稿多的字写成 `w:del` + `w:delText`（rPr 照它在旧稿里的 run，引用了新稿没有的样式、别的命名空间的
@@ -63,6 +62,8 @@ const KEEP: usize = 1000;
 /// 修订作者、时间
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// 同时标记直接格式的改动
+    pub track_formats: bool,
     /// 1–60 字，规矩照 `edit::Track::validate`
     pub author: String,
     /// `2026-12-08T03:04:05Z` 这样的 UTC 时间
@@ -74,6 +75,7 @@ impl Options {
     pub fn now(author: impl Into<String>) -> Options {
         let t = Track::now(author);
         Options {
+            track_formats: false,
             author: t.author,
             date: t.date,
         }
@@ -98,7 +100,7 @@ pub enum Kind {
     Added,
     /// 旧稿整段删的（抄进来标成删除）
     Deleted,
-    /// 字一样、格式不同（不写修订）
+    /// 字一样、格式不同
     Format,
     /// 不同、但没写成修订（脚注、页眉页脚、文本框、内容控件、旧稿没了的表格行……）
     Unmarked,
@@ -149,15 +151,16 @@ pub struct Counts {
 /// 对比的结果
 #[derive(Clone, Debug, Serialize)]
 pub struct Compared {
-    /// 带修订的新文件；没写修订（正文和表格的字一样）时是空的
+    /// 带修订的新文件；没写修订时是空的
     #[serde(skip)]
     pub bytes: Vec<u8>,
     pub items: Vec<Item>,
     pub counts: Counts,
     /// 写成了几条修订（照 `word_read` 修订一节的数法）
     pub revisions: usize,
+    pub format_revisions: usize,
     pub warnings: Vec<String>,
-    /// 正文和表格的字一样（没有新文件）
+    /// 正文和表格的字一样（开格式修订时仍可能有文件）
     pub same: bool,
     /// 核对要的（`verify` 用）
     #[serde(skip)]
@@ -167,6 +170,10 @@ pub struct Compared {
 /// 写的时候说好的：旧稿（全部接受以后）的正文、没写成修订的旧段、会多出的空段、修订元素的个数、作者、时间
 #[derive(Clone, Debug, Default)]
 struct Said {
+    paired_props: HashMap<i64, usize>,
+    track: bool,
+    skipped_rows: BTreeSet<usize>,
+    omitted: BTreeSet<String>,
     old_xml: String,
     dropped: BTreeSet<usize>,
     /// 全部拒绝以后在不在域里和旧稿不一样的旧段（核对的序号），写进了 `warnings`
@@ -180,6 +187,10 @@ struct Said {
 impl Said {
     fn claim(&self) -> check::Claim<'_> {
         check::Claim {
+            paired_props: &self.paired_props,
+            track: self.track,
+            skipped_rows: &self.skipped_rows,
+            omitted: &self.omitted,
             dropped: &self.dropped,
             moved: &self.moved,
             extra_empty: self.extra_empty,
@@ -298,13 +309,54 @@ fn compare(
     nstarts.sort_unstable();
     let (ob, nb) = (body_of(&otree)?, body_of(&ntree)?);
     let (ono, nno, oord) = (numbers(&otree), numbers(&ntree), check::ordinals(&otree));
+    if opts.track_formats
+        && ["styles", "theme"].iter().any(|kind| {
+            let part = |doc: &Document| {
+                patch::Rels::of(doc, doc.main_part())
+                    .by_type(kind)
+                    .unwrap_or(if *kind == "styles" {
+                        "word/styles.xml"
+                    } else {
+                        "word/theme/theme1.xml"
+                    })
+                    .to_string()
+            };
+            opkg.get(&part(old)) != npkg.get(&part(new))
+        })
+    {
+        warnings
+            .push("两稿的样式定义或主题不同，只比较直接格式和样式引用，显示效果按新稿。".into());
+    }
     let styles = style_ids(new);
+    let numpart = patch::Rels::of(new, new.main_part())
+        .by_type("numbering")
+        .unwrap_or("word/numbering.xml")
+        .to_string();
+    let nums: HashSet<String> = npkg
+        .get_str(&numpart)
+        .ok()
+        .and_then(|x| {
+            outline::parse(&x).ok().map(|tree| {
+                tree.descendants()
+                    .filter(|n| patch::is(n, "num"))
+                    .filter_map(|n| n.attribute((NS_W, "numId")).map(str::to_owned))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+
     let pieces = field_pieces(&ntree);
     let mut bare: HashSet<usize> = HashSet::new();
     // 多半一遍就好；有域被拆进不同修订的，把它的结构留在外面再写（每遍 `bare` 只多不少，到头就停）
     let (mut cx, pkg) = loop {
         cancel.check()?;
         let mut cx = Cx {
+            paired_props: HashMap::new(),
+            track: opts.track_formats,
+            skipped_rows: BTreeSet::new(),
+            formats: 0,
+            notices: BTreeSet::new(),
+            omitted: BTreeSet::new(),
             same_prefix: ow == w,
             w: w.clone(),
             osrc: &osrc,
@@ -315,6 +367,7 @@ fn compare(
             oord: oord.clone(),
             nread: &nread,
             styles: styles.clone(),
+            nums: nums.clone(),
             ids: Ids::of(npkg),
             author: esc(&opts.author),
             date: esc(&opts.date),
@@ -353,6 +406,7 @@ fn compare(
         }
     };
 
+    warnings.extend(std::mem::take(&mut cx.notices));
     let mut items = std::mem::take(&mut cx.items);
     items.sort_by_key(|x| (x.0, x.1));
     let items: Vec<Item> = items.into_iter().map(|x| x.2).collect();
@@ -368,6 +422,10 @@ fn compare(
     }
     let same = counts.changed + counts.added + counts.deleted == 0;
     let mut said = Said {
+        paired_props: cx.paired_props,
+        track: opts.track_formats,
+        skipped_rows: cx.skipped_rows,
+        omitted: cx.omitted,
         old_xml: String::new(),
         dropped: std::mem::take(&mut cx.dropped),
         moved: BTreeSet::new(),
@@ -388,6 +446,7 @@ fn compare(
             bytes: Vec::new(),
             items,
             counts,
+            format_revisions: cx.formats,
             revisions: 0,
             warnings,
             same,
@@ -416,6 +475,7 @@ fn compare(
         bytes,
         items,
         counts,
+        format_revisions: cx.formats,
         revisions,
         warnings,
         same,
@@ -1095,25 +1155,26 @@ enum Pc {
 }
 
 enum G {
-    Keep(Vec<Pc>),
+    Keep(Option<usize>, Vec<Pc>),
     Ins(Vec<Pc>),
     Del(String),
 }
 
-fn push_pc(groups: &mut Vec<G>, ins: bool, pc: Pc) {
-    let same = matches!(
-        (groups.last(), ins),
-        (Some(G::Keep(_)), false) | (Some(G::Ins(_)), true)
-    );
+fn push_pc(groups: &mut Vec<G>, ins: bool, fmt: Option<usize>, pc: Pc) {
+    let same = match groups.last() {
+        Some(G::Keep(f, _)) => !ins && *f == fmt,
+        Some(G::Ins(_)) => ins,
+        _ => false,
+    };
     if !same {
         groups.push(if ins {
             G::Ins(Vec::new())
         } else {
-            G::Keep(Vec::new())
+            G::Keep(fmt, Vec::new())
         });
     }
     let list = match groups.last_mut() {
-        Some(G::Keep(l)) | Some(G::Ins(l)) => l,
+        Some(G::Keep(_, l)) | Some(G::Ins(l)) => l,
         _ => return,
     };
     match (list.last_mut(), pc) {
@@ -1123,8 +1184,14 @@ fn push_pc(groups: &mut Vec<G>, ins: bool, pc: Pc) {
 }
 
 struct Cx<'s> {
+    paired_props: HashMap<i64, usize>,
+    track: bool,
+    skipped_rows: BTreeSet<usize>,
+    formats: usize,
+    notices: BTreeSet<String>,
+    omitted: BTreeSet<String>,
     w: String,
-    /// 旧稿 WordprocessingML 的前缀和新稿一样（不一样时抄的字不带格式）
+    /// 两稿 WordprocessingML 的前缀相同
     same_prefix: bool,
     osrc: &'s str,
     nsrc: &'s str,
@@ -1137,6 +1204,7 @@ struct Cx<'s> {
     oord: HashMap<usize, usize>,
     nread: &'s Reading,
     styles: HashSet<String>,
+    nums: HashSet<String>,
     ids: Ids,
     author: String,
     date: String,
@@ -1165,13 +1233,18 @@ struct Cx<'s> {
 
 impl<'s> Cx<'s> {
     fn attrs(&mut self) -> String {
+        self.revision_attrs().1
+    }
+    fn revision_attrs(&mut self) -> (i64, String) {
+        let id = self.ids.revision();
         self.marks += 1;
         let w = &self.w;
-        format!(
-            r#"{w}:id="{}" {w}:author="{}" {w}:date="{}""#,
-            self.ids.revision(),
-            self.author,
-            self.date
+        (
+            id,
+            format!(
+                r#"{w}:id="{id}" {w}:author="{}" {w}:date="{}""#,
+                self.author, self.date
+            ),
         )
     }
 
@@ -1299,11 +1372,31 @@ impl<'s> Cx<'s> {
     }
 
     /// 旧稿一段里第 lo..hi 个字和它们的格式
-    fn old_chars(&self, a: &Analyzed, lo: usize, hi: usize, fallback: &str) -> Vec<(char, String)> {
+    fn old_chars(
+        &mut self,
+        a: &Analyzed,
+        lo: usize,
+        hi: usize,
+        fallback: &str,
+    ) -> Vec<(char, String)> {
         (lo..hi)
             .map(|k| {
                 let run = a.runs.get(a.run_of(k));
-                let rpr = run.map_or_else(|| fallback.to_string(), |r| self.rpr_of(&r.rpr));
+                let rpr = run.map_or_else(
+                    || fallback.to_string(),
+                    |r| {
+                        if self.track {
+                            let attrs = self.old_properties(&r.rpr);
+                            if attrs.is_empty() {
+                                String::new()
+                            } else {
+                                format!("<{0}:rPr>{attrs}</{0}:rPr>", self.w)
+                            }
+                        } else {
+                            self.rpr_of(&r.rpr)
+                        }
+                    },
+                );
                 (a.plain[k], rpr)
             })
             .collect()
@@ -1373,7 +1466,25 @@ impl<'s> Cx<'s> {
     ) -> (String, String) {
         let a = &info.a;
         let w = self.w.clone();
-        let mut kids = kids.unwrap_or_else(|| self.ppr_of(&a.ppr_kids));
+        if self.track
+            && a.ppr_kids.iter().any(|(name, raw)| {
+                name == "pStyle" && !val_of(raw).is_some_and(|v| self.styles.contains(v))
+            })
+        {
+            self.notices
+                .insert("旧稿的 pStyle 在新稿里无法引用，已去掉".into());
+        }
+        let mut kids = kids.unwrap_or_else(|| {
+            if !self.track {
+                return self.ppr_of(&a.ppr_kids);
+            }
+            a.ppr_kids
+                .iter()
+                .filter(|(n, _)| !matches!(n.as_str(), "sectPr" | "rPr" | "pPrChange"))
+                .filter(|k| !self.old_properties(std::slice::from_ref(k)).is_empty())
+                .cloned()
+                .collect()
+        });
         if mark {
             kids.retain(|(n, _)| n != "rPr");
             kids.push((
@@ -1707,7 +1818,7 @@ impl<'s> Cx<'s> {
         {
             tail = Some((dels.remove(di), adds.remove(aj)));
         }
-        // 旧稿多的表格、内容控件：不插回，只列出
+        // 旧稿多的整张表、内容控件：不插回，只列出
         for b in dels.iter().filter(|b| b.para().is_none()) {
             self.drop_block(b, next.or(prev));
         }
@@ -1860,8 +1971,9 @@ impl<'s> Cx<'s> {
         if let Some(o) = self.oord.get(&on.range().start) {
             self.dropped.insert(*o);
         }
-        let pos = near.map_or(usize::MAX - 1, |n| n.range().start);
+
         let old = self.old_no(on);
+        let pos = near.map_or(usize::MAX - 1, |p| p.range().start);
         self.item(
             pos,
             Item {
@@ -1882,12 +1994,16 @@ impl<'s> Cx<'s> {
 
     /// 旧稿多的表格、内容控件
     fn drop_block(&mut self, b: &Block, near: Option<Node>) {
-        let pos = near.map_or(usize::MAX - 1, |n| n.range().start);
         let n = b.node();
         let first = n.descendants().find(|d| patch::is(d, "p"));
         let old = first.and_then(|p| self.old_no(p));
         let (note, label) = match b {
             Block::T(_) => {
+                self.skipped_rows.extend(
+                    n.descendants()
+                        .filter(|r| patch::is(r, "tr"))
+                        .map(|r| r.range().start),
+                );
                 for p in n.descendants().filter(|d| patch::is(d, "p")) {
                     if let Some(o) = self.oord.get(&p.range().start) {
                         self.dropped.insert(*o);
@@ -1905,6 +2021,7 @@ impl<'s> Cx<'s> {
                     .unwrap_or_default(),
             ),
         };
+        let pos = near.map_or(usize::MAX - 1, |p| p.range().start);
         self.item(
             pos,
             Item {
@@ -2061,7 +2178,7 @@ impl<'s> Cx<'s> {
                     i += 1;
                     j += 1;
                 } else if i < b && (j >= d || b - i > d - j) {
-                    cx.drop_row(or[i], i + 1, table_no, nr.get(j).or(nr.last()).copied());
+                    cx.drop_row(or[i], i + 1, table_no, &nr, j);
                     i += 1;
                 } else {
                     cx.insert_row(nr[j], None);
@@ -2087,17 +2204,104 @@ impl<'s> Cx<'s> {
         Ok(())
     }
 
-    fn drop_row(&mut self, tr: Node, row: usize, table: Option<usize>, near: Option<Node>) {
-        for p in tr.descendants().filter(|d| patch::is(d, "p")) {
-            if let Some(o) = self.oord.get(&p.range().start) {
-                self.dropped.insert(*o);
+    fn drop_row(
+        &mut self,
+        tr: Node,
+        row: usize,
+        table: Option<usize>,
+        new_rows: &[Node],
+        j: usize,
+    ) {
+        let near = new_rows.get(j).or(new_rows.last()).copied();
+        let pos = new_rows
+            .get(j)
+            .map(|n| n.range().start)
+            .or_else(|| new_rows.last().map(|n| n.range().end))
+            .unwrap_or(usize::MAX - 1);
+        let span = |r: Node| {
+            cells(r)
+                .iter()
+                .map(|c| {
+                    patch::child(*c, "tcPr")
+                        .and_then(|pr| patch::child(pr, "gridSpan"))
+                        .and_then(|n| n.attribute((NS_W, "val")))
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                })
+                .collect::<Vec<_>>()
+        };
+        let merging = |r: Node| {
+            r.descendants()
+                .any(|n| patch::is(&n, "vMerge") && n.attribute((NS_W, "val")) != Some("restart"))
+        };
+        let grid = |r: Node| {
+            r.parent()
+                .and_then(|t| patch::child(t, "tblGrid"))
+                .map(|g| g.children().filter(|n| patch::is(n, "gridCol")).count())
+                .unwrap_or(0)
+        };
+        let reason = if near.is_none_or(|r| {
+            span(r) != span(tr)
+                || grid(r) != grid(tr)
+                || (grid(r) > 0 && grid(r) != span(tr).iter().sum::<usize>())
+        }) || tr.descendants().any(|n| {
+            patch::is(&n, "gridBefore") || patch::is(&n, "gridAfter") || patch::is(&n, "hMerge")
+        }) {
+            Some("格数、跨列或网格不合")
+        } else if tr.descendants().any(|n| patch::is(&n, "vMerge"))
+            || new_rows.get(j).is_some_and(|r| merging(*r))
+        {
+            Some("涉及纵向合并")
+        } else if tr
+            .descendants()
+            .any(|n| patch::is(&n, "tbl") || patch::is(&n, "sdt") || patch::is(&n, "customXml"))
+        {
+            Some("格里有嵌套表或内容控件")
+        } else {
+            None
+        };
+        let w = self.w.clone();
+        let note = if let Some(why) = reason {
+            format!("旧稿第 {row} 行没写成修订：{why}")
+        } else {
+            let mut xml = format!("<{w}:tr><{w}:trPr><{w}:del {}/></{w}:trPr>", self.attrs());
+            for c in cells(tr) {
+                xml.push_str(&format!("<{w}:tc>"));
+                if let Some(g) = patch::child(c, "tcPr").and_then(|pr| patch::child(pr, "gridSpan"))
+                {
+                    let v = g.attribute((NS_W, "val")).unwrap_or("1");
+                    xml.push_str(&format!(
+                        r#"<{w}:tcPr><{w}:gridSpan {w}:val="{}"/></{w}:tcPr>"#,
+                        esc(v)
+                    ));
+                }
+                let paras = c
+                    .children()
+                    .filter(|n| patch::is(n, "p"))
+                    .collect::<Vec<_>>();
+                for (i, p) in paras.iter().copied().enumerate() {
+                    let info = pinfo(self.osrc, p, &HashSet::new(), WHOLE);
+                    xml.push_str(&self.copy_para(&info, None, i + 1 < paras.len()));
+                }
+                xml.push_str(&format!("</{w}:tc>"));
+            }
+            xml.push_str(&format!("</{w}:tr>"));
+            self.patch((pos, pos), xml);
+            format!("旧稿第 {row} 行标成删除行，只抄文字和可用格式，图、域结构、公式不抄")
+        };
+        if reason.is_some() {
+            self.skipped_rows.insert(tr.range().start);
+            for p in tr.descendants().filter(|d| patch::is(d, "p")) {
+                if let Some(o) = self.oord.get(&p.range().start) {
+                    self.dropped.insert(*o);
+                }
             }
         }
         let old = tr
             .descendants()
             .find(|d| patch::is(d, "p"))
             .and_then(|p| self.old_no(p));
-        let pos = near.map_or(usize::MAX - 1, |n| n.range().start);
+
         let label = match table {
             Some(t) => format!("表格 {t} 旧稿第 {row} 行"),
             None => format!("旧稿表格第 {row} 行"),
@@ -2105,23 +2309,82 @@ impl<'s> Cx<'s> {
         self.item(
             pos,
             Item {
-                kind: Kind::Unmarked,
+                kind: if reason.is_some() {
+                    Kind::Unmarked
+                } else {
+                    Kind::Deleted
+                },
                 para: None,
                 old_para: old,
                 container: None,
                 label,
                 before: cut(all_text(tr).trim()),
                 after: String::new(),
-                note: Some(format!("旧稿第 {row} 行新稿里没了：没写成修订")),
+                note: Some(note),
             },
         );
     }
 
     // ---------- 一段 ----------
 
+    fn format_change(
+        &mut self,
+        tag: &str,
+        old: &[(String, String)],
+        para: Option<usize>,
+    ) -> String {
+        let kids = self.old_properties(old);
+        self.formats += 1;
+        let (id, attrs) = self.revision_attrs();
+        if let Some(i) = para {
+            self.paired_props.insert(id, i);
+        }
+        let w = &self.w;
+        format!("<{w}:{tag}Change {attrs}><{w}:{tag}>{kids}</{w}:{tag}></{w}:{tag}Change>")
+    }
+
+    fn old_properties(&mut self, old: &[(String, String)]) -> String {
+        let mut kids = String::new();
+        for (name, xml) in old {
+            if !self.same_prefix
+                || !prefixes_ok(xml, &self.w)
+                || (matches!(name.as_str(), "pStyle" | "rStyle")
+                    && !val_of(xml).is_some_and(|v| self.styles.contains(v)))
+                || (name == "numPr" && !self.num_ok(xml))
+            {
+                self.omitted.insert(xml.clone());
+                self.notices
+                    .insert(format!("旧稿的 {name} 在新稿里无法引用，已从旧格式去掉"));
+                continue;
+            }
+            kids.push_str(xml);
+        }
+        kids
+    }
+
+    fn num_ok(&self, raw: &str) -> bool {
+        let xml = format!(r#"<root xmlns:{}="{}">{raw}</root>"#, self.w, NS_W);
+        outline::parse(&xml).is_ok_and(|d| {
+            d.descendants().filter(|n| patch::is(n, "numId")).all(|n| {
+                n.attribute((NS_W, "val"))
+                    .is_some_and(|v| v == "0" || self.nums.contains(v))
+            })
+        })
+    }
+
     /// 字一样的段：格式不同记一句
     fn format(&mut self, nn: Node, oi: &PInfo, ni: &PInfo) {
-        let diffs = format_diff(oi, ni);
+        let start = self.formats;
+        if self.track
+            && let Err(why) = self.partial(nn, oi, ni)
+        {
+            self.notices.insert(format!("格式没写成修订：{why}"));
+        }
+        let mut diffs = format_diff(oi, ni);
+        if self.formats > start && diffs.is_empty() {
+            diffs.push("直接格式");
+        }
+
         if diffs.is_empty() {
             return;
         }
@@ -2136,13 +2399,22 @@ impl<'s> Cx<'s> {
                 label,
                 before: cut(&oi.plain),
                 after: cut(&ni.plain),
-                note: Some(format!("格式不同（{}），没写成修订", diffs.join("、"))),
+                note: Some(format!(
+                    "格式不同（{}），{}",
+                    diffs.join("、"),
+                    if self.formats > start {
+                        "已写成修订"
+                    } else {
+                        "没写成修订"
+                    }
+                )),
             },
         );
     }
 
     fn changed(&mut self, on: Node, oi: &PInfo, nn: Node, ni: &PInfo) {
-        let note = match self.partial(nn, oi, ni) {
+        let initial = self.formats;
+        let mut note = match self.partial(nn, oi, ni) {
             Ok(()) => None,
             Err(why) => {
                 self.whole(nn, oi, ni);
@@ -2153,6 +2425,9 @@ impl<'s> Cx<'s> {
                 Some(s)
             }
         };
+        if self.formats > initial {
+            note = Some(format!("另写了 {} 处格式修订", self.formats - initial));
+        }
         let (para, container, label) = self.place(nn);
         self.item(
             nn.range().start,
@@ -2177,8 +2452,32 @@ impl<'s> Cx<'s> {
         }
     }
 
-    /// 整段换写：旧稿的字整段标删除放在段首，新稿的 run 全包进 `w:ins`
+    fn paragraph_format(&mut self, nn: Node, oi: &PInfo, ni: &PInfo) {
+        let a = &ni.a;
+        if self.track
+            && ni.chars.1 == a.plain.len()
+            && !self
+                .edits
+                .get(&a.range.0)
+                .is_some_and(|e| e.kids.iter().any(|k| k.0 == "pPrChange"))
+        {
+            let direct = |x: &Analyzed| {
+                x.ppr_kids
+                    .iter()
+                    .filter(|(k, _)| !matches!(k.as_str(), "rPr" | "sectPr" | "pPrChange"))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let old = direct(&oi.a);
+            if old != direct(a) {
+                let change = self.format_change("pPr", &old, self.oord.get(&oi.a.range.0).copied());
+                self.pedit(nn, a).kids.push(("pPrChange".into(), change));
+            }
+        }
+    }
+
     fn whole(&mut self, nn: Node, oi: &PInfo, ni: &PInfo) {
+        self.paragraph_format(nn, oi, ni);
         let chars = self.old_chars(&oi.a, oi.chars.0, oi.chars.1, "");
         let x = self.del_xml(&chars);
         self.front(nn, &ni.a, x);
@@ -2201,9 +2500,26 @@ impl<'s> Cx<'s> {
             Obj::Thing(w) => format!("差别碰到了{w}"),
             Obj::Text => String::new(),
         };
+        let mut previous = vec![None; n];
         for op in ops {
             match op {
-                Op::Same(_, y) => j = y + 1,
+                Op::Same(x, y) => {
+                    j = y + 1;
+                    if self.track {
+                        let (o, t) = (&oi.toks[x], &ni.toks[y]);
+                        if o.hi - o.lo == t.hi - t.lo {
+                            for (k, h) in (t.lo..t.hi).zip(o.lo..o.hi) {
+                                let ri = oi.a.run_of(h);
+                                if let (Some(old), Some(new)) =
+                                    (oi.a.runs.get(ri), a.runs.get(a.run_of(k)))
+                                    && old.rpr != new.rpr
+                                {
+                                    previous[k] = Some(ri);
+                                }
+                            }
+                        }
+                    }
+                }
                 Op::Del(i) => {
                     let t = &oi.toks[i];
                     if !t.text() {
@@ -2280,6 +2596,18 @@ impl<'s> Cx<'s> {
                 touched.insert(a.run_of(*k));
             }
         }
+        // 域和超链接内不能挪动 run；整段 run 同一种原格式时只改 rPr。
+        let mut nested = BTreeMap::new();
+        for (k, prev) in previous.iter().enumerate() {
+            if let Some(old) = prev {
+                let ri = a.run_of(k);
+                if usable(k) {
+                    touched.insert(ri);
+                } else {
+                    nested.insert(ri, *old);
+                }
+            }
+        }
         let mut rnodes: HashMap<usize, Node> = HashMap::new();
         for ri in &touched {
             let start = a.runs[*ri].range.0;
@@ -2290,6 +2618,23 @@ impl<'s> Cx<'s> {
             rnodes.insert(*ri, node);
         }
 
+        for (ri, old) in nested {
+            let run = &a.runs[ri];
+            let Some(r) = nn
+                .descendants()
+                .find(|d| patch::is(d, "r") && d.range().start == run.range.0)
+            else {
+                continue;
+            };
+            let change = self.format_change("rPr", &oi.a.runs[old].rpr, None);
+            let mut kids = run.rpr.clone();
+            kids.push(("rPrChange".into(), change));
+            let pos = patch::start_tag_end(src, r);
+            let range =
+                patch::child(r, "rPr").map_or((pos, pos), |p| (p.range().start, p.range().end));
+            self.patch(range, props(&self.w, "rPr", kids, RPR_ORDER));
+        }
+        self.paragraph_format(nn, oi, ni);
         // 都行：写
         let fallback = |k: Option<usize>| -> String { k.map_or("", |k| a.rpr_at(k)).to_string() };
         let mut before: HashMap<usize, String> = HashMap::new();
@@ -2299,7 +2644,11 @@ impl<'s> Cx<'s> {
                 At::Before(k) | At::After(k) => Some(k),
                 _ => None,
             };
-            let fb = fallback(near);
+            let fb = if self.track {
+                String::new()
+            } else {
+                fallback(near)
+            };
             let mut chars = Vec::new();
             for i in list {
                 let t = &oi.toks[i];
@@ -2328,7 +2677,7 @@ impl<'s> Cx<'s> {
                 if let Some(x) = before.remove(&k) {
                     groups.push(G::Del(x));
                 }
-                push_pc(groups, ins[k], pc);
+                push_pc(groups, ins[k], previous[k], pc);
                 if let Some(x) = after.remove(&k) {
                     groups.push(G::Del(x));
                 }
@@ -2349,7 +2698,12 @@ impl<'s> Cx<'s> {
                 {
                     emit(&mut groups, k, Pc::Raw(src[c.range()].to_string()));
                 } else {
-                    push_pc(&mut groups, false, Pc::Raw(src[c.range()].to_string()));
+                    push_pc(
+                        &mut groups,
+                        false,
+                        None,
+                        Pc::Raw(src[c.range()].to_string()),
+                    );
                 }
             }
             let mut xml = String::new();
@@ -2364,11 +2718,19 @@ impl<'s> Cx<'s> {
             };
             for g in groups {
                 match g {
-                    G::Keep(pcs) => {
+                    G::Keep(fmt, pcs) => {
                         let o = open
                             .take()
                             .map_or_else(|| format!("<{w}:r>"), str::to_string);
-                        xml.push_str(&format!("{o}{}{}</{w}:r>", run.rpr_src, body(pcs)));
+                        let rpr = if let Some(i) = fmt {
+                            let change = self.format_change("rPr", &oi.a.runs[i].rpr, None);
+                            let mut kids = run.rpr.clone();
+                            kids.push(("rPrChange".into(), change));
+                            props(&w, "rPr", kids, RPR_ORDER)
+                        } else {
+                            run.rpr_src.clone()
+                        };
+                        xml.push_str(&format!("{o}{rpr}{}</{w}:r>", body(pcs)));
                     }
                     G::Ins(pcs) => {
                         let attrs = self.attrs();
@@ -2476,6 +2838,12 @@ impl<'s> Cx<'s> {
                 let mark: String = e.mark_kids.iter().map(|k| k.1.as_str()).collect();
                 kids.push(("rPr".into(), format!("<{w}:rPr>{m}{mark}</{w}:rPr>")));
                 props(&w, "pPr", kids, PPR_ORDER)
+            });
+            let ppr = ppr.or_else(|| {
+                e.kids
+                    .iter()
+                    .any(|k| k.0 == "pPrChange")
+                    .then(|| props(&w, "pPr", e.kids.clone(), PPR_ORDER))
             });
             if !e.splits.is_empty() {
                 self.cut_para(e, ppr);

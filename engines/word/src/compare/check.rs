@@ -5,11 +5,11 @@
 //!   这一段没有分节符）；行标记决定整行在不在。字照「读」的纯文字取（`w:t`、删除里的 `w:delText`、制表符、换行）。
 //!   看法和 `word_revise`、清稿的核对是同一套（`verify::revisions::view_with`）。
 //! - **对上**：结果「全部接受」每段的字 = 新稿每段的字（全文，连文本框、内容控件里的）；「全部拒绝」= 旧稿每段的字，
-//!   只除掉说好没写成修订的几处（旧稿没了的表格行、表格，删不成修订的段：按旧稿段的序号给；写不成插入段落标记的
+//!   只除掉说好没写成修订的几处（网格不合的旧行、整表，删不成修订的段：按旧稿段的序号给；写不成插入段落标记的
 //!   几处会多出空段：给个数）；文本框、块级内容控件里的段两边都不比（引擎没碰）。
 //! - **在哪个域里**（[`moved`]）：目录、参考文献表和别的跨段的域（套着的、挨着的各算各的），每个的结果盖住每段的哪几个字，
 //!   全部接受和新稿、全部拒绝和旧稿都要一样；全部拒绝有不一样的，只认说好写进提醒的那几段。
-//! - **别的**：正文以外的部件逐字节一样、不多不少；修订元素只有 `w:ins`、`w:del`，个数是写了的，作者、时间是给的，
+//! - **别的**：正文以外的部件逐字节一样、不多不少；修订元素只有插入、删除、字符和段落格式变更，个数是写了的，作者、时间是给的，
 //!   `w:id` 互不重、也不和新稿里任何一个 `w:id` 重；`w:del` 里没有 `w:t`，删除以外没有 `w:delText`。
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -24,6 +24,10 @@ use crate::{NS_W, outline};
 
 /// 写的那一方说好的
 pub(crate) struct Claim<'a> {
+    pub paired_props: &'a HashMap<i64, usize>,
+    pub track: bool,
+    pub skipped_rows: &'a BTreeSet<usize>,
+    pub omitted: &'a BTreeSet<String>,
     /// 旧稿里没写成修订的段（序号见 [`ordinals`]）
     pub(crate) dropped: &'a BTreeSet<usize>,
     /// 全部拒绝以后在哪个跨段的域里会变的旧段（序号同上）
@@ -392,8 +396,35 @@ pub(crate) fn check(
         ));
     }
 
+    let old = outline::parse(old_xml).map_err(|e| e.to_string())?;
+    let new = outline::parse(&new_xml).map_err(|e| e.to_string())?;
+    let result = outline::parse(&out_xml).map_err(|e| e.to_string())?;
+    for (source, accept) in [(&new, true), (&old, false)] {
+        let (rows, formats) = projection(source, true, !accept, claim);
+        let (actual, seen) = projection(&result, accept, false, claim);
+        if rows != actual {
+            return Err(format!(
+                "{}后表格行数或每格文字不对（{} 行，应为 {} 行）",
+                if accept { "接受" } else { "拒绝" },
+                actual.len(),
+                rows.len()
+            ));
+        }
+        if claim.track && formats != seen {
+            let i = formats
+                .iter()
+                .zip(&seen)
+                .position(|(a, b)| a != b)
+                .unwrap_or(formats.len().min(seen.len()));
+            return Err(format!(
+                "{}后第 {} 个字的直接格式不对",
+                if accept { "接受" } else { "拒绝" },
+                i + 1
+            ));
+        }
+    }
     // 修订元素
-    let tree = outline::parse(&out_xml).map_err(|e| e.to_string())?;
+    let tree = result;
     let existing = all_ids(np);
     let mut seen: HashSet<&str> = HashSet::new();
     let mut marks = 0;
@@ -406,7 +437,7 @@ pub(crate) fn check(
             continue;
         }
         match name {
-            "ins" | "del" => {
+            "ins" | "del" | "rPrChange" | "pPrChange" => {
                 marks += 1;
                 if n.attribute((NS_W, "author")) != Some(claim.author)
                     || n.attribute((NS_W, "date")) != Some(claim.date)
@@ -424,9 +455,9 @@ pub(crate) fn check(
             "delText" if !n.ancestors().any(|a| is(&a, "del")) => {
                 return Err("删除修订以外有 delText".into());
             }
-            "moveFrom" | "moveTo" | "rPrChange" | "pPrChange" | "sectPrChange" | "tblPrChange"
-            | "tcPrChange" | "trPrChange" | "tblGridChange" | "numberingChange" | "cellIns"
-            | "cellDel" | "cellMerge" => {
+            "moveFrom" | "moveTo" | "sectPrChange" | "tblPrChange" | "tcPrChange"
+            | "trPrChange" | "tblGridChange" | "numberingChange" | "cellIns" | "cellDel"
+            | "cellMerge" => {
                 return Err(format!("多了不该有的修订元素 {name}"));
             }
             _ => {}
@@ -439,4 +470,168 @@ pub(crate) fn check(
         ));
     }
     Ok(())
+}
+
+// 按可见行、格和字读；同一段拆成几个 run 不影响结果。段落标记被并掉时，属性取后一段。
+type Grid = Vec<Vec<String>>;
+type Faces = Vec<(char, std::sync::Arc<str>)>;
+
+fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Faces) {
+    use crate::dom::child;
+    let hidden = |n: Node| n.ancestors().any(|a| vr::wraps(a) && !vr::shown(a, accept));
+    let excluded = |t: Node| {
+        t.children()
+            .filter(|p| is(p, "trPr"))
+            .flat_map(|p| p.children())
+            .any(|d| (is(&d, "ins") || is(&d, "del")) && !vr::shown(d, accept))
+    };
+    let mut grid = Vec::new();
+    let mut faces = Vec::new();
+    let mut ord = 0;
+
+    let sig = |owner: Node, tag: &str| {
+        let mut key = Vec::new();
+        if let Some(pr) = child(owner, tag) {
+            let change = if tag == "rPr" {
+                "rPrChange"
+            } else {
+                "pPrChange"
+            };
+            let source = child(pr, change)
+                .filter(|_| !accept)
+                .and_then(|c| child(c, tag))
+                .unwrap_or(pr);
+            for k in source
+                .children()
+                .filter(|k| k.is_element() && !is(k, change) && !is(k, "sectPr") && !is(k, "rPr"))
+            {
+                if old && claim.omitted.contains(&tree.input_text()[k.range()]) {
+                    continue;
+                }
+                let mut part = String::new();
+                for n in k.descendants().filter(|n| n.is_element()) {
+                    let mut attrs = n
+                        .attributes()
+                        .map(|v| (v.namespace(), v.name(), v.value()))
+                        .collect::<Vec<_>>();
+                    attrs.sort_unstable();
+                    part.push_str(&format!(
+                        "({},{}){attrs:?}",
+                        n.tag_name().name(),
+                        n.tag_name().namespace().unwrap_or("")
+                    ));
+                }
+                key.push(part);
+            }
+        }
+        key.sort_unstable();
+        key.concat()
+    };
+    let mut cell_index = HashMap::new();
+    let mut para_start = None;
+    let mut ppr = HashMap::new();
+    let paired: HashSet<_> = claim.paired_props.values().copied().collect();
+    for node in tree.descendants().filter(|n| is(n, "p") || is(n, "tr")) {
+        if in_fallback(node) || zoned(node) {
+            continue;
+        }
+        if is(&node, "tr") {
+            if node.ancestors().any(|a| {
+                is(&a, "tr")
+                    && (excluded(a) || old && claim.skipped_rows.contains(&a.range().start))
+            }) {
+                continue;
+            }
+            let mut cells = Vec::new();
+            for c in node.children().filter(|c| is(c, "tc")) {
+                cell_index.insert(c.id(), (grid.len(), cells.len()));
+                cells.push(String::new());
+            }
+            grid.push(cells);
+            continue;
+        }
+        let i = ord;
+        ord += 1;
+        if old && claim.dropped.contains(&i)
+            || hidden(node)
+            || node.ancestors().any(|a| is(&a, "tr") && excluded(a))
+        {
+            continue;
+        }
+        if old && paired.contains(&i) {
+            ppr.insert(i, sig(node, "pPr"));
+        }
+        let cell = node
+            .ancestors()
+            .find(|a| is(a, "tc"))
+            .and_then(|c| cell_index.get(&c.id()).copied());
+        if claim.track && accept && !old && para_start.is_none() {
+            para_start = Some(faces.len());
+            faces.push(('\0', std::sync::Arc::from("")));
+        }
+        for r in node.descendants().filter(|r| {
+            is(r, "r")
+                && !in_fallback(*r)
+                && r.ancestors().find(|a| is(a, "p")) == Some(node)
+                && !hidden(*r)
+        }) {
+            let mut face = None;
+            for d in r.children().filter(|c| c.is_element()) {
+                let text = match d.tag_name().name() {
+                    "t" | "delText" => d.text().unwrap_or(""),
+                    "tab" => "\t",
+                    "br" | "cr" => "\n",
+                    "noBreakHyphen" => "-",
+                    _ => continue,
+                };
+                if let Some((row, col)) = cell {
+                    grid[row][col].push_str(text);
+                }
+                if claim.track {
+                    let id = face.get_or_insert_with(|| std::sync::Arc::<str>::from(sig(r, "rPr")));
+                    faces.extend(text.chars().map(|ch| (ch, id.clone())));
+                }
+            }
+        }
+        if let Some(start) = para_start {
+            let merge = child(node, "pPr")
+                .and_then(|pr| child(pr, "rPr"))
+                .is_some_and(|m| {
+                    m.children()
+                        .any(|x| (is(&x, "ins") || is(&x, "del")) && !vr::shown(x, accept))
+                })
+                && vr::merge_target(node).is_some();
+            if !merge {
+                faces[start].1 = sig(node, "pPr").into();
+                para_start = None;
+            }
+        }
+    }
+    // 行和段落标记都可能被合并。按修订号取回配对的旧段，单独核对段落直接属性。
+    if claim.track && (old || !accept) {
+        let mut attrs = Vec::new();
+        if old {
+            for (id, num) in claim.paired_props {
+                if let Some(key) = ppr.remove(num) {
+                    attrs.push((*id, key));
+                }
+            }
+        } else {
+            for pr in tree.descendants().filter(|k| is(k, "pPrChange")) {
+                if let Some(id) = pr
+                    .attribute((NS_W, "id"))
+                    .and_then(|v| v.parse::<i64>().ok())
+                    && claim.paired_props.contains_key(&id)
+                    && let Some(p) = pr.ancestors().find(|x| is(x, "p"))
+                {
+                    attrs.push((id, sig(p, "pPr")));
+                }
+            }
+        }
+        attrs.sort_unstable_by_key(|k| k.0);
+        for (id, key) in attrs {
+            faces.push(('\0', format!("{id}:{key}").into()));
+        }
+    }
+    (grid, faces)
 }

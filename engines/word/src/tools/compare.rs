@@ -42,7 +42,12 @@ pub(crate) fn word_compare(
         Value::String(s) => s.clone(),
         _ => return Err(bad("author 要写成文字".into())),
     };
-    let opts = Options::now(author);
+    let mut opts = Options::now(author);
+    opts.track_formats = match &args["track_formats"] {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        _ => return Err(bad("track_formats 要填 true 或 false".into())),
+    };
     opts.validate().map_err(|e| bad(e.to_string()))?;
     let check_only = args["check_only"].as_bool().unwrap_or(false);
     let limit = super::usize_arg(args, "limit", 300);
@@ -61,7 +66,13 @@ pub(crate) fn word_compare(
     ctx.cancel.check()?;
     let old_sha256 = crate::verify::hex(&Sha256::digest(&old_bytes));
     let new_sha256 = crate::verify::hex(&Sha256::digest(&new_bytes));
-    let digest = Sha256::digest(format!("{old_sha256}{new_sha256}"));
+    let mut state = Sha256::new();
+    state.update(old_sha256);
+    state.update(new_sha256);
+    if opts.track_formats {
+        state.update("track_formats");
+    }
+    let digest = state.finalize();
     let files = crate::verify::hex(&digest[..8]);
     if !after.is_null() {
         let bound = after["files"]
@@ -100,7 +111,7 @@ pub(crate) fn word_compare(
     let (olabel, nlabel) = (file_label(&old_file), file_label(&new_file));
     let mut text = if !after.is_null() {
         format!("继续取改动清单（共 {total} 处）。")
-    } else if out.same {
+    } else if out.same && out.bytes.is_empty() {
         format!("「{olabel}」和「{nlabel}」正文和表格里的字一样，没有要写的修订，没出新文件。")
     } else {
         let tail = if check_only {
@@ -119,8 +130,11 @@ pub(crate) fn word_compare(
             c.changed, c.added, c.deleted
         )
     };
-    if after.is_null() && c.format > 0 {
+    if after.is_null() && c.format > 0 && !opts.track_formats {
         let _ = write!(text, "另有 {} 段字一样、格式不同（没写成修订）。", c.format);
+    }
+    if after.is_null() && opts.track_formats {
+        let _ = write!(text, "格式修订 {} 处。", out.format_revisions);
     }
     if !out.items.is_empty() {
         let _ = write!(

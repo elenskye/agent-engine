@@ -1093,6 +1093,7 @@ fn compared_files() -> Vec<Compared> {
     let opts = Options {
         author: "验收".into(),
         date: "2026-12-08T03:04:05Z".into(),
+        track_formats: false,
     };
     let polish = samples::build_polish().write().unwrap();
     let edited = edit::apply(
@@ -2397,6 +2398,10 @@ fn rule_files() -> Vec<(&'static str, Vec<u8>)> {
 
 /// 经 core 的槽位让 Word 打开、另存成 .docx（Word 自己重写一遍 XML），交回另存的字节
 fn word_resaves(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    word_decides_and_saves(bytes, "none")
+}
+
+fn word_decides_and_saves(bytes: &[u8], action: &str) -> Result<Vec<u8>, String> {
     use engine_core::{Cancel, office};
     const SCRIPT: &str = r#"on run argv
 set docName to item 1 of argv
@@ -2408,6 +2413,10 @@ tell application "Microsoft Word"
     delay 0.2
   end repeat
   if not (exists document docName) then return "missing"
+  set d to document docName
+  if item 3 of argv is "accept" then accept all revisions d
+  if item 3 of argv is "reject" then reject all revisions d
+  if item 3 of argv is not "none" and (count of revisions of d) is not 0 then return "left"
   save as document docName file name outPath file format format document
   return "ok"
 end tell
@@ -2423,7 +2432,7 @@ end run"#;
     let said = slot
         .script(
             SCRIPT,
-            &[name.as_str(), &out.to_string_lossy()],
+            &[name.as_str(), &out.to_string_lossy(), action],
             Duration::from_secs(300),
         )
         .map_err(|e| e.to_string())?;
@@ -3262,4 +3271,95 @@ fn word_keeps_chapter_equation_fields() {
                 .any(|b| b.text == "(2.1)")
         );
     }
+}
+
+/// 真 Word 决定后另存。两份原稿也经 Word 另存，避开 Word 自动补的默认属性。
+fn decisions_in_word(old: String, new: String, formats: bool) {
+    use engine_word::compare;
+    let make = |body: &str| samples::compare_doc(body, &[]).write().unwrap();
+    let (o, n) = (make(&old), make(&new));
+    let opts = compare::Options {
+        track_formats: formats,
+        ..compare::Options::now("核对")
+    };
+    let edited = compare::run(
+        &Document::open(&o).unwrap(),
+        &Document::open(&n).unwrap(),
+        &opts,
+    )
+    .unwrap();
+    let snapshot = |b: &[u8]| {
+        let d = Document::open(b).unwrap();
+        let xml = d.package().get_str(d.main_part()).unwrap();
+        let t = roxmltree::Document::parse(&xml).unwrap();
+        let mut rows = 0;
+        let mut chars = Vec::new();
+        for e in t.descendants().filter(|n| n.is_element()) {
+            if e.tag_name().name() == "tr" {
+                rows += 1;
+            }
+            if e.tag_name().name() != "t" {
+                continue;
+            }
+            let mut props = Vec::new();
+            for owner in e
+                .ancestors()
+                .filter(|a| matches!(a.tag_name().name(), "r" | "p"))
+            {
+                for k in owner
+                    .children()
+                    .filter(|k| matches!(k.tag_name().name(), "pPr" | "rPr"))
+                    .flat_map(|p| p.children())
+                    .filter(|k| {
+                        matches!(k.tag_name().name(), "b" | "sz" | "color" | "jc" | "pStyle")
+                    })
+                {
+                    props.push((
+                        k.tag_name().name().to_string(),
+                        k.attributes()
+                            .find(|v| v.name() == "val")
+                            .map(|v| v.value().to_string()),
+                    ));
+                }
+            }
+            chars.extend(
+                e.text()
+                    .unwrap_or("")
+                    .chars()
+                    .map(|c| (rows, c, props.clone())),
+            );
+        }
+        (rows, chars)
+    };
+    for (action, want) in [("accept", n), ("reject", o)] {
+        let actual = word_decides_and_saves(&edited.bytes, action).unwrap();
+        assert_eq!(
+            snapshot(&actual),
+            snapshot(&word_resaves(&want).unwrap()),
+            "{action}"
+        );
+    }
+}
+
+#[test]
+#[ignore]
+fn word_compare_deleted_rows() {
+    use samples::compare_table as table;
+    decisions_in_word(
+        table(&[&["甲", "一"], &["乙", "二"], &["丙", "三"], &["丁", "四"]]) + "<w:p/>",
+        table(&[&["乙", "二"], &["丁", "四"]]) + "<w:p/>",
+        false,
+    );
+}
+
+#[test]
+#[ignore]
+fn word_compare_format_changes() {
+    use samples::{compare_para as p, compare_run as r};
+    let old = p(
+        r#"<w:jc w:val="center"/>"#,
+        &(r("开头")
+            + r#"<w:r><w:rPr><w:b/><w:color w:val="FF0000"/><w:sz w:val="32"/></w:rPr><w:t>正文</w:t></w:r>"#),
+    );
+    decisions_in_word(old, p("", &r("开头正文")), true);
 }

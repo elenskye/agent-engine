@@ -21,6 +21,7 @@ fn opts() -> Options {
     Options {
         author: "对比".into(),
         date: DATE.into(),
+        track_formats: false,
     }
 }
 
@@ -221,13 +222,13 @@ fn tables() {
     let old = t(&[&["是"]]);
     let new = t(&[&["否"]]);
     assert_eq!(kinds(&both(&old, &new)), [Kind::Changed]);
-    // 旧稿多的行：不插回，只列出
+    // 旧稿多的行：写成删除行
     let old = t(&[&["名称"], &["甲"], &["乙"]]);
     let new = t(&[&["名称"], &["乙"]]);
     let out = run(&old, &new);
-    assert_eq!(kinds(&out), [Kind::Unmarked]);
+    assert_eq!(kinds(&out), [Kind::Deleted]);
     assert!(out.items[0].note.as_deref().unwrap().contains("第 2 行"));
-    assert!(out.bytes.is_empty());
+    both(&old, &new);
     // 整张新表
     let old = body(&["一段。", "尾。"]);
     let new = bytes(&doc(
@@ -538,6 +539,7 @@ fn bad_author() {
         &Options {
             author: String::new(),
             date: DATE.into(),
+            track_formats: false,
         },
     )
     .unwrap_err();
@@ -1196,4 +1198,170 @@ fn neighbouring_fields_do_not_trade_items() {
         }
     }
     println!("相邻：{all} 组，回到旧稿 {ok} 组");
+}
+
+#[test]
+fn deleted_rows_and_direct_format() {
+    for rows in [&["三", "四"], &["一", "二"], &["一", "四"], &["新", "稿"]] {
+        let make = |rs: &[&str]| {
+            bytes(&doc(
+                &(table(&rs.iter().map(std::slice::from_ref).collect::<Vec<_>>()) + "<w:p/>"),
+                &[],
+            ))
+        };
+        both(&make(&["一", "二", "三", "四"]), &make(rows));
+    }
+    let old = bytes(&doc(
+        &para(
+            "<w:jc w:val=\"left\"/>",
+            "<w:r><w:rPr><w:b/><w:sz w:val=\"28\"/><w:color w:val=\"FF0000\"/></w:rPr><w:t>甲</w:t></w:r><w:r><w:t>乙丙</w:t></w:r>",
+        ),
+        &[],
+    ));
+    for s in ["甲乙丙", "甲乙丁"] {
+        let new = body(&[s]);
+        let out = compare::run(
+            &Document::open(&old).unwrap(),
+            &Document::open(&new).unwrap(),
+            &Options {
+                track_formats: true,
+                ..opts()
+            },
+        )
+        .unwrap();
+        assert_eq!(out.same, s == "甲乙丙");
+        assert_eq!(out.format_revisions, 2);
+        let mut bad = Document::open(&out.bytes).unwrap().package().clone();
+        bad.set(
+            "word/document.xml",
+            document_xml(&out.bytes)
+                .replace("FF0000", "00FFFF")
+                .into_bytes(),
+        );
+        assert!(compare::verify(&Document::open(&new).unwrap(), &out, &bytes(&bad)).is_err());
+        let rejected = document_xml(&decide(&out.bytes, Action::Reject));
+        assert!(rejected.contains("FF0000") && rejected.contains("left"));
+        assert!(!document_xml(&decide(&out.bytes, Action::Accept)).contains("FF0000"));
+    }
+}
+
+#[test]
+fn grid_exceptions_and_row_check() {
+    let t = table(&[&["甲"], &[""], &["乙"]]);
+    let new = bytes(&doc(&table(&[&["甲"], &["乙"]]), &[]));
+    for attr in [r#"<w:gridSpan w:val="2"/>"#, "<w:vMerge/>"] {
+        let old = bytes(&doc(
+            &t.replacen("</w:tcPr>", &format!("{attr}</w:tcPr>"), 2)
+                .replacen(attr, "", 1),
+            &[],
+        ));
+        let out = run(&old, &new);
+        assert_eq!(kinds(&out), [Kind::Unmarked]);
+    }
+    let old = bytes(&doc(&t, &[]));
+    let out = both(&old, &new);
+    let mut bad = Document::open(&out.bytes).unwrap().package().clone();
+    let mut xml = document_xml(&out.bytes);
+    let pos = xml.find("<w:trPr>").unwrap();
+    let start = xml[..pos].rfind("<w:tr>").unwrap();
+    let end = pos + xml[pos..].find("</w:tr>").unwrap() + 7;
+    xml.replace_range(start..end, "");
+    bad.set("word/document.xml", xml.into_bytes());
+    assert!(compare::verify(&Document::open(&new).unwrap(), &out, &bytes(&bad)).is_err());
+}
+
+#[test]
+fn style_in_a_cell_and_missing_references() {
+    let new = table(&[&["甲乙"]]) + "<w:p/>";
+    let old = new.replace(
+        "<w:p><w:r>",
+        r#"<w:p><w:pPr><w:pStyle w:val="Absent"/><w:numPr><w:numId w:val="101"/></w:numPr></w:pPr><w:r><w:rPr><w:rStyle w:val="Gone"/><w:i/></w:rPr>"#,
+    );
+    let open = |s: &str| Document::open(&bytes(&doc(s, &[]))).unwrap();
+    let result = compare::run(
+        &open(&old),
+        &open(&new),
+        &Options {
+            track_formats: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.format_revisions, 2);
+    for k in ["pStyle", "rStyle", "numPr"] {
+        assert!(result.warnings.iter().any(|w| w.contains(k)));
+    }
+    let xml = document_xml(&decide(&result.bytes, Action::Reject));
+    assert!(
+        xml.contains("<w:i/>")
+            && !xml.contains("Absent")
+            && !xml.contains("Gone")
+            && !xml.contains("numId")
+    );
+}
+
+#[test]
+fn old_paragraph_style_and_run_split() {
+    let new = body(&["甲乙丙"]);
+    let xml = document_xml(&bytes(&samples::build_compare_old()));
+    let parsed = roxmltree::Document::parse(&xml).unwrap();
+    let id = parsed
+        .descendants()
+        .find(|n| n.tag_name().name() == "pStyle")
+        .unwrap()
+        .attributes()
+        .find(|a| a.name() == "val")
+        .unwrap()
+        .value();
+    let old = bytes(&doc(
+        &para(
+            &format!(r#"<w:pStyle w:val="{id}"/>"#),
+            &format!(
+                "{}<w:r><w:rPr><w:b/></w:rPr><w:t>乙</w:t></w:r>{}",
+                r("甲"),
+                r("丙")
+            ),
+        ),
+        &[],
+    ));
+    let n = Document::open(&new).unwrap();
+    let result = compare::run(
+        &Document::open(&old).unwrap(),
+        &n,
+        &Options {
+            track_formats: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.format_revisions, 2);
+    assert_eq!(result.items[0].kind, Kind::Format);
+    assert!(
+        result.items[0]
+            .note
+            .as_ref()
+            .unwrap()
+            .contains("已写成修订")
+    );
+    let xml = document_xml(&result.bytes);
+    assert!(xml.contains("rPrChange") && xml.contains("pPrChange"));
+    let mut bad = Document::open(&result.bytes).unwrap().package().clone();
+    bad.set(
+        "word/document.xml",
+        xml.replace(&format!(r#"<w:pStyle w:val="{id}"/>"#), "<w:keepNext/>")
+            .into_bytes(),
+    );
+    assert!(compare::verify(&n, &result, &bytes(&bad)).is_err());
+    let restored = document_xml(&decide(&result.bytes, Action::Reject));
+    assert!(restored.contains("pStyle"));
+    let tree = roxmltree::Document::parse(&restored).unwrap();
+    let bold: String = tree
+        .descendants()
+        .filter(|x| {
+            x.tag_name().name() == "r" && x.descendants().any(|v| v.tag_name().name() == "b")
+        })
+        .flat_map(|n| n.descendants().filter(|t| t.tag_name().name() == "t"))
+        .filter_map(|t| t.text())
+        .collect();
+    assert_eq!(bold, "乙");
 }
