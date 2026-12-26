@@ -6,6 +6,7 @@ use std::io::Read as _;
 mod cells;
 mod cols;
 mod rows;
+mod spans;
 mod tails;
 mod warnings;
 

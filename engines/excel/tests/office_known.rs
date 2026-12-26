@@ -1,10 +1,11 @@
-//! 修过的三条已知问题交给真 Excel（`docs/decisions.md`「借本机 Excel」）：
+//! 修过的已知问题交给真 Excel（`docs/decisions.md`「借本机 Excel」）：
 //! - 带修改权限密码、建议只读的表：`excel_calc`、`excel_pages` 不卡在 Excel 的密码框、只读框上；
 //! - 模拟运算表：在输入格上面加一行、左边加一列以后，Excel 重算出的值照新的输入格算；
 //! - 带拍摄方向的照片：转正后插进去，Excel 里三张都是正的（页图存下来人看，`samples/out/office-known/photo-page.png`）。
+//! - 跨几张表的引用（`一:三!C5`）：只在其中一张表上增删行列时 Excel 改不改它，引擎照不照着做。
 //!
 //! 样本都是 Excel 自己存的或引擎新建的：前两条先借槽位让 Excel 另存出带 `fileSharing` 的、建出模拟运算表的那份。
-//! 一共开 Excel 7 次。要装着 Excel，标 `#[ignore]`，跑之前问站主，串行：
+//! 一共开 Excel 8 次。要装着 Excel，标 `#[ignore]`，跑之前问站主，串行：
 //! `cargo test -p engine-excel --features samples --test office_known -- --ignored --test-threads=1`
 
 #![cfg(all(target_os = "macos", feature = "samples"))]
@@ -395,4 +396,188 @@ fn a_turned_photo_as_excel_shows_it() {
     let page = bytes_of(&mut out, "excel_pages");
     std::fs::write(format!("{DIR}/photo-page.png"), page).unwrap();
     eprintln!("页图：{DIR}/photo-page.png（三张图都该是正的，人看）");
+}
+
+/// 跨几张表的引用在 Excel 里怎么改：「汇总」上每次先写好三条，再在跨度里的一张表上插一行、删一行、插一列、删一列，
+/// 读回公式。交回一行一次：`表|动作|公式|公式|公式`。最后存回原处。
+const SPAN_LINES: &str = r#"on run argv
+set bookName to item 1 of argv
+set found to ""
+tell application "Microsoft Excel"
+with timeout of 100 seconds
+repeat 200 times
+try
+if exists workbook bookName then exit repeat
+end try
+delay 0.2
+end repeat
+set b to workbook bookName
+set total to worksheet "汇总" of b
+repeat with sheetName in {"一", "二", "三"}
+set sheetName to sheetName as text
+set s to worksheet sheetName of b
+repeat with act in {"row+", "row-", "col+", "col-"}
+set act to act as text
+set formula of range "A1" of total to "=SUM(一:三!C5)"
+set formula of range "A2" of total to "=SUM(一:三!B2:B6)"
+set formula of range "A3" of total to "=" & sheetName & "!C5"
+if act is "row+" then insert into range (range "3:3" of s) shift shift down
+if act is "row-" then delete range (range "3:3" of s) shift shift up
+if act is "col+" then insert into range (range "B:B" of s) shift shift to right
+if act is "col-" then delete range (range "A:A" of s) shift shift to left
+set found to found & sheetName & "|" & act & "|" & (formula of range "A1" of total) & "|" & (formula of range "A2" of total) & "|" & (formula of range "A3" of total) & linefeed
+end repeat
+end repeat
+save b
+close b saving no
+end timeout
+end tell
+return found
+end run"#;
+
+/// Excel 的做法，照引擎里 `formula::SpanEdit` 的三种取名。`rows` 是 (表, 三维引用跟着挪了吗)；看不出是哪一种的交 `None`。
+fn span_rule(rows: &[(&str, bool)]) -> Option<&'static str> {
+    let of = |ends: bool| {
+        rows.iter()
+            .filter(move |(s, _)| (*s != "二") == ends)
+            .map(|(_, moved)| *moved)
+    };
+    match (
+        of(true).all(|m| m),
+        of(true).any(|m| m),
+        of(false).all(|m| m),
+        of(false).any(|m| m),
+    ) {
+        (_, false, _, false) => Some("Stays"),
+        (true, _, true, _) => Some("Follows"),
+        (true, _, _, false) => Some("Ends"),
+        _ => None,
+    }
+}
+
+#[test]
+fn span_rules_are_told_apart() {
+    let rows = |a, b, c| [("一", a), ("二", b), ("三", c), ("一", a)];
+    assert_eq!(span_rule(&rows(false, false, false)), Some("Stays"));
+    assert_eq!(span_rule(&rows(true, true, true)), Some("Follows"));
+    assert_eq!(span_rule(&rows(true, false, true)), Some("Ends"));
+    assert_eq!(span_rule(&rows(true, false, false)), None);
+    assert_eq!(span_rule(&rows(false, true, false)), None);
+}
+
+/// 跨几张表的引用（`一:三!C5`），只在其中一张表上增删行列，Excel 改不改它。引擎现在照 `SPAN_EDIT` 做；这里和它
+/// 对不上时，失败的话里写着该把 `src/formula.rs` 的 `SPAN_EDIT` 改成哪一种（只改那一行）。
+#[test]
+#[ignore = "要本机装着 Excel"]
+fn spans_when_one_sheet_gains_or_loses_lines() {
+    if !excel() {
+        return;
+    }
+    let rows: Vec<Vec<String>> = (1..=6)
+        .map(|r| (1..=4).map(|c| (r * 10 + c).to_string()).collect())
+        .collect();
+    let mut sheets: Vec<NewSheet> = ["一", "二", "三"]
+        .iter()
+        .map(|n| NewSheet {
+            name: n.to_string(),
+            rows: rows.clone(),
+        })
+        .collect();
+    sheets.push(NewSheet {
+        name: "汇总".into(),
+        rows: vec![
+            vec!["=SUM(一:三!C5)".into()],
+            vec!["=SUM(一:三!B2:B6)".into()],
+        ],
+    });
+    std::fs::create_dir_all(DIR).unwrap();
+    let start = create(&sheets, None).unwrap().bytes.unwrap();
+    let file = format!("{DIR}/spans.xlsx");
+    std::fs::write(&file, &start).unwrap();
+
+    let cancel = Cancel::new();
+    let mut slot = office::Slot::take(office::App::Excel, &cancel).unwrap();
+    let path = slot.put("xlsx", &start).unwrap();
+    slot.open(&path).unwrap();
+    let name = office::Slot::name(&path);
+    let said = slot
+        .script(SPAN_LINES, &[name.as_str()], Duration::from_secs(110))
+        .unwrap();
+    let saved = slot.read(&path).unwrap();
+    drop(slot);
+    std::fs::write(format!("{DIR}/spans-by-excel.xlsx"), &saved).unwrap();
+    eprintln!("Excel 改出来的：\n{said}");
+
+    // 只点着这一张表的引用跟着挪以后该是什么（A3 那条，也证明脚本真的增删了）
+    let moved = |act: &str| match act {
+        "row+" => ("C6", "B2:B7"),
+        "row-" => ("C4", "B2:B5"),
+        "col+" => ("D5", "C2:C6"),
+        _ => ("B5", "A2:A6"),
+    };
+    let lines: Vec<Vec<&str>> = said
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.split('|').collect())
+        .collect();
+    assert_eq!(lines.len(), 12, "{said}");
+    let mut seen = vec![];
+    for l in &lines {
+        let (cell, area) = moved(l[1]);
+        assert!(l[4].ends_with(&format!("!{cell}")), "脚本没增删成：{l:?}");
+        for (got, old, new) in [(l[2], "C5", cell), (l[3], "B2:B6", area)] {
+            let follows = got.contains(&format!("!{new})"));
+            assert!(
+                follows || got.contains(&format!("!{old})")),
+                "既没留着也没跟着挪，三种都不是：{l:?}"
+            );
+            seen.push((l[0], follows));
+        }
+    }
+    // 存下来的和界面上读到的一样（最后一次是在「三」上删列）
+    let book = Book::open(&saved, &Open::new("表.xlsx")).unwrap();
+    let kept = book
+        .sheet("汇总")
+        .unwrap()
+        .cell(1, 1)
+        .unwrap()
+        .formula
+        .clone();
+    assert_eq!(
+        kept.as_deref(),
+        lines[11][2].strip_prefix('='),
+        "另存以后变了"
+    );
+    let rule = span_rule(&seen).unwrap_or_else(|| panic!("看不出是哪一种：\n{said}"));
+
+    // 引擎照同样的增删，写出来的公式要和 Excel 一样
+    for l in &lines {
+        let op = match l[1] {
+            "row+" => {
+                json!({ "action": "add_rows", "sheet": l[0], "after_row": 2, "data": [["9"]] })
+            }
+            "row-" => json!({ "action": "delete_rows", "sheet": l[0], "row_numbers": [3] }),
+            "col+" => {
+                json!({ "action": "add_cols", "sheet": l[0], "after_col": "A", "data": [["9"]] })
+            }
+            _ => json!({ "action": "delete_cols", "sheet": l[0], "columns": ["A"] }),
+        };
+        let (out, _) = step(
+            "excel_edit",
+            json!({ "file": file, "ops": [op] }),
+            "spans-edited.xlsx",
+        );
+        let book = Book::open(&std::fs::read(&out).unwrap(), &Open::new("表.xlsx")).unwrap();
+        let sheet = book.sheet("汇总").unwrap();
+        for (r, want) in [(1, l[2]), (2, l[3])] {
+            let got = format!("={}", sheet.cell(1, r).unwrap().formula.clone().unwrap());
+            assert_eq!(
+                got.replace('\'', ""),
+                want.replace('\'', ""),
+                "Excel 的做法是 {rule}：把 src/formula.rs 的 SPAN_EDIT 改成 SpanEdit::{rule}（{} {}）",
+                l[0],
+                l[1]
+            );
+        }
+    }
 }

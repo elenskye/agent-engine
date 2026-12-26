@@ -1,5 +1,5 @@
 //! 跨几张表的引用（三维引用，`SUM('一 月:三月'!C5)`、`SUM(二:三月!B2)`）：跨度外的表增删行列放行，三维引用
-//! 逐字不变、别的引用照常挪；跨度里的表（含两头）拒绝，说出是哪条公式、哪个跨度；改表那边（挪表改了跨度）照旧拒绝。
+//! 逐字不变、别的引用照常挪；跨度里的表（含两头）增删行列也不跟着挪、只提醒；改表那边（挪表改了跨度）照旧拒绝。
 #![cfg(feature = "samples")]
 
 mod common;
@@ -74,12 +74,6 @@ fn ok(source: &[u8], request: &Edit) -> Vec<u8> {
     let bytes = out.bytes.take().unwrap();
     assert_eq!(verify::compare(source, &bytes, request, &open()), Ok(()));
     bytes
-}
-
-fn refused(source: &[u8], request: &Edit) -> String {
-    let out = edit(source, &open(), request).unwrap();
-    assert!(out.bytes.is_none());
-    out.rejected.join("\n")
 }
 
 fn add_row(sheet: &str, after: u32) -> Edit {
@@ -160,29 +154,70 @@ fn sheets_outside_every_span_take_rows_and_columns() {
     );
 }
 
+/// 跨度里的表（两头和中间）增删行列：三维引用照 Excel 不跟着一张表挪（`formula::SpanEdit::Stays`），会错位的提醒；
+/// 核对不许它被挪。
 #[test]
-fn sheets_inside_a_span_are_refused_with_the_formula_and_span() {
+fn sheets_inside_a_span_leave_the_reference_and_warn() {
     let source = book();
-    // 两头和中间的表都拒绝
-    let why = refused(&source, &add_row("二", 2));
-    assert!(why.contains("「汇总」") || why.contains("「外」"), "{why}");
-    assert!(why.contains("跨几张表的引用"), "{why}");
-    let why = refused(&source, &add_row("一 月", 2));
-    assert!(
-        why.contains("表「汇总」A7") && why.contains("「一 月」到「三月」"),
-        "{why}"
+    for sheet in ["一 月", "二", "三月"] {
+        let request = add_row(sheet, 2);
+        let mut out = edit(&source, &open(), &request).unwrap();
+        assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+        let warned = out.warnings.join("\n");
+        assert!(
+            warned.contains("表「汇总」A7（一 月:三月!C5）")
+                && warned.contains(&format!("包含增删行列的表「{sheet}」")),
+            "{warned}"
+        );
+        // `二:三月!B2` 在插入位置上面，不受影响；A1:A6 会错位（不包含「一 月」）
+        assert!(!warned.contains("B7"), "{warned}");
+        assert_eq!(warned.contains("外"), sheet != "一 月", "{warned}");
+        let bytes = out.bytes.take().unwrap();
+        assert_eq!(
+            formula(&bytes, SUMMARY, 1, 7).as_deref(),
+            Some("SUM('一 月:三月'!C5)")
+        );
+        assert_eq!(
+            formula(&bytes, OUT, 1, 7).as_deref(),
+            Some("SUM(二:三月!A1:A6)+A2")
+        );
+        let bad = repacked_sheet(&bytes, "'一 月:三月'!C5", "'一 月:三月'!C6");
+        assert_eq!(
+            verify::compare(&source, &bad, &request, &open()),
+            Err(engine_excel::Error::VerifyFailed)
+        );
+        let bad = repacked_sheet(&bytes, "二:三月!A1:A6", "二:三月!A1:A7");
+        assert_eq!(
+            verify::compare(&source, &bad, &request, &open()),
+            Err(engine_excel::Error::VerifyFailed)
+        );
+    }
+    // 删列、同一批里几张表都动
+    let request = Edit {
+        delete_cols: vec![DeleteCols {
+            sheet: "三月".into(),
+            cols: vec!["A".into()],
+        }],
+        delete_rows: vec![DeleteRows {
+            sheet: "一 月".into(),
+            rows: vec![1],
+        }],
+        ..Edit::default()
+    };
+    let out = ok(&source, &request);
+    assert_eq!(
+        formula(&out, SUMMARY, 2, 7).as_deref(),
+        Some("SUM(二:三月!B2)+B3")
     );
-    let why = refused(
-        &source,
-        &Edit {
-            delete_cols: vec![DeleteCols {
-                sheet: "三月".into(),
-                cols: vec!["A".into()],
-            }],
-            ..Edit::default()
-        },
-    );
-    assert!(why.contains("跨几张表的引用"), "{why}");
+}
+
+/// 换掉写着 `from` 的那张表里的字。
+fn repacked_sheet(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let sheet = (1..=5)
+        .map(|i| format!("xl/worksheets/sheet{i}.xml"))
+        .find(|p| part(bytes, p).contains(from))
+        .unwrap();
+    repacked(bytes, &sheet, &part(bytes, &sheet).replace(from, to))
 }
 
 #[test]

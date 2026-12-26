@@ -117,8 +117,7 @@ impl Shift<'_> {
 }
 
 /// 平移公式对 `sheet` 的行号（或列号，看 `m`）的引用。`here` 是公式所在表。跨几张表的引用（`一:三!C5`）
-/// 不包含 `sheet` 时原样留着；包含它（两头也算）或认不出两头时交 `Err`：Excel 在其中一张表上增删行列时
-/// 不跟着改这种引用（`docs/decisions.md`「工作表和名称」）。
+/// 照 [`span_moves`]：跟着 `sheet` 挪或原样留着，认不出两头时交 `Err`。
 pub(super) fn shift_formula(
     formula: &str,
     here: &str,
@@ -129,55 +128,52 @@ pub(super) fn shift_formula(
     let max = axis.max();
     let mut outside = false;
     let mut span: Option<String> = None;
-    rewrite_spans(formula, &mut |named, r| {
-        if let Some(n) = named.filter(|n| n.contains(':')) {
-            return match crate::formula::span_holds(n, sheet) {
-                Some(false) => Ok(r.text()),
-                _ => {
-                    span = Some(n.to_string());
-                    Err(())
+    rewrite_spans(
+        formula,
+        &mut |named, r| {
+            if let Some(n) = named.filter(|n| n.contains(':')) {
+                match span_moves(n, sheet) {
+                    Some(false) => return Ok(r.text()),
+                    Some(true) => {}
+                    None => {
+                        span = Some(n.to_string());
+                        return Err(());
+                    }
                 }
+            } else if !named.unwrap_or(here).eq_ignore_ascii_case(sheet) {
+                return Ok(r.text());
+            }
+            // 一段的两端，照原来的先后：挪出上限交 None，整段删光交 Some(None)。
+            let ends = |p: u32, q: u32| match m.span(p.min(q), p.max(q)) {
+                Some((x, y)) if x > max || y > max => None,
+                Some((x, y)) => Some(Some(if p <= q { (x, y) } else { (y, x) })),
+                None => Some(None),
             };
-        }
-        if !named.unwrap_or(here).eq_ignore_ascii_case(sheet) {
-            return Ok(r.text());
-        }
-        // 一段的两端，照原来的先后：挪出上限交 None，整段删光交 Some(None)。
-        let ends = |p: u32, q: u32| match m.span(p.min(q), p.max(q)) {
-            Some((x, y)) if x > max || y > max => None,
-            Some((x, y)) => Some(Some(if p <= q { (x, y) } else { (y, x) })),
-            None => Some(None),
-        };
-        let gone = || "#REF!".to_string();
-        let text = match r {
-            Ref::One(e) => match m.one(axis.of(e)) {
-                Some(n) if n > max => None,
-                Some(n) => Some(Ref::One(axis.with(e, n)).text()),
-                None => Some(gone()),
-            },
-            Ref::Two(a, b) => ends(axis.of(a), axis.of(b)).map(|e| {
-                e.map_or_else(gone, |(x, y)| {
-                    Ref::Two(axis.with(a, x), axis.with(b, y)).text()
-                })
-            }),
-            Ref::Rows(a, b) if axis == Axis::Row => ends(a.0, b.0)
-                .map(|e| e.map_or_else(gone, |(x, y)| Ref::Rows((x, a.1), (y, b.1)).text())),
-            Ref::Cols(a, b) if axis == Axis::Col => ends(a.0, b.0)
-                .map(|e| e.map_or_else(gone, |(x, y)| Ref::Cols((x, a.1), (y, b.1)).text())),
-            Ref::Rows(..) | Ref::Cols(..) => Some(r.text()),
-        };
-        text.ok_or_else(|| outside = true)
-    }, true)
+            let gone = || "#REF!".to_string();
+            let text = match r {
+                Ref::One(e) => match m.one(axis.of(e)) {
+                    Some(n) if n > max => None,
+                    Some(n) => Some(Ref::One(axis.with(e, n)).text()),
+                    None => Some(gone()),
+                },
+                Ref::Two(a, b) => ends(axis.of(a), axis.of(b)).map(|e| {
+                    e.map_or_else(gone, |(x, y)| {
+                        Ref::Two(axis.with(a, x), axis.with(b, y)).text()
+                    })
+                }),
+                Ref::Rows(a, b) if axis == Axis::Row => ends(a.0, b.0)
+                    .map(|e| e.map_or_else(gone, |(x, y)| Ref::Rows((x, a.1), (y, b.1)).text())),
+                Ref::Cols(a, b) if axis == Axis::Col => ends(a.0, b.0)
+                    .map(|e| e.map_or_else(gone, |(x, y)| Ref::Cols((x, a.1), (y, b.1)).text())),
+                Ref::Rows(..) | Ref::Cols(..) => Some(r.text()),
+            };
+            text.ok_or_else(|| outside = true)
+        },
+        true,
+    )
     .map_err(|()| {
         if let Some(n) = &span {
-            let both = n.split_once(':').filter(|_| crate::formula::span_holds(n, sheet).is_some());
-            match both {
-                Some((a, b)) => format!(
-                    "跨几张表的引用「{a}」到「{b}」包含表「{sheet}」（Excel 在其中一张表上{}时不跟着改这种引用，请先改掉它）",
-                    axis.verb()
-                ),
-                None => format!("公式里有跨几张表的引用（{n}），认不出它包含哪些表"),
-            }
+            format!("公式里有跨几张表的引用（{n}），认不出它包含哪些表")
         } else if outside {
             format!(
                 "新增{}会把引用移出 Excel 的{}数上限",
@@ -188,6 +184,43 @@ pub(super) fn shift_formula(
             "公式里有跨几张表的引用".into()
         }
     })
+}
+
+/// 跨几张表的引用 `span`（`一:三`）在 `sheet` 上增删行列时跟着挪吗（[`crate::formula::SpanEdit`]）；
+/// 两头有认不出的交 `None`。
+pub(super) fn span_moves(span: &str, sheet: &str) -> Option<bool> {
+    let held = crate::formula::span_holds(span, sheet)?;
+    let end = span
+        .split(':')
+        .any(|n| n.trim().to_lowercase() == sheet.trim().to_lowercase());
+    Some(
+        held && match crate::formula::span_edit() {
+            SpanEdit::Stays => false,
+            SpanEdit::Follows => true,
+            SpanEdit::Ends => end,
+        },
+    )
+}
+
+/// `formula` 里跨几张表的引用，包含 `sheet`、照 `m` 该挪却不跟着挪的（写成 `一:三!C5`）。
+pub(super) fn left_behind(formula: &str, sheet: &str, m: Shift) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    // 只点着 `sheet` 的同一个引用挪了，就是该挪的
+    let _ = rewrite_spans(
+        formula,
+        &mut |named, r| {
+            if let Some(n) = named.filter(|n| n.contains(':'))
+                && crate::formula::span_holds(n, sheet) == Some(true)
+                && span_moves(n, sheet) == Some(false)
+                && shift_formula(&r.text(), sheet, sheet, m) != Ok(r.text())
+            {
+                out.push(format!("{n}!{}", r.text()));
+            }
+            Ok(r.text())
+        },
+        true,
+    );
+    out
 }
 
 /// `target` 表上停在第 `after` 行（列，看 `axis`）的范围要扩进新行（列）吗。`here`、`pos` 是公式所在的表和

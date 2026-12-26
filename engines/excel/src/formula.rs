@@ -106,6 +106,47 @@ pub(crate) fn with_sheets<T>(sheets: &[String], f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// Excel 在跨度里的一张表上增删行列时，怎么改跨几张表的引用（`一:三!C5`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "真机结果出来只改 SPAN_EDIT 一行，三种都写好、测过"
+)]
+pub(crate) enum SpanEdit {
+    /// 不跟着改：还指原来的位置（引擎提醒）。
+    Stays,
+    /// 跟着这张表挪，像只点着它的引用一样。
+    Follows,
+    /// 只有改的是两头的表才跟着挪，改中间的不动。
+    Ends,
+}
+
+/// 照哪一种做：写入器和核对都看这一处。还没在真 Excel 上验过，照「不跟着改」做；验的办法和怎么改见
+/// `tests/office_known.rs` 的 `spans_when_one_sheet_gains_or_loses_lines`。
+const SPAN_EDIT: SpanEdit = SpanEdit::Stays;
+
+#[cfg(test)]
+thread_local! {
+    static SPAN_TEST: std::cell::Cell<Option<SpanEdit>> = const { std::cell::Cell::new(None) };
+}
+
+/// 测试里换一种做法跑 `f`。
+#[cfg(test)]
+pub(crate) fn with_span_edit<T>(how: SpanEdit, f: impl FnOnce() -> T) -> T {
+    let old = SPAN_TEST.with(|c| c.replace(Some(how)));
+    let out = f();
+    SPAN_TEST.with(|c| c.set(old));
+    out
+}
+
+pub(crate) fn span_edit() -> SpanEdit {
+    #[cfg(test)]
+    if let Some(how) = SPAN_TEST.with(std::cell::Cell::get) {
+        return how;
+    }
+    SPAN_EDIT
+}
+
 /// 跨几张表的引用 `span`（`一:三`，两头含在内、照工作簿里的先后）包含 `sheet` 吗；两头有认不出的交 `None`。
 pub(crate) fn span_holds(span: &str, sheet: &str) -> Option<bool> {
     let (a, b) = span.split_once(':')?;

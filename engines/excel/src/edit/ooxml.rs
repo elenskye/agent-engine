@@ -58,7 +58,9 @@ pub(crate) use fresh::{NewCells, recalc};
 pub(crate) use values::formula_for_file;
 
 use crate::edit::{Edit, EditResult, Fail, Item, Kind, NewSheet, Report};
-use crate::formula::{End, Ref, fills_as_is, no_prefix, rewrite_spans, translate, word_char};
+use crate::formula::{
+    End, Ref, SpanEdit, fills_as_is, no_prefix, rewrite_spans, translate, word_char,
+};
 use crate::pkg::{CONTENT_TYPES, Package, Repack, dir_of, rels_of, repack};
 use crate::value::OFFSET_1904;
 use crate::xlsx::t_text;
@@ -192,7 +194,9 @@ fn edit_book(
     } else {
         vec![]
     };
-    let workbook_xml = if wants_grow {
+    let wants_lines =
+        wants_grow || !request.delete_rows.is_empty() || !request.delete_cols.is_empty();
+    let workbook_xml = if wants_lines {
         read_part(bytes, &workbook.paths.workbook, open.limits.max_part)?
     } else {
         None
@@ -693,6 +697,9 @@ fn edit_book(
             }
         }
     }
+    if let Some(why) = crossed_spans(&workbook, &ops, workbook_xml.as_deref()) {
+        report.reject_all(why);
+    }
     if report.is_rejected() || ops.is_empty() {
         return Ok(report.into_result());
     }
@@ -721,6 +728,7 @@ fn edit_book(
         .into_iter()
         .chain(ref_warnings(&workbook, &ops))
         .chain(note_warnings(&workbook, &ops))
+        .chain(span_warnings(&workbook, &ops, workbook_xml.as_deref()))
     {
         report.warn_all(w);
     }

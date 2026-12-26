@@ -463,6 +463,8 @@ struct Plan<'a> {
     added_cols: AddedCols<'a>,
     /// 工作簿里定义的名称：小写的 `foo:bar` 和它们同名时不当整列。
     names: Vec<String>,
+    /// 工作簿里各张表的先后（小写）：认跨几张表的引用包含哪几张。
+    order: Vec<String>,
     /// 表格对象改的列名：(表格名, 旧列名, 新列名)；表格对象原来在哪：(小写的表名, 表格名, 范围)。
     renames: Vec<(String, String, String)>,
     areas: Vec<tables::TableArea>,
@@ -489,6 +491,26 @@ impl Plan<'_> {
             f = structured::renamed_column(&f, t, own, o, n);
         }
         f
+    }
+
+    /// 引用点名的表在一个方向上的去向（`all` 是 `sheets` 或 `cols`）。跨几张表的引用（`一:三`）照
+    /// `formula::span_edit` 说的：不跟着挪、跟着跨度里改了的那张、只跟着两头的。
+    fn named<'p>(&'p self, all: &'p HashMap<String, Rows>, target: &str) -> Option<&'p Rows> {
+        use crate::formula::SpanEdit;
+        let Some((a, b)) = target.split_once(':') else {
+            return all.get(&target.to_lowercase());
+        };
+        let at = |n: &str| {
+            let n = n.trim().to_lowercase();
+            self.order.iter().position(|s| *s == n)
+        };
+        let (a, b) = (at(a)?, at(b)?);
+        let held: Vec<usize> = match crate::formula::span_edit() {
+            SpanEdit::Stays => return None,
+            SpanEdit::Follows => (a.min(b)..=a.max(b)).collect(),
+            SpanEdit::Ends => vec![a, b],
+        };
+        held.into_iter().find_map(|k| all.get(&self.order[k]))
     }
 
     fn rows(&self, sheet: &str) -> Option<&Rows> {
@@ -524,6 +546,7 @@ impl Plan<'_> {
             cols,
             added_cols: HashMap::new(),
             names: self.names.clone(),
+            order: self.order.clone(),
             renames: vec![],
             areas: vec![],
         };
@@ -735,6 +758,20 @@ fn moved<'p>(formula: &str, plan: &'p Plan<'_>, at: &Where<'_>) -> String {
                 let first = (next != Some('('))
                     .then(|| piece(&word, &plan.names))
                     .flatten();
+                // `一:三!C5`：两头不用引号的写法
+                if first.is_none()
+                    && sheet.is_none()
+                    && next == Some(':')
+                    && let Some((last, m)) = word_at(i + n + 1)
+                    && chars.get(i + n + 1 + m) == Some(&'!')
+                {
+                    let both = format!("{word}:{last}");
+                    out.push_str(&both);
+                    out.push('!');
+                    i += n + m + 2;
+                    sheet = Some(both);
+                    continue;
+                }
                 // 第二段：`:` 后面同一种写法。
                 let second = (next == Some(':'))
                     .then(|| word_at(i + n + 1))
@@ -746,6 +783,7 @@ fn moved<'p>(formula: &str, plan: &'p Plan<'_>, at: &Where<'_>) -> String {
                     .here
                     .zip(target.as_deref())
                     .is_some_and(|(h, t)| h.eq_ignore_ascii_case(t));
+                let across = target.as_deref().is_some_and(|t| t.contains(':'));
                 let line = |lines: Option<&'p Rows>, own: Option<(u32, u32)>, at: Option<At>| {
                     lines.filter(|_| !external).map(|lines| Line {
                         lines,
@@ -753,9 +791,13 @@ fn moved<'p>(formula: &str, plan: &'p Plan<'_>, at: &Where<'_>) -> String {
                         at,
                     })
                 };
-                let row_line = line(target.as_deref().and_then(|t| plan.rows(t)), at.own, at.at);
+                let row_line = line(
+                    target.as_deref().and_then(|t| plan.named(&plan.sheets, t)),
+                    at.own,
+                    at.at,
+                );
                 let col_line = line(
-                    target.as_deref().and_then(|t| plan.cols(t)),
+                    target.as_deref().and_then(|t| plan.named(&plan.cols, t)),
                     at.own_col,
                     at.at_col,
                 );
@@ -764,7 +806,7 @@ fn moved<'p>(formula: &str, plan: &'p Plan<'_>, at: &Where<'_>) -> String {
                 // 一个方向上的范围：没有这个方向的增删时不动。
                 let ends = |l: Option<Line>, a: u32, b: u32, grow: bool| match l {
                     None => Some((a, b)),
-                    Some(l) => span(l, grow && at.grow, same_sheet, a, b),
+                    Some(l) => span(l, grow && at.grow && !across, same_sheet, a, b),
                 };
                 match (first, second) {
                     (Some(Piece::Cell(a)), Some((Piece::Cell(b), m))) => {
@@ -1144,6 +1186,7 @@ fn batch<'r>(
         cols: lines(deleted_cols, col_inserts, MAX_COL),
         added_cols,
         names,
+        order: sheets.iter().map(|s| s.name.to_lowercase()).collect(),
         renames: vec![],
         areas: vec![],
     })

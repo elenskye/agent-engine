@@ -296,6 +296,148 @@ fn last_series_line(c: &crate::chart::ChartInfo, axis: Axis, sheet: &str) -> Opt
     last
 }
 
+/// 这一批在哪些表上增删行列，各怎么挪（各按改之前的号，插入的一条一步）。
+fn line_shifts<'a>(ops: &[Op], gone: &'a [(String, Axis, Vec<u32>)]) -> Vec<(String, Shift<'a>)> {
+    let added = ops.iter().filter_map(|op| match op {
+        Op::AddRows { sheet, after, rows } => {
+            Some((sheet.clone(), Axis::Row.insert(*after, rows.len() as u32)))
+        }
+        Op::AddCols {
+            sheet, after, cols, ..
+        } => Some((sheet.clone(), Axis::Col.insert(*after, cols.len() as u32))),
+        _ => None,
+    });
+    let removed = gone
+        .iter()
+        .map(|(sheet, axis, all)| (sheet.clone(), shift_of(*axis, all)));
+    added.chain(removed).collect()
+}
+
+/// 有跨几张表的引用的公式：(在哪里, 公式)。格子（这一批改掉的、删掉的不算）和定义的名称。
+fn span_formulas(book: &Workbook, ops: &[Op], workbook: Option<&str>) -> Vec<(String, String)> {
+    let gone = removals(ops);
+    let spanning = |f: &str| {
+        let mut hit = false;
+        let _ = rewrite_spans(
+            f,
+            &mut |named, r| {
+                hit |= named.is_some_and(|n| n.contains(':'));
+                Ok(r.text())
+            },
+            true,
+        );
+        hit
+    };
+    let mut out = vec![];
+    for s in &book.sheets {
+        let set: std::collections::HashSet<(u32, u32)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Cell { sheet, cell, .. } if *sheet == s.name => parse_addr(cell),
+                _ => None,
+            })
+            .collect();
+        for r in &s.rows {
+            for c in &r.cells {
+                let dead = set.contains(&(c.col, r.r))
+                    || gone.iter().any(|(sheet, axis, all)| {
+                        let n = match axis {
+                            Axis::Row => r.r,
+                            Axis::Col => c.col,
+                        };
+                        *sheet == s.name && all.binary_search(&n).is_ok()
+                    });
+                if let Some(f) = book.formula_text(s, r.r, c).filter(|_| !dead)
+                    && f.contains('!')
+                    && f.contains(':')
+                    && spanning(&f)
+                {
+                    let at = format!("表「{}」{}", s.name, cell_name(c.col, r.r));
+                    out.push((at, f));
+                }
+            }
+        }
+    }
+    for op in ops {
+        if let Op::Cell { sheet, cell, value } = op
+            && let Some(f) = value.trim().strip_prefix('=')
+            && spanning(f)
+        {
+            out.push((format!("表「{sheet}」{cell}"), f.to_string()));
+        }
+    }
+    for (name, f) in workbook.map(defined_names).unwrap_or_default() {
+        if spanning(&f) {
+            out.push((format!("定义的名称「{name}」"), f));
+        }
+    }
+    out
+}
+
+/// 增删行列以后还指原来位置的跨几张表的引用（`一:三!C5`），每张表一句提醒。
+pub(super) fn span_warnings(book: &Workbook, ops: &[Op], workbook: Option<&str>) -> Vec<String> {
+    let gone = removals(ops);
+    let shifts = line_shifts(ops, &gone);
+    if shifts.is_empty() {
+        return vec![];
+    }
+    let formulas = span_formulas(book, ops, workbook);
+    let mut sheets: Vec<&String> = shifts.iter().map(|(s, _)| s).collect();
+    sheets.dedup();
+    let mut out = vec![];
+    for sheet in sheets {
+        let hit: Vec<String> = formulas
+            .iter()
+            .filter_map(|(at, f)| {
+                let left = shifts
+                    .iter()
+                    .filter(|(s, _)| s == sheet)
+                    .find_map(|(_, m)| left_behind(f, sheet, *m).into_iter().next())?;
+                Some(format!("{at}（{left}）"))
+            })
+            .collect();
+        let line = format!(
+            "{} 用到跨几张表的引用，包含增删行列的表「{sheet}」：这种引用不跟着一张表挪，还指原来的位置，请核对要不要改",
+            listed(&hit, "处")
+        );
+        if !hit.is_empty() && !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// 跟着挪的做法下，一批里在同一个跨度的两张表上增删行列：引用跟哪张挪说不清，拒绝。
+pub(super) fn crossed_spans(book: &Workbook, ops: &[Op], workbook: Option<&str>) -> Option<String> {
+    let gone = removals(ops);
+    let mut sheets: Vec<String> = line_shifts(ops, &gone)
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect();
+    sheets.sort();
+    sheets.dedup();
+    if sheets.len() < 2 || crate::formula::span_edit() == SpanEdit::Stays {
+        return None;
+    }
+    span_formulas(book, ops, workbook).iter().find_map(|(at, f)| {
+        let mut both = None;
+        let _ = rewrite_spans(
+            f,
+            &mut |named, r| {
+                if let Some(n) = named.filter(|n| n.contains(':')) {
+                    let moved = sheets.iter().filter(|s| span_moves(n, s) == Some(true));
+                    if moved.count() > 1 {
+                        both = Some(n.to_string());
+                    }
+                }
+                Ok(r.text())
+            },
+            true,
+        );
+        both.map(|n| format!("{at} 用到跨几张表的引用（{n}），一批里在其中两张表上增删行列，它跟哪张挪说不清：请分两批提交"))
+    })
+}
+
 /// 删行列时一起删掉的备注（格子被删的），每张表一句提醒（地址按改之前的号）。
 pub(super) fn note_warnings(book: &Workbook, ops: &[Op]) -> Vec<String> {
     let mut out = vec![];
