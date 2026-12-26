@@ -14,7 +14,7 @@ exclude = ["samples/out/"]
 samples = []
 
 [dependencies]
-engine-core = { path = "../../core" }
+engine-core = { path = "../../core", features = ["opc"] }
 engine-excel = { path = "../excel" }
 engine-image = { path = "../image", features = ["codecs", "svg"] }
 engine-pdf = { path = "../pdf" }

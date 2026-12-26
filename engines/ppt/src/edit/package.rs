@@ -5,11 +5,10 @@ use super::{
     patch::{Patch, inside, kids, patch, qualify, set_attr},
 };
 use crate::{Error, Limits, Result, pkg};
-use engine_core::Cancel;
+use engine_core::{Cancel, opc};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
-    io::{Cursor, Write as _},
     sync::Arc,
 };
 
@@ -36,17 +35,10 @@ impl Rel {
     }
     /// 从 `owner` 指到 `part`。
     pub fn to(owner: &str, id: String, ty: String, part: &str) -> Self {
-        let from: Vec<_> = owner.split('/').collect();
-        let to: Vec<_> = part.split('/').collect();
-        let same = from[..from.len() - 1]
-            .iter()
-            .zip(&to[..to.len() - 1])
-            .take_while(|(a, b)| a == b)
-            .count();
         Self {
             id,
             ty,
-            target: "../".repeat(from.len() - 1 - same) + &to[same..].join("/").replace(' ', "%20"),
+            target: opc::relative(owner, part).replace(' ', "%20"),
             external: false,
             part: Some(part.into()),
         }
@@ -403,24 +395,17 @@ impl Package {
         if entries.len() > self.limits.entries {
             return Err(Error::TooLarge);
         }
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut out = opc::Writer::new();
         for (name, bytes) in entries {
             cancel.check()?;
-            let full = |_| Error::TooLarge;
             match bytes {
-                Some(bytes) => {
-                    let options = zip::write::SimpleFileOptions::default()
-                        .last_modified_time(zip::DateTime::default())
-                        .compression_method(zip::CompressionMethod::Deflated);
-                    zip.start_file(name, options).map_err(full)?;
-                    zip.write_all(&bytes).map_err(|_| Error::TooLarge)?;
-                }
-                None => zip
-                    .raw_copy_file(self.source.raw(&name)?)
+                Some(bytes) => out.put(&name, &bytes, None).map_err(|_| Error::TooLarge)?,
+                None => out
+                    .copy(self.source.raw(&name)?)
                     .map_err(|_| Error::Damaged("部件拷不出来".into()))?,
             }
         }
-        let bytes = zip.finish().map_err(|_| Error::TooLarge)?.into_inner();
+        let bytes = out.finish().map_err(|_| Error::TooLarge)?;
         if bytes.len() as u64 > self.limits.file {
             return Err(Error::TooLarge);
         }

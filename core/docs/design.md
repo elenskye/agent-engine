@@ -272,3 +272,7 @@ App 自己「在哪给、怎么确认」的规矩不进开关，在 App 里再�
 ### 14.7 `engine callers`、`engine usage`
 
 用法见 `engine --help`；`--context` 只用它的 `ledger` 定底，`--json` 给 App。`callers` 列全部工具，不管关没关。底是 `"off"` 时要改，退出码 2。开关是站主的偏好，不是安全边界，所以清单说明、`disabled` 的建议、`skills/` 都写明别碰。
+
+## 15. OPC 包（feature `opc`）
+
+Word、Excel、PPT 读写 zip 包的底层，接口见 `src/opc.rs`。只给读入和写入用，独立核对不许用；哪些没并、为什么见 `docs/decisions.md`「OPC 底层」。写出的条目不带时间，同样的内容逐字节一样。

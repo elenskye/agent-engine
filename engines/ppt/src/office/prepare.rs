@@ -1,10 +1,6 @@
 use crate::{Document, Error, Format, Limits, Open, Result, pkg, xml};
-use engine_core::{Cancel, office};
-use std::{
-    collections::BTreeSet,
-    io::{Cursor, Write},
-    sync::Arc,
-};
+use engine_core::{Cancel, office, opc};
+use std::{collections::BTreeSet, sync::Arc};
 
 const MAIN: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
@@ -32,7 +28,7 @@ pub fn prepared(bytes: &[u8], cancel: &Cancel) -> Result<Vec<u8>> {
         }
     }
     let slides: BTreeSet<_> = doc.deck().pages.iter().map(|p| p.part.as_str()).collect();
-    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut out = opc::Writer::new();
     let bad = |_| Error::Damaged("副本的部件无法写出".into());
     let mut total = 0u64;
     for name in &names {
@@ -154,17 +150,10 @@ pub fn prepared(bytes: &[u8], cancel: &Cancel) -> Result<Vec<u8>> {
             continue;
         }
         if let Some(bytes) = replacement {
-            out.start_file(
-                name,
-                zip::write::SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Deflated),
-            )
-            .map_err(bad)?;
-            out.write_all(&bytes)
-                .map_err(|_| Error::Damaged("副本无法写出".into()))?;
+            out.put(name, &bytes, None).map_err(bad)?;
         } else {
-            out.raw_copy_file(package.raw(name)?).map_err(bad)?;
+            out.copy(package.raw(name)?).map_err(bad)?;
         }
     }
-    Ok(out.finish().map_err(bad)?.into_inner())
+    out.finish().map_err(bad)
 }

@@ -1,6 +1,6 @@
 //! 从头写一个演示文稿包：样本和自带的默认模板用。部件的先后、ZIP 的时间都固定，同样的内容逐字节一样。
+use engine_core::opc::{Writer, rels_of};
 use std::collections::BTreeMap;
-use std::io::{Cursor, Write};
 
 pub(crate) const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 pub(crate) const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
@@ -79,15 +79,8 @@ impl Package {
         types.push_str("</Types>");
         parts.insert("[Content_Types].xml".into(), types.into_bytes());
         for (source, rels) in self.rels {
-            let path = if source.is_empty() {
-                "_rels/.rels".to_owned()
-            } else if let Some((dir, name)) = source.rsplit_once('/') {
-                format!("{dir}/_rels/{name}.rels")
-            } else {
-                format!("_rels/{source}.rels")
-            };
             parts.insert(
-                path,
+                rels_of(&source),
                 format!(
                     r#"<Relationships xmlns="{PKG}/relationships">{}</Relationships>"#,
                     rels.concat()
@@ -95,10 +88,7 @@ impl Package {
                 .into_bytes(),
             );
         }
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let opts = zip::write::SimpleFileOptions::default()
-            .last_modified_time(zip::DateTime::default())
-            .compression_method(zip::CompressionMethod::Deflated);
+        let mut out = Writer::new();
         for (name, mut data) in parts {
             if strict && (name.ends_with(".xml") || name.ends_with(".rels")) {
                 data = String::from_utf8(data)
@@ -119,10 +109,9 @@ impl Package {
                     )
                     .into_bytes();
             }
-            zip.start_file(name, opts).unwrap();
-            zip.write_all(&data).unwrap();
+            out.put(&name, &data, None).unwrap();
         }
-        zip.finish().unwrap().into_inner()
+        out.finish().unwrap()
     }
 }
 

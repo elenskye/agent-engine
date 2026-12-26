@@ -14,7 +14,7 @@ use crate::{
     template::{find_layout, layout_key},
     verify,
 };
-use engine_core::Cancel;
+use engine_core::{Cancel, opc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -361,27 +361,20 @@ impl<'a> Media<'a> {
         if let Some(bytes) = bytes
             && let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         {
-            use std::io::Read;
             for i in 0..zip.len() {
-                let Ok(mut file) = zip.by_index(i) else {
+                let Some(Ok(name)) = zip.name_for_index(i).map(|n| n.map(|n| n.into_owned()))
+                else {
                     continue;
                 };
-                let Ok(name) = file.name().map(|n| n.into_owned()) else {
-                    continue;
-                };
-                if !(name.starts_with("ppt/media/")
+                let image = name.starts_with("ppt/media/")
                     || name.rsplit_once('.').is_some_and(|(_, ext)| {
                         matches!(
                             ext.to_ascii_lowercase().as_str(),
                             "png" | "jpg" | "jpeg" | "gif" | "svg"
                         )
-                    }))
-                    || file.size() > picture::MAX_BYTES as u64
-                {
-                    continue;
-                }
-                let mut bytes = Vec::new();
-                if file.read_to_end(&mut bytes).is_ok()
+                    });
+                if image
+                    && let Ok(bytes) = opc::read(&mut zip, i, picture::MAX_BYTES as u64)
                     && engine_image::sniff::image_format(&bytes).is_some()
                 {
                     let sha = Sha256::digest(&bytes).into();

@@ -29,12 +29,11 @@ fn files(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
     out.sort();
 }
 
+/// 一份文件的每一步：名字和结果摘要。
+type Steps = Vec<(&'static str, String)>;
+
 /// 一份一份跑 `steps`，写成 `第几份 原文件摘要 哪一步 结果摘要`。
-fn record(
-    samples: Vec<Vec<u8>>,
-    exts: &[&str],
-    steps: &dyn Fn(&[u8]) -> Vec<(&'static str, String)>,
-) {
+fn record(samples: Vec<Vec<u8>>, exts: &[&str], steps: &dyn Fn(&[u8]) -> Steps) {
     let mut paths = vec![];
     if let Some(root) = std::env::var_os("ENGINE_OPC_REAL") {
         files(Path::new(&root), exts, &mut paths);

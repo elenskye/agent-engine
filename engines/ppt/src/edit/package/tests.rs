@@ -1,6 +1,7 @@
 //! 包底层的旧行为：路径换算的反例，写出的整份字节（迁到 `engine_core::opc` 之前记的摘要，不许重新生成来消差异；
 //! 升 `zip` 或压缩后端时除外）。
 use super::*;
+use std::io::{Cursor, Write as _};
 use zip::write::{FullFileOptions, SimpleFileOptions};
 
 /// 不规矩但读得了的包：目录条目、数据描述符、额外字段、Stored 和 Deflated 混着、有时间、类型清单不在最前。
