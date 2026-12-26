@@ -226,7 +226,17 @@ pub(crate) fn parse(xml: &str) -> Option<El> {
         return None;
     }
     let mut root = root?;
-    if local_of(&root.name) == "chartSpace" && root.prefix_for(crate::pkg::C_NS).is_some() {
+    // 根自己属于图表命名空间才算：新式图表（ChartEx）的根可能只是顺带声明了它。
+    let own = match root.prefix().strip_suffix(':') {
+        Some(p) => format!("xmlns:{p}"),
+        None => "xmlns".into(),
+    };
+    if local_of(&root.name) == "chartSpace"
+        && root
+            .attrs
+            .iter()
+            .any(|(k, v)| *k == own && v == crate::pkg::C_NS)
+    {
         resolve_chart(&mut root, &Arc::default());
     }
     Some(root)

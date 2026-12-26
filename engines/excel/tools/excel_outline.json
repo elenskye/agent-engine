@@ -440,7 +440,7 @@
             },
             "type": {
               "type": "string",
-              "description": "column、bar、line、pie、area、scatter、doughnut、radar、bubble、stock、surface、带 _3d 的三维图、of_pie、combo（组合图，见 kinds）、other（新式图表等）。"
+              "description": "column、bar、line、pie、area、scatter、doughnut、radar、bubble、stock、surface、带 _3d 的三维图、of_pie、combo（组合图，见 kinds）、waterfall、funnel、sunburst、treemap、histogram、pareto、box_whisker（新式图表）、other（别的新式图表等）。"
             },
             "kinds": {
               "type": "array",
@@ -500,7 +500,7 @@
             },
             "editable": {
               "type": "boolean",
-              "description": "能不能改数据、类型、系列和样子（二维的柱、条、折线、面积、饼、散点和它们的组合能；三维图这类只能改标题；新式图表、数据透视图只能看）。"
+              "description": "能不能改数据、类型、系列和样子（二维的柱、条、折线、面积、饼、散点和它们的组合能；新式图表能；三维图这类只能改标题；地图这类别的新式图表、数据透视图只能看）。"
             },
             "grouped": {
               "type": "boolean",
@@ -512,7 +512,7 @@
             },
             "chart_ex": {
               "type": "boolean",
-              "description": "新式图表（瀑布图、树状图等），只能列出（是才给）。"
+              "description": "新式图表（瀑布图、树状图等，是才给）。"
             }
           }
         },

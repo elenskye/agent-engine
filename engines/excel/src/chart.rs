@@ -82,6 +82,76 @@ pub struct Axes {
     pub secondary: Option<AxisSet>,
 }
 
+/// 分箱；哪样没写就不动。`size`、`count`、`auto` 只写一种。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binning {
+    /// 每箱多宽。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+    /// 分几箱。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    /// `true` 交给 Office 自己定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<bool>,
+    /// 边界上的数算哪一箱：`right`（默认，算左边那箱，区间右闭）、`left`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<String>,
+    /// 不大于它的归一箱；`auto` 自动定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underflow: Option<Bound>,
+    /// 大于它的归一箱；`auto` 自动定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow: Option<Bound>,
+}
+
+/// 分箱的一头：一个数，或 `auto`。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, from = "RawBound")]
+pub enum Bound {
+    At(f64),
+    Word(String),
+}
+
+/// 工具的参数只能是字，写成字的数照数认。
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawBound {
+    At(f64),
+    Word(String),
+}
+
+impl From<RawBound> for Bound {
+    fn from(b: RawBound) -> Self {
+        match b {
+            RawBound::At(x) => Bound::At(x),
+            RawBound::Word(w) => match w.trim().parse::<f64>() {
+                Ok(x) if x.is_finite() => Bound::At(x),
+                _ => Bound::Word(w),
+            },
+        }
+    }
+}
+
+/// 箱线图一个系列怎么画；哪样没写就不动。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BoxLook {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_line: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_marker: Option<bool>,
+    /// 箱子里、须上的点也画出来。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_points: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outliers: Option<bool>,
+    /// 四分位怎么算：`inclusive`、`exclusive`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quartile: Option<String>,
+}
+
 /// 一个系列的设置：按编号（从 1 数）或名字点。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SeriesSet {
@@ -99,6 +169,11 @@ pub struct SeriesSet {
     pub color: Option<String>,
     #[serde(default)]
     pub data_labels: Option<Labels>,
+    /// 改系列名（新式图表）：写死的字，不再跟着格子。
+    #[serde(default)]
+    pub rename: Option<String>,
+    #[serde(default)]
+    pub box_whisker: Option<BoxLook>,
 }
 
 /// 新建一张嵌在表上的图。
@@ -106,7 +181,7 @@ pub struct SeriesSet {
 pub struct AddChart {
     #[serde(default)]
     pub sheet: String,
-    /// `column`、`bar`、`line`、`area`、`pie`、`scatter`。
+    /// `column`、`bar`、`line`、`area`、`pie`、`scatter`，或新式图表（[`part::EX_KINDS`]）。
     #[serde(rename = "type")]
     pub kind: String,
     /// `A1:C13`，或 `'表'!A1:C13`。
@@ -130,6 +205,12 @@ pub struct AddChart {
     pub axes: Option<Axes>,
     #[serde(default)]
     pub data_labels: Option<Labels>,
+    /// 瀑布图：第几个点是小计，从 1 数；空数组全去掉。
+    #[serde(default)]
+    pub subtotals: Option<Vec<u32>>,
+    /// 直方图、一列原始数值的排列图。
+    #[serde(default)]
+    pub binning: Option<Binning>,
 }
 
 /// 改一张已有的图：只改给了的几样。
@@ -156,6 +237,12 @@ pub struct EditChart {
     pub axes: Option<Axes>,
     #[serde(default)]
     pub data_labels: Option<Labels>,
+    /// 瀑布图：第几个点是小计，从 1 数；空数组全去掉。
+    #[serde(default)]
+    pub subtotals: Option<Vec<u32>>,
+    /// 直方图、一列原始数值的排列图。
+    #[serde(default)]
+    pub binning: Option<Binning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -237,7 +324,7 @@ pub struct ChartInfo {
     /// 数据透视图：只能列出。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pivot: bool,
-    /// 新式图表（chartEx：瀑布图、树状图等）：只能列出。
+    /// 新式图表（chartEx：瀑布图、树状图等）。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub chart_ex: bool,
 }
@@ -277,7 +364,7 @@ impl ChartInfo {
         if let Some(at) = &self.at {
             line.push_str(&format!("，在 {at}"));
         }
-        if self.chart_ex {
+        if self.chart_ex && !self.editable {
             line.push_str("（新式图表，只能看）");
         } else if self.pivot {
             line.push_str("（数据透视图，只能看）");

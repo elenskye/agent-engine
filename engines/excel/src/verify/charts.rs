@@ -8,11 +8,12 @@
 //!   表上的锚点按行列去向挪。
 
 use super::chart_doc::{self, Expect, flat};
+use super::chart_ex;
 use super::fail;
 use super::pkg::{Rel, Zip, owner_of, rels_name};
 use super::{Contents, Workbook, check_contents, worksheet};
 use crate::addr::{col_name, parse_cell};
-use crate::chart::{ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, EditMode};
+use crate::chart::{AddChart, ChartRequest, DEFAULT_COLS, DEFAULT_ROWS, EditChart, EditMode};
 use crate::error::{Error, Result};
 use crate::{Cancel, Open};
 use calamine::{Reader, SheetType};
@@ -342,10 +343,15 @@ pub(super) fn canon(r: &str) -> String {
 
 fn doc_of(xml: &str, ex: bool) -> Result<Doc> {
     if ex {
+        let (kind, title, refs) = chart_ex::summary(xml)?;
+        let canon = |r: Option<String>| r.map(|r| canon(&r));
         return Ok(Doc {
-            kind: "ex".into(),
-            title: None,
-            series: vec![],
+            kind,
+            title,
+            series: refs
+                .into_iter()
+                .map(|(n, c, v)| (canon(n), canon(c), canon(v)))
+                .collect(),
         });
     }
     let root = dom(xml).ok_or(Error::VerifyFailed)?;
@@ -655,14 +661,277 @@ enum Want {
     /// 样子和删掉的是第几张。
     Old {
         obj: usize,
-        docs: HashMap<usize, Expect>,
+        docs: HashMap<usize, Shape>,
         cut: Option<(N, Vec<usize>)>,
     },
     New {
         from: P,
         to: P,
-        doc: Expect,
+        doc: Shape,
     },
+}
+
+/// 一张图该是什么样：普通图，或新式图表。
+#[derive(Debug, Clone)]
+enum Shape {
+    Plain(Expect),
+    Extended(Box<Ext>),
+}
+
+/// 一张新式图表的预期。
+#[derive(Debug, Clone)]
+struct Ext {
+    kind: String,
+    ask: Ask,
+    data: Option<ExtData>,
+    /// 新建或原位整换；不然是改原来那张。
+    fresh: bool,
+    by_name: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Ask {
+    Add(AddChart),
+    Edit(EditChart),
+}
+
+/// 一格的字，没有的空着。
+fn word(cells: &HashMap<String, Contents>, sheet: &str, r: u32, c: u32) -> Option<String> {
+    let at = (sheet.to_string(), c, r);
+    Some(name_at(cells, &at)).filter(|t| !t.is_empty())
+}
+
+/// 新式图表的数据：每个系列的引用、名字、值，每个点从上级到下级的名字。
+#[derive(Debug, Clone)]
+struct ExtData {
+    refs: Vec<Refs>,
+    names: Vec<String>,
+    values: Vec<Vec<Option<f64>>>,
+    paths: Option<Vec<String>>,
+}
+
+/// 照 data 自己排：先看图型定几列分类，后面每列一个系列。
+fn ext_data(
+    os: &[Sheet],
+    home: usize,
+    kind: &str,
+    data: &str,
+    by_rows: bool,
+    cells: &HashMap<String, Contents>,
+) -> Result<ExtData> {
+    let sheet = os[data_sheet(os, home, data)?].name.clone();
+    let (_, range) = data.trim().rsplit_once('!').unwrap_or(("", data.trim()));
+    let (a, b) = match range.split_once(':') {
+        Some((a, b)) => (cell(a), cell(b)),
+        None => (cell(range), cell(range)),
+    };
+    let ((c1, r1), (c2, r2)) = (a.ok_or(Error::VerifyFailed)?, b.ok_or(Error::VerifyFailed)?);
+    let (c1, c2, r1, r2) = (c1.min(c2), c1.max(c2), r1.min(r2), r1.max(r2));
+    let (width, points) = if by_rows {
+        (r2 - r1 + 1, c2 - c1)
+    } else {
+        (c2 - c1 + 1, r2 - r1)
+    };
+    if points == 0 || points > crate::chart::MAX_POINTS {
+        return fail();
+    }
+    // (列, 行)：第几列（横着数时第几行）、第几个点（0 是表头）。
+    let at = |line: u32, p: u32| {
+        if by_rows {
+            (c1 + p, r1 + line)
+        } else {
+            (c1 + line, r1 + p)
+        }
+    };
+    let text = |line: u32, p: u32| {
+        let (c, r) = at(line, p);
+        word(cells, &sheet, r, c)
+    };
+    let value = |line: u32, p: u32| {
+        let (c, r) = at(line, p);
+        cells
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&sheet))
+            .and_then(|(_, m)| m.get(&(r, c)))
+            .and_then(|(d, _)| match d {
+                calamine::Data::Float(x) => Some(*x),
+                calamine::Data::Int(i) => Some(*i as f64),
+                calamine::Data::DateTime(t) => Some(t.as_f64()),
+                _ => None,
+            })
+    };
+    let wordy = (1..=points).any(|p| text(0, p).is_some() && value(0, p).is_none());
+    let levels = match kind {
+        "waterfall" | "funnel" => 1,
+        "sunburst" | "treemap" => width - 1,
+        "histogram" => 0,
+        "pareto" => width - 1,
+        "box_whisker" => u32::from(wordy),
+        _ => return fail(),
+    };
+    let one = kind != "box_whisker";
+    if width <= levels || (one && width != levels + 1) {
+        return fail();
+    }
+    let span = |l1: u32, p1: u32, l2: u32, p2: u32| {
+        let ((ca, ra), (cb, rb)) = (at(l1, p1), at(l2, p2));
+        canon(&format!(
+            "'{}'!{}{ra}:{}{rb}",
+            sheet.replace('\'', "''"),
+            col_name(ca),
+            col_name(cb)
+        ))
+    };
+    let cats = (levels > 0).then(|| span(0, 1, levels - 1, points));
+    let lines: Vec<u32> = (levels..width).collect();
+    Ok(ExtData {
+        refs: lines
+            .iter()
+            .map(|&l| {
+                (
+                    Some(span(l, 0, l, 0)),
+                    cats.clone(),
+                    Some(span(l, 1, l, points)),
+                )
+            })
+            .collect(),
+        names: lines
+            .iter()
+            .map(|&l| text(l, 0).unwrap_or_default())
+            .collect(),
+        values: lines
+            .iter()
+            .map(|&l| (1..=points).map(|p| value(l, p)).collect())
+            .collect(),
+        paths: (levels > 0).then(|| {
+            (1..=points)
+                .map(|p| {
+                    (0..levels)
+                        .filter_map(|l| text(l, p))
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                })
+                .collect()
+        }),
+    })
+}
+
+/// 引用里每个点从上级到下级的名字（Excel 写的图没有缓存，从格子读）。
+fn paths_at(
+    cells: &HashMap<String, Contents>,
+    reference: &str,
+    by_rows: bool,
+) -> Option<Vec<String>> {
+    let (sheet, range) = reference.trim().rsplit_once('!')?;
+    let sheet = match sheet.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+        Some(q) => q.replace("''", "'"),
+        None => sheet.to_string(),
+    };
+    let (a, b) = range.split_once(':').unwrap_or((range, range));
+    let ((c1, r1), (c2, r2)) = (cell(a)?, cell(b)?);
+    let line = |spots: Vec<(u32, u32)>| {
+        spots
+            .into_iter()
+            .filter_map(|(c, r)| word(cells, &sheet, r, c))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    Some(if by_rows {
+        (c1..=c2)
+            .map(|c| line((r1..=r2).map(|r| (c, r)).collect()))
+            .collect()
+    } else {
+        (r1..=r2)
+            .map(|r| line((c1..=c2).map(|c| (c, r)).collect()))
+            .collect()
+    })
+}
+
+impl Ext {
+    fn check(
+        &self,
+        after: &str,
+        before: Option<&str>,
+        names: &HashMap<String, String>,
+        cells: &HashMap<String, Contents>,
+    ) -> Result<()> {
+        let asked = match &self.ask {
+            Ask::Add(a) => chart_ex::Asked::from(a),
+            Ask::Edit(e) => chart_ex::Asked::from(e),
+        };
+        let resolve = |r: &str| -> String {
+            names
+                .get(&r.trim().to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| r.to_string())
+        };
+        // 数据：引用、缓存、名字照请求排出来的。
+        if let Some(d) = &self.data {
+            let (_, _, refs) = chart_ex::summary(after)?;
+            let refs: Vec<Refs> = refs
+                .into_iter()
+                .map(|(n, c, v)| {
+                    let c2 = |r: Option<String>| r.map(|r| canon(&r));
+                    (c2(n), c2(c), c2(v))
+                })
+                .collect();
+            // 改了名的那几个不再跟着格子。
+            let same = refs.len() == d.refs.len()
+                && refs
+                    .iter()
+                    .zip(&d.refs)
+                    .all(|(g, w)| g.1 == w.1 && g.2 == w.2 && (g.0 == w.0 || g.0.is_none()));
+            let cached = chart_ex::cached(after)?;
+            let values = cached.len() == d.values.len()
+                && cached.iter().zip(&d.values).all(|(g, w)| {
+                    g.len() == w.len()
+                        && g.iter().zip(w).all(|(a, b)| match (a, b) {
+                            (Some(a), Some(b)) => {
+                                a == b || format!("{a:.13e}") == format!("{b:.13e}")
+                            }
+                            (None, None) => true,
+                            _ => false,
+                        })
+                });
+            let paths = match &d.paths {
+                None => true,
+                Some(want) => chart_ex::cached_paths(after)?
+                    .iter()
+                    .all(|got| got.as_ref() == Some(want)),
+            };
+            if !same || !values || !paths {
+                return fail();
+            }
+        }
+        if self.fresh {
+            return chart_ex::check(after, None, &self.kind, &asked, None);
+        }
+        let old = before.ok_or(Error::VerifyFailed)?;
+        let renewed = match &self.data {
+            None => None,
+            Some(d) => {
+                let was = chart_ex::names(old)?;
+                let from = if self.kind != "box_whisker" || self.by_name {
+                    chart_ex::same_names(&was, &d.names, true)
+                } else {
+                    (0..d.names.len())
+                        .map(|k| (k < was.len()).then_some(k))
+                        .collect()
+                };
+                let from = if self.kind == "box_whisker" {
+                    from
+                } else {
+                    vec![Some(0)]
+                };
+                let paths = match chart_ex::first_cats(old)? {
+                    Some((r, by_rows, false)) => paths_at(cells, &resolve(&r), by_rows),
+                    _ => None,
+                };
+                Some(chart_ex::Renewed { from, paths })
+            }
+        };
+        chart_ex::check(after, Some(old), &self.kind, &asked, renewed.as_ref())
+    }
 }
 
 /// 锚点里的成员（组合里能放的东西）。
@@ -692,6 +961,18 @@ fn pruned(n: &N, gone: &[usize], seen: &mut usize) -> N {
     for k in &n.kids {
         match k.tag.as_str() {
             "Fallback" => out.kids.push(k.clone()),
+            // 新式图表：两支兼容写法是一张图，一起去掉。
+            "AlternateContent" => {
+                let inner = pruned(k, gone, seen);
+                let framed = |n: &N| {
+                    n.get("Choice")
+                        .is_some_and(|c| c.get("graphicFrame").is_some())
+                };
+                if framed(k) && !framed(&inner) {
+                    continue;
+                }
+                out.kids.push(inner);
+            }
             "graphicFrame" => {
                 let mut data = vec![];
                 k.every("graphicData", &mut data);
@@ -759,6 +1040,83 @@ fn data_of(
         .collect())
 }
 
+/// 七种新式图表。
+fn extended_kind(k: &str) -> bool {
+    matches!(
+        k,
+        "waterfall" | "funnel" | "sunburst" | "treemap" | "histogram" | "pareto" | "box_whisker"
+    )
+}
+
+/// 把第 `gone` 几张图的外壳换成一个空位，别的照旧：换了一类图时用来比「外面一样」。编号、名字留下来一起比。
+fn blanked(n: &N, gone: &[usize], seen: &mut usize) -> N {
+    let mut out = N {
+        kids: vec![],
+        ..n.clone()
+    };
+    for k in &n.kids {
+        if k.tag == "Fallback" {
+            out.kids.push(k.clone());
+            continue;
+        }
+        let frame = match k.tag.as_str() {
+            "graphicFrame" => Some(k),
+            "AlternateContent" => k.at(&["Choice", "graphicFrame"]),
+            _ => None,
+        };
+        let mut data = vec![];
+        if let Some(f) = frame {
+            f.every("graphicData", &mut data);
+        }
+        let chart = data
+            .iter()
+            .any(|g| g.get("chart").and_then(|c| c.attr("id")).is_some());
+        if chart {
+            let me = *seen;
+            *seen += 1;
+            if gone.contains(&me) {
+                let f = frame.unwrap_or(k);
+                out.kids.push(N {
+                    tag: "图".into(),
+                    kids: ["nvGraphicFramePr", "xfrm"]
+                        .iter()
+                        .filter_map(|t| f.get(t).cloned())
+                        .collect(),
+                    ..N::default()
+                });
+                continue;
+            }
+        }
+        out.kids
+            .push(if frame.is_some() && k.tag == "graphicFrame" {
+                k.clone()
+            } else {
+                blanked(k, gone, seen)
+            });
+    }
+    out
+}
+
+/// 工作簿里 Excel 给新式图表起的隐藏名称：小写的名字 → 它指的格子。
+fn chart_names(z: &Zip<'_>) -> Result<HashMap<String, String>> {
+    let xml = z.text(&z.workbook()?)?.ok_or(Error::VerifyFailed)?;
+    let root = dom(&xml).ok_or(Error::VerifyFailed)?;
+    let mut all = vec![];
+    root.every("definedName", &mut all);
+    Ok(all
+        .iter()
+        .filter_map(|d| {
+            let name = d.attr("name")?.to_lowercase();
+            name.starts_with("_xlchart.")
+                .then(|| (name, d.text.trim().to_string()))
+        })
+        .collect())
+}
+
+fn text_at(z: &Zip<'_>, chart: &str) -> Result<String> {
+    z.text(part_of(chart))?.ok_or(Error::VerifyFailed)
+}
+
 /// 一张图的 XML 和解析好的树。
 fn tree_at(z: &Zip<'_>, part: &str) -> Result<(String, N)> {
     let xml = z.text(part)?.ok_or(Error::VerifyFailed)?;
@@ -808,7 +1166,7 @@ pub(crate) fn charts_with(
     let keep = request.add.len() + request.edit.iter().filter(|e| e.data.is_some()).count() > 0;
     let (used_cols, cells) = same_cells(before, after, keep, cancel)?;
     let plan = Expected::of(&os, &old, request, &used_cols, &cells, cancel, modes)?;
-    plan.objects_match(&os, &ns, &old, &new, cancel)?;
+    plan.objects_match(&os, &ns, &old, &new, &cells, cancel)?;
     let may_change = plan.parts_match(&os, &ns, &old, &new, cancel)?;
     package_whole(&old, &new, &ns, &may_change, cancel)
 }
@@ -856,6 +1214,8 @@ struct Expected {
     edited_parts: HashSet<String>,
     /// 加了图的表。
     added_on: HashSet<usize>,
+    /// 普通图和新式图表互换过的：(第几张表, 原来的部件)。
+    rehosted: Vec<(usize, String)>,
 }
 
 impl Expected {
@@ -882,6 +1242,7 @@ impl Expected {
             .collect();
         let mut deleted: Vec<(usize, usize)> = vec![];
         let mut edited_parts: HashSet<String> = HashSet::new();
+        let mut rehosted: Vec<(usize, String)> = vec![];
         // 删：每个东西里删掉的是第几张图。
         let mut cuts: Vec<((usize, usize), Vec<usize>)> = vec![];
         for d in &request.delete {
@@ -914,20 +1275,55 @@ impl Expected {
                 .get((e.chart as usize).wrapping_sub(1))
                 .ok_or(Error::VerifyFailed)?;
             let chart = os[i].objs[obj].charts[k].0.clone();
-            if chart.starts_with("ex:") {
-                return fail();
-            }
-            let data = match &e.data {
-                Some(d) => Some(data_of(os, i, d, e.series_in.as_deref(), cells)?),
-                None => None,
+            let mode = modes.get(index).copied().unwrap_or_default();
+            let old_ex = chart.starts_with("ex:");
+            let kind = match (&e.kind, old_ex) {
+                (Some(k), _) => k.trim().to_string(),
+                (None, true) => doc_at(old, &chart)?.kind,
+                (None, false) => String::new(),
             };
-            let (_, root) = tree_at(old, &chart)?;
-            let doc = Expect::edit(
-                &chart_doc::full(&root)?,
-                e,
-                data,
-                modes.get(index).copied().unwrap_or_default(),
-            )?;
+            let doc = if extended_kind(&kind) {
+                if !old_ex && mode != EditMode::Replace {
+                    return fail();
+                }
+                Shape::Extended(Box::new(Ext {
+                    data: match &e.data {
+                        Some(d) => Some(ext_data(
+                            os,
+                            i,
+                            &kind,
+                            d,
+                            e.series_in.as_deref().map(str::trim) == Some("rows"),
+                            cells,
+                        )?),
+                        None => None,
+                    },
+                    kind,
+                    ask: Ask::Edit(e.clone()),
+                    fresh: mode == EditMode::Replace,
+                    by_name: mode == EditMode::Name,
+                }))
+            } else {
+                let data = match &e.data {
+                    Some(d) => Some(data_of(os, i, d, e.series_in.as_deref(), cells)?),
+                    None => None,
+                };
+                if old_ex {
+                    // 新式图表换成普通图：没有旧的可比，照新建查。
+                    if mode != EditMode::Replace {
+                        return fail();
+                    }
+                    let a = chart_doc::as_add(e)?;
+                    Shape::Plain(Expect::add(&a, data.ok_or(Error::VerifyFailed)?)?.replaced())
+                } else {
+                    let (_, root) = tree_at(old, &chart)?;
+                    Shape::Plain(Expect::edit(&chart_doc::full(&root)?, e, data, mode)?)
+                }
+            };
+            // 换了一类图：部件、关系、外壳都是新的，旧的可以跟着去掉。
+            if old_ex != matches!(doc, Shape::Extended(_)) {
+                rehosted.push((i, part_of(&chart).to_string()));
+            }
             edited_parts.insert(part_of(&chart).to_lowercase());
             if let Some(Want::Old { docs, .. }) = wants[i]
                 .iter_mut()
@@ -944,7 +1340,22 @@ impl Expected {
             check(cancel)?;
             let i = sheet_for(os, &a.sheet, false)?;
             added_on.insert(i);
-            let data = data_of(os, i, &a.data, a.series_in.as_deref(), cells)?;
+            let kind = a.kind.trim();
+            let doc = if extended_kind(kind) {
+                let by_rows = a.series_in.as_deref().map(str::trim) == Some("rows");
+                Shape::Extended(Box::new(Ext {
+                    kind: kind.to_string(),
+                    data: Some(ext_data(os, i, kind, &a.data, by_rows, cells)?),
+                    ask: Ask::Add(a.clone()),
+                    fresh: true,
+                    by_name: false,
+                }))
+            } else {
+                Shape::Plain(Expect::add(
+                    a,
+                    data_of(os, i, &a.data, a.series_in.as_deref(), cells)?,
+                )?)
+            };
             let (cols, rows) = a
                 .size
                 .map_or((DEFAULT_COLS, DEFAULT_ROWS), |s| (s.cols, s.rows));
@@ -972,7 +1383,7 @@ impl Expected {
             wants[i].push(Want::New {
                 from: p(c0, r0),
                 to: p(c0 + cols, r0 + rows),
-                doc: Expect::add(a, data)?,
+                doc,
             });
         }
         Ok(Expected {
@@ -980,6 +1391,7 @@ impl Expected {
             deleted,
             edited_parts,
             added_on,
+            rehosted,
         })
     }
 
@@ -990,8 +1402,10 @@ impl Expected {
         ns: &[Sheet],
         old: &Zip<'_>,
         new: &Zip<'_>,
+        cells: &HashMap<String, Contents>,
         cancel: Option<&Cancel>,
     ) -> Result<()> {
+        let names = chart_names(old)?;
         for (i, list) in self.wants.iter().enumerate() {
             check(cancel)?;
             let got = &ns[i].objs;
@@ -1017,12 +1431,48 @@ impl Expected {
                         {
                             return fail();
                         }
+                        // 换了一类图的：除了图的外壳，这个东西别的一字不差。
+                        let swapped = |k: usize| {
+                            docs.get(&k).is_some_and(|d| {
+                                matches!(d, Shape::Extended(_)) != o.charts[k].0.starts_with("ex:")
+                            })
+                        };
+                        if cut.is_none() && (0..o.charts.len()).any(swapped) {
+                            let which = |k: usize| swapped(k).then_some(o.ords[k]);
+                            let gone: Vec<usize> = (0..o.charts.len()).filter_map(which).collect();
+                            if flat(&blanked(&o.tree, &gone, &mut 0))
+                                != flat(&blanked(&g.tree, &gone, &mut 0))
+                            {
+                                return fail();
+                            }
+                        }
                         for ((k, (oc, og)), (gc, gg)) in left.into_iter().zip(&g.charts) {
-                            if oc != gc || og != gg {
+                            if og != gg || (oc != gc) != swapped(k) {
                                 return fail();
                             }
                             match docs.get(&k) {
-                                Some(want) => {
+                                Some(Shape::Extended(want)) => {
+                                    if !gc.starts_with("ex:")
+                                        || (swapped(k) && old.name(part_of(gc)).is_some())
+                                    {
+                                        return fail();
+                                    }
+                                    let nx = text_at(new, gc)?;
+                                    let ox = match swapped(k) {
+                                        true => None,
+                                        false => Some(text_at(old, oc)?),
+                                    };
+                                    want.check(&nx, ox.as_deref(), &names, cells)?;
+                                }
+                                Some(Shape::Plain(want)) => {
+                                    if swapped(k) && old.name(part_of(gc)).is_some() {
+                                        return fail();
+                                    }
+                                    if swapped(k) {
+                                        let (nx, nroot) = tree_at(new, gc)?;
+                                        want.check(&chart_doc::full(&nroot)?, &nx, None)?;
+                                        continue;
+                                    }
                                     let (_, mut oroot) = tree_at(old, oc)?;
                                     let (nx, nroot) = tree_at(new, gc)?;
                                     if want.replaced {
@@ -1054,11 +1504,19 @@ impl Expected {
                         let [(gc, false)] = g.charts.as_slice() else {
                             return fail();
                         };
-                        if gc.starts_with("ex:") || old.name(gc).is_some() {
+                        let ex = matches!(doc, Shape::Extended(_));
+                        if gc.starts_with("ex:") != ex || old.name(part_of(gc)).is_some() {
                             return fail();
                         }
-                        let (nx, nroot) = tree_at(new, gc)?;
-                        doc.check(&chart_doc::full(&nroot)?, &nx, None)?;
+                        match doc {
+                            Shape::Extended(want) => {
+                                want.check(&text_at(new, gc)?, None, &names, cells)?;
+                            }
+                            Shape::Plain(want) => {
+                                let (nx, nroot) = tree_at(new, gc)?;
+                                want.check(&chart_doc::full(&nroot)?, &nx, None)?;
+                            }
+                        }
                     }
                 }
             }
@@ -1081,12 +1539,19 @@ impl Expected {
             deleted,
             edited_parts,
             added_on,
+            rehosted,
         } = self;
         let mut may_change: HashSet<String> = HashSet::new();
         may_change.insert("[content_types].xml".into());
         may_change.extend(edited_parts);
         let mut may_go: HashSet<String> = HashSet::new();
         let mut queue: Vec<String> = vec![];
+        for (i, part) in rehosted {
+            let d = os[i].drawing.clone().ok_or(Error::VerifyFailed)?;
+            may_change.insert(d.to_lowercase());
+            may_change.insert(rels_name(&d).to_lowercase());
+            queue.push(part);
+        }
         for &(i, obj) in &deleted {
             let d = os[i].drawing.clone().ok_or(Error::VerifyFailed)?;
             may_change.insert(d.to_lowercase());
@@ -1220,6 +1685,37 @@ fn free_spot(
 const DRAWING_CT: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
 const CHART_CT: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
 
+const CHART_EX_CT: &str = "application/vnd.ms-office.chartex+xml";
+
+/// 这次写的新式图表带着样式、配色两个部件，类型都对：少一个 PowerPoint 就打不开整份文件。
+fn dressed(
+    old: &Zip<'_>,
+    new: &Zip<'_>,
+    may_change: &HashSet<String>,
+    types: &HashMap<String, String>,
+    part: &str,
+) -> Result<bool> {
+    if old.name(part).is_some() || !touched(old, may_change, part) {
+        return Ok(true);
+    }
+    let rels = new.rels(part)?;
+    Ok([
+        ("chartStyle", "application/vnd.ms-office.chartstyle+xml"),
+        (
+            "chartColorStyle",
+            "application/vnd.ms-office.chartcolorstyle+xml",
+        ),
+    ]
+    .iter()
+    .all(|(kind, ct)| {
+        rels.iter().any(|r| {
+            r.kind == *kind
+                && new.name(&r.target).is_some()
+                && types.get(&r.target.to_lowercase()).map(String::as_str) == Some(*ct)
+        })
+    }))
+}
+
 /// 一个部件新加的或改过（`may_change` 里）。
 fn touched(old: &Zip<'_>, may_change: &HashSet<String>, part: &str) -> bool {
     old.name(part).is_none() || may_change.contains(&part.to_lowercase())
@@ -1257,7 +1753,7 @@ pub(super) fn package_whole(
         }
         for (c, _) in s.objs.iter().flat_map(|o| &o.charts) {
             let ok = match c.strip_prefix("ex:") {
-                Some(p) => typed(p, None),
+                Some(p) => typed(p, Some(CHART_EX_CT)) && dressed(old, new, may_change, &nt, p)?,
                 None => typed(c, Some(CHART_CT)),
             };
             if !ok {
@@ -1272,10 +1768,19 @@ pub(super) fn package_whole(
             Some(x) => Some(dom(&x).ok_or(Error::VerifyFailed)?),
             None => None,
         };
-        // cNvPr id 不重复（原来就重复的那几个不算）。
+        // cNvPr id 不重复（原来就重复的那几个不算）。替身和 `Choice` 里的是同一个东西，不算；
+        // Excel 给每个新式图表的替身都写 0。
+        fn shown<'a>(n: &'a N, all: &mut Vec<&'a N>) {
+            for k in n.kids.iter().filter(|k| k.tag != "Fallback") {
+                if k.tag == "cNvPr" {
+                    all.push(k);
+                }
+                shown(k, all);
+            }
+        }
         let twice = |root: &N| {
             let mut all = vec![];
-            root.every("cNvPr", &mut all);
+            shown(root, &mut all);
             let mut seen = HashSet::new();
             all.iter()
                 .filter_map(|e| e.attr("id"))

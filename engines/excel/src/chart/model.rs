@@ -1,9 +1,12 @@
 //! 读：每张表的 drawing（`crate::drawing`）上的每张图的类型、标题、系列、绘图元素和坐标轴组、隐藏的系列。
+use super::part::ex::read as ext;
 use super::{ChartInfo, SeriesInfo};
 use crate::drawing::{self, Obj};
 use crate::pkg::{Package, SheetKind, SheetPart, damaged, root_of};
 use crate::xml::patch::El;
 use crate::{Cancel, Result};
+use std::cell::OnceCell;
+use std::collections::HashMap;
 
 /// 绘图区里的一个绘图元素（`c:barChart` 这类）。
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +53,8 @@ pub(crate) struct ChartDoc {
     pub pivot: bool,
     /// 新式图表（chartEx）。
     pub ex: bool,
+    /// 新式图表读出来的样子；普通图没有。
+    pub ext: Option<Box<ext::Doc>>,
 }
 
 /// 绘图区里一种图的类型。
@@ -96,11 +101,18 @@ pub(crate) fn kind_label(kind: &str) -> String {
         "stock" => "股价图",
         "surface" => "曲面图",
         "of_pie" => "复合饼图",
+        "waterfall" => "瀑布图",
+        "funnel" => "漏斗图",
+        "sunburst" => "旭日图",
+        "treemap" => "树状图",
+        "histogram" => "直方图",
+        "pareto" => "排列图",
+        "box_whisker" => "箱线图",
         _ => "图",
     };
     match kind.strip_suffix("_3d") {
         Some(k) => format!("三维{}", base(k)),
-        None if kind == "other" => "新式图表（瀑布图、树状图等）".into(),
+        None if kind == "other" => "新式图表（地图等）".into(),
         None => base(kind).into(),
     }
 }
@@ -342,24 +354,56 @@ fn can_edit(chart: &El, plots: &[&El], metas: &[PlotMeta]) -> bool {
     pairs.len() <= 2
 }
 
-/// 解析一个 chart 部件。`ex` 是新式图表（只认出类型）。
-pub(crate) fn chart_doc(xml: &str, ex: bool) -> Result<ChartDoc> {
+/// 解析一个新式图表部件。`resolve` 把 Excel 写的隐藏名称（`_xlchart.v1.0`）换成它指的格子。
+fn extended_doc(xml: &str, resolve: ext::Resolve<'_>) -> Result<ChartDoc> {
+    let doc = ext::doc(xml, resolve).map_err(|_| damaged())?;
+    Ok(ChartDoc {
+        kind: doc.kind.clone(),
+        kinds: vec![],
+        title: doc.title.clone(),
+        title_ref: doc.title_ref.clone(),
+        series: doc
+            .series
+            .iter()
+            .map(|s| SeriesInfo {
+                name: Some(s.name.clone()).filter(|n| !n.is_empty()),
+                name_ref: s.name_ref.clone(),
+                categories: s.cats_ref.clone(),
+                values: s.vals_ref.clone(),
+                kind: None,
+                secondary: false,
+            })
+            .collect(),
+        sers: vec![],
+        plots: vec![],
+        hidden: doc.hidden,
+        editable: doc.why.is_none(),
+        pivot: false,
+        ex: true,
+        ext: Some(Box::new(doc)),
+    })
+}
+
+/// 工作簿里的隐藏名称：小写的名字 → 它指的格子。
+fn chart_names(pkg: &Package<'_>) -> Result<HashMap<String, String>> {
+    let xml = pkg.read(&pkg.workbook_path()?)?.ok_or_else(damaged)?;
+    let root = root_of(&xml)?;
+    Ok(root
+        .child("definedNames")
+        .into_iter()
+        .flat_map(|l| l.kids("definedName"))
+        .filter_map(|d| {
+            let name = d.attr("name")?.to_lowercase();
+            let to = d.text(&xml);
+            name.starts_with("_xlchart.")
+                .then(|| (name, to.trim().trim_start_matches('=').to_string()))
+        })
+        .collect())
+}
+
+/// 解析一个普通的 chart 部件。
+pub(crate) fn chart_doc(xml: &str) -> Result<ChartDoc> {
     let root = root_of(xml)?;
-    if ex {
-        return Ok(ChartDoc {
-            kind: "other".into(),
-            kinds: vec![],
-            title: None,
-            title_ref: None,
-            series: vec![],
-            sers: vec![],
-            plots: vec![],
-            hidden: 0,
-            editable: false,
-            pivot: false,
-            ex: true,
-        });
-    }
     let chart = root.child("chart").ok_or_else(damaged)?;
     let plots = plots(chart);
     let metas = metas(chart, &plots);
@@ -416,6 +460,7 @@ pub(crate) fn chart_doc(xml: &str, ex: bool) -> Result<ChartDoc> {
         editable,
         pivot,
         ex: false,
+        ext: None,
     })
 }
 
@@ -452,6 +497,8 @@ pub(crate) fn protected(pkg: &Package<'_>, sheet: &SheetPart) -> Result<bool> {
 
 /// 读出每张表上的图。
 pub(crate) fn read_all(pkg: &Package<'_>, cancel: Option<&Cancel>) -> Result<Vec<OnSheet>> {
+    // 有新式图表才去读工作簿里的名称。
+    let names: OnceCell<HashMap<String, String>> = OnceCell::new();
     drawing::read_all(pkg, cancel, |d| {
         let mut charts = vec![];
         for (i, obj) in d.objs.iter().enumerate() {
@@ -466,12 +513,21 @@ pub(crate) fn read_all(pkg: &Package<'_>, cancel: Option<&Cancel>) -> Result<Vec
                 let Some(cxml) = pkg.read(&crel.target)? else {
                     continue;
                 };
+                let doc = if ex {
+                    if names.get().is_none() {
+                        let _ = names.set(chart_names(pkg)?);
+                    }
+                    let known = names.get().ok_or_else(damaged)?;
+                    extended_doc(&cxml, &|t| known.get(&t.trim().to_lowercase()).cloned())?
+                } else {
+                    chart_doc(&cxml)?
+                };
                 charts.push(Placed {
                     obj: i,
                     grouped: c.grouped,
                     path: c.path.clone(),
                     part: crel.target.clone(),
-                    doc: chart_doc(&cxml, ex)?,
+                    doc,
                 });
             }
         }

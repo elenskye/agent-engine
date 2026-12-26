@@ -12,14 +12,19 @@
 
 mod data;
 mod dress;
+pub(crate) mod ex;
+mod extended;
 mod info;
 mod look;
 mod renew;
 mod sheet;
 
 pub use data::Data;
+pub use ex::{EX_KINDS, extended_style, is_extended};
 pub use info::{AxisInfo, Info, LabelInfo, SeriesInfo, read};
 pub use renew::set_data;
+
+pub use super::{Binning, Bound, BoxLook};
 
 use super::model::{self, ChartDoc, kind_label};
 use super::rework::{self, LABEL, bad, plain_ids};
@@ -57,6 +62,12 @@ pub struct Look {
     pub series: Vec<SeriesLook>,
     #[serde(default)]
     pub labels: Vec<LabelLook>,
+    /// 瀑布图：第几个点是小计，从 1 数；空数组全去掉。
+    #[serde(default)]
+    pub subtotals: Option<Vec<u32>>,
+    /// 直方图、一列原始数值的排列图怎么分箱。
+    #[serde(default)]
+    pub binning: Option<Binning>,
 }
 
 /// 一根坐标轴。
@@ -88,6 +99,12 @@ pub struct SeriesLook {
     /// `#RRGGBB`，或主题色名 `accent1`–`accent6`、`text1`、`text2`、`bg1`、`bg2`；空字符串恢复默认。
     #[serde(default)]
     pub color: Option<String>,
+    /// 改系列名，只给新式图表用。
+    #[serde(default)]
+    pub rename: Option<String>,
+    /// 箱线图怎么画。
+    #[serde(default)]
+    pub box_whisker: Option<BoxLook>,
 }
 
 /// 数据标签：整张图的一条（不写 `series`），或一个系列的一条。写了的字段才改。
@@ -172,6 +189,50 @@ impl std::error::Error for Stop {}
 
 type Done<T> = std::result::Result<T, Stop>;
 
+/// 工具参数里 `binning`、`box_whisker` 是不列字段的对象（清单的短版放不下），键和值的类型在这里查：
+/// 错了说出是哪一个、能写什么。`chart` 是工具参数里的那一份。
+pub fn check_open(chart: &serde_json::Value) -> Result<(), String> {
+    const BINNING: &[(&str, &str)] = &[
+        ("size", "数"),
+        ("count", "整数"),
+        ("auto", "真假"),
+        ("closed", "字"),
+        ("underflow", "数或 auto"),
+        ("overflow", "数或 auto"),
+    ];
+    const BOX: &[(&str, &str)] = &[
+        ("mean_line", "真假"),
+        ("mean_marker", "真假"),
+        ("inner_points", "真假"),
+        ("outliers", "真假"),
+        ("quartile", "字"),
+    ];
+    let check = |name: &str, v: &serde_json::Value, fields: &[(&str, &str)]| {
+        for (k, v) in v.as_object().into_iter().flatten() {
+            let Some((_, kind)) = fields.iter().find(|(f, _)| f == k) else {
+                let all: Vec<&str> = fields.iter().map(|(f, _)| *f).collect();
+                return Err(format!("{name} 不认识 {k}；能写 {}", all.join("、")));
+            };
+            let good = match *kind {
+                "数" => v.is_number(),
+                "整数" => v.as_u64().is_some_and(|n| u32::try_from(n).is_ok()),
+                "真假" => v.is_boolean(),
+                "字" => v.is_string(),
+                _ => v.is_number() || v.is_string(),
+            };
+            if !good {
+                return Err(format!("{name} 的 {k} 要写{kind}"));
+            }
+        }
+        Ok(())
+    };
+    check("binning", &chart["binning"], BINNING)?;
+    for s in chart["series"].as_array().into_iter().flatten() {
+        check("box_whisker", &s["box_whisker"], BOX)?;
+    }
+    Ok(())
+}
+
 /// 新建一张图：`kind` 是（主要的）图型，组合图的别的系列在 `look.series` 里另设。
 pub fn create(
     kind: &str,
@@ -182,6 +243,9 @@ pub fn create(
 ) -> Done<Part> {
     crate::cancel::check(cancel)?;
     let kind = kind.trim();
+    if is_extended(kind) {
+        return extended::create(kind, data, look, style, cancel);
+    }
     if !KINDS.contains(&kind) {
         return Err(unknown_kind(kind).into());
     }
@@ -189,7 +253,7 @@ pub fn create(
     data.check_size(0, cancel)?;
     let series = data.series(kind, cancel)?;
     let base = build::chart_xml(kind, None, &series, cancel)?;
-    let doc = model::chart_doc(&base, false)?;
+    let doc = model::chart_doc(&base)?;
     let plan = look::plan(&doc, &data.names, None, look, true)?;
     let mut xml = base;
     if plan.targets != combo::current(&doc) {
@@ -229,7 +293,33 @@ pub fn create(
 
 /// 改一张已有的图：`kind` 换整张的图型，`look` 里写了的才改。交回新 XML 和要告诉用户的事；数据（引用、缓存、
 /// 工作簿）一个都不动。
+/// 新式图表给系列改名要连内嵌工作簿一起换，走 [`edit_with_workbook`]。
 pub fn edit(xml: &str, kind: Option<&str>, look: &Look) -> Done<(String, Vec<String>)> {
+    let done = edit_with_workbook(xml, None, kind, look, None)?;
+    Ok((done.xml, done.notes))
+}
+
+/// 同 [`edit`]；`workbook` 是图连着的内嵌工作簿，要一起改的（新式图表的系列改名）交回新的。
+pub fn edit_with_workbook(
+    xml: &str,
+    workbook: Option<&[u8]>,
+    kind: Option<&str>,
+    look: &Look,
+    cancel: Option<&Cancel>,
+) -> Done<Part> {
+    crate::cancel::check(cancel)?;
+    if ex::read::is_ex(xml) {
+        return extended::edit(xml, workbook, kind, look, cancel);
+    }
+    let (xml, notes) = plain_edit(xml, kind, look)?;
+    Ok(Part {
+        xml,
+        workbook: None,
+        notes,
+    })
+}
+
+fn plain_edit(xml: &str, kind: Option<&str>, look: &Look) -> Done<(String, Vec<String>)> {
     let (plain, doc) = editable(xml)?;
     let names: Vec<String> = doc
         .series
@@ -260,7 +350,11 @@ pub fn edit(xml: &str, kind: Option<&str>, look: &Look) -> Done<(String, Vec<Str
 }
 
 fn unknown_kind(kind: &str) -> String {
-    format!("type 只能是 {}（写的是「{kind}」）", KINDS.join("、"))
+    format!(
+        "type 只能是 {}、{}（写的是「{kind}」）",
+        KINDS.join("、"),
+        EX_KINDS.join("、")
+    )
 }
 
 /// 读懂一份图表部件，挡下改不了的。交回轴号规整过的 XML 和解析结果。
@@ -270,7 +364,7 @@ fn editable(xml: &str) -> Done<(String, ChartDoc)> {
     if let Some(why) = foreign(&root) {
         return Err(why.into());
     }
-    let doc = model::chart_doc(&xml, false).map_err(|_| bad(LABEL))?;
+    let doc = model::chart_doc(&xml).map_err(|_| bad(LABEL))?;
     match why_not(&root, &doc, &xml) {
         Some(why) => Err(why.into()),
         None => Ok((xml, doc)),
@@ -290,7 +384,7 @@ fn foreign(root: &El) -> Option<String> {
     if ns == C_NS && root.local() == "chartSpace" {
         None
     } else if ns.contains("chartex") {
-        Some("这是新式图表（瀑布图、树状图、直方图这类），只能看，不能改".into())
+        Some("这种新式图表的写法认不出，不能改，只能看".into())
     } else if ns.contains("purl.oclc.org") {
         Some("图表是 Strict Open XML 的写法，不能改：请用户另存成普通的文件再改".into())
     } else {

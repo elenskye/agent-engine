@@ -1,9 +1,9 @@
 {
   "name": "excel_chart",
   "title": "新建、修改、删除表格里的图表",
-  "summary": "增改删各类图表、组合图、次坐标轴和图例",
+  "summary": "增改删各类图表：柱线饼、组合、瀑布、直方、树状等",
   "description": "新建、改样子、换数据、整张换或删除 Excel 图表（含组合图）；先用 excel_outline 看编号。",
-  "details": "edits 至少给一项，每项 action 为 add、edit、set_data、replace、delete（只给 file 报 bad_args：列出图表在 excel_outline）。sheet 写在每一项里；一批都改同一张表时也可以只在顶层写一次（各项写了的优先）。add 新建一张嵌在表上的图：chart.type 是 column（竖柱）、bar（横条）、line（折线）、area（面积）、pie（饼）、scatter（散点）；data 是数据区域如 A1:C13（也可写 '别的表'!A1:C13），默认第一行是系列名、第一列是分类、往右每列一个系列，series_in=rows 时反过来（第一列是系列名、第一行是分类、往下每行一个系列）；散点图的第一列（rows 时第一行）是 x 值，要全是数；饼图只画第一个系列，多给的会提醒；at 是图左上角的格子，不写就放在这张表有内容的范围右边、空出两列、从第 1 行起（和已有的图不重叠，往下排）；size 默认 8 列宽、15 行高。系列编号（series 里的 name 写 #N）从 1 数，按系列在 data 里的先后（改已有的图、没给 data 时按 excel_outline 列的先后；隐藏的系列不数）；也可以写 name（系列名，不分大小写，重名时要写 #N；合法 #N 优先当编号）。组合图：series 里给某几个系列另设 type（column、line、area 任意搭配）或 secondary=true（走右边的次坐标轴），其余系列照图的 type，如 type=column 加 series [{name:\"#2\", type:\"line\", secondary:true}] 是柱形图加次坐标轴上的折线；至少一个系列留在主坐标轴；条形图是横的，只能和条形图组合（可以走次坐标轴）；饼图、散点图不能组合。样子：title 标题；legend 图例位置（right、left、top、bottom、top_right）或 none 关掉，不写时多个系列和饼图有图例在右边；axes 每项用 axis 写 category（分类轴，散点图是 x 轴）、value（数值轴）、secondary（次数值轴），另给标题和数字格式（如 #,##0、0%、yyyy-mm），饼图没有坐标轴；labels 不写 series 给整张图每个系列的数据标签：show 显示什么（value 值、category 分类名、series_name 系列名、percent 百分比，只有饼图有；空数组关掉），position 放哪（柱、条：center、inside_end、inside_base、outside_end，堆积的没有 outside_end；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设位置），number_format 数字格式；labels 写 series（名字或 #N）整条覆盖整图的设置，省略 show 默认显示值；series 里的 color 是系列颜色 #RRGGBB 或主题色 accent1–accent6、text1、text2、bg1、bg2（空串恢复默认）（柱、条、面积是填充色，折线是线和标记的颜色，散点是标记的颜色），饼图不能设系列颜色。edit 改已有的图，id 写 excel_outline 里这张表上图的编号，只改给了的几样：title（空字符串去掉标题）、type（在 column、bar、line、area、pie 之间换，组合图换成一种；散点图只能和散点图换，组合图不能直接换成饼图）、series（只改给了的系列和给了的几项；type 和 secondary 把一张图改成组合图或改组合）、legend、axes（title 空字符串去掉轴标题，number_format 空字符串改回跟着格子的格式）、labels（给了就换掉这些系列原来的数据标签设置，每个点单独的设置去掉）。换类型时系列的颜色搬到新类型的填充或线上（饼图逐块用主题色，从饼图换走时取消逐块的颜色），标题、数据标签、数据范围留着；隐藏的系列（Excel 里在「选择数据」取消勾选的）跟着一起换、照旧隐藏；新类型不支持的设置（数据标签的位置、趋势线这类）去掉并进提醒。delete 删一张嵌在表上的图；组合（几张图、图片、形状组在一起）里的图也能删，组合里别的东西位置不变，删到组合里一样不剩时整个组合去掉。一批里的编号都按改之前的写。增删行列（excel_edit）时图表的数据范围和图的位置会跟着移；加在数据最后一行（列）后面的行（列）扩进图的数据，不用另外改。做不到：三维图、圆环图、雷达图、股价图这类只能改标题；新式图表（瀑布图、树状图等）、数据透视图不能改；图表页上的图能改不能删（删图表页用 excel_sheet）；新图的右下角超出 Excel 的最后一列（XFD）或最后一行时拒绝（把 at 往左上挪或把 size 改小）；设了保护的表不能改；不设堆积、平滑线、趋势线、坐标轴刻度范围、字体字号、单个点的颜色。CSV、TSV 存不了图表（请用户另存成 .xlsx；表很小的也可以用 excel_create 重建，数字、日期会按样子认）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。图里写上了当前的值，Excel 打开时按格子刷新；新文件经独立核对后作为附件交回，存到哪由调用方决定。 set_data 只收 chart.data、series_in、series_match；默认 name（去首尾空白、不分大小写，同名等量按出现顺序，空名也配；仅剩一对视为改名），position 按原可见顺序；匹配到的继承样式、主次轴和图型，未匹配的新系列用默认样式、走主轴，旧的去掉；隐藏系列保留原引用，不参加匹配。replace 必须给完整 type/data，按新建图定义原位换，锚点、组合、图表页保持；不支持的旧图型拒绝。add/replace 的 chart 必填 type、data；edit 只收样式。edit 和 set_data 同图时按最终状态规划，重复同类动作拒绝；同一轴、整图标签、系列标签各只能写一次。",
+  "details": "edits 至少给一项，每项 action 为 add、edit、set_data、replace、delete（只给 file 报 bad_args：列出图表在 excel_outline）。sheet 写在每一项里；一批都改同一张表时也可以只在顶层写一次（各项写了的优先）。add 新建一张嵌在表上的图：chart.type 是 column（竖柱）、bar（横条）、line（折线）、area（面积）、pie（饼）、scatter（散点）；data 是数据区域如 A1:C13（也可写 '别的表'!A1:C13），默认第一行是系列名、第一列是分类、往右每列一个系列，series_in=rows 时反过来（第一列是系列名、第一行是分类、往下每行一个系列）；散点图的第一列（rows 时第一行）是 x 值，要全是数；饼图只画第一个系列，多给的会提醒；at 是图左上角的格子，不写就放在这张表有内容的范围右边、空出两列、从第 1 行起（和已有的图不重叠，往下排）；size 默认 8 列宽、15 行高。系列编号（series 里的 name 写 #N）从 1 数，按系列在 data 里的先后（改已有的图、没给 data 时按 excel_outline 列的先后；隐藏的系列不数）；也可以写 name（系列名，不分大小写，重名时要写 #N；合法 #N 优先当编号）。组合图：series 里给某几个系列另设 type（column、line、area 任意搭配）或 secondary=true（走右边的次坐标轴），其余系列照图的 type，如 type=column 加 series [{name:\"#2\", type:\"line\", secondary:true}] 是柱形图加次坐标轴上的折线；至少一个系列留在主坐标轴；条形图是横的，只能和条形图组合（可以走次坐标轴）；饼图、散点图不能组合。样子：title 标题；legend 图例位置（right、left、top、bottom、top_right）或 none 关掉，不写时多个系列和饼图有图例在右边；axes 每项用 axis 写 category（分类轴，散点图是 x 轴）、value（数值轴）、secondary（次数值轴），另给标题和数字格式（如 #,##0、0%、yyyy-mm），饼图没有坐标轴；labels 不写 series 给整张图每个系列的数据标签：show 显示什么（value 值、category 分类名、series_name 系列名、percent 百分比，只有饼图有；空数组关掉），position 放哪（柱、条：center、inside_end、inside_base、outside_end，堆积的没有 outside_end；折线、散点：center、left、right、above、below；饼：center、inside_end、outside_end、best_fit；面积图不能设位置），number_format 数字格式；labels 写 series（名字或 #N）整条覆盖整图的设置，省略 show 默认显示值；series 里的 color 是系列颜色 #RRGGBB 或主题色 accent1–accent6、text1、text2、bg1、bg2（空串恢复默认）（柱、条、面积是填充色，折线是线和标记的颜色，散点是标记的颜色），饼图不能设系列颜色。edit 改已有的图，id 写 excel_outline 里这张表上图的编号，只改给了的几样：title（空字符串去掉标题）、type（在 column、bar、line、area、pie 之间换，组合图换成一种；散点图只能和散点图换，组合图不能直接换成饼图）、series（只改给了的系列和给了的几项；type 和 secondary 把一张图改成组合图或改组合）、legend、axes（title 空字符串去掉轴标题，number_format 空字符串改回跟着格子的格式）、labels（给了就换掉这些系列原来的数据标签设置，每个点单独的设置去掉）。换类型时系列的颜色搬到新类型的填充或线上（饼图逐块用主题色，从饼图换走时取消逐块的颜色），标题、数据标签、数据范围留着；隐藏的系列（Excel 里在「选择数据」取消勾选的）跟着一起换、照旧隐藏；新类型不支持的设置（数据标签的位置、趋势线这类）去掉并进提醒。delete 删一张嵌在表上的图；组合（几张图、图片、形状组在一起）里的图也能删，组合里别的东西位置不变，删到组合里一样不剩时整个组合去掉。一批里的编号都按改之前的写。增删行列（excel_edit）时图表的数据范围和图的位置会跟着移；加在数据最后一行（列）后面的行（列）扩进图的数据，不用另外改。新式图表（waterfall 瀑布、funnel 漏斗、sunburst 旭日、treemap 树状、histogram 直方、pareto 排列、box_whisker 箱线）要 Excel 2016 以后才看得到，老版本里是一个空框；data 怎么排看 data 的说明，series 不收 type、secondary，图例没有 top_right，percent 标签没有，标签位置只有瀑布图能设 outside_end，旭日图、树状图没有坐标轴，漏斗图只有分类轴；瀑布图用 subtotals 标小计，直方图、一列原始数的排列图用 binning 分箱，箱线图的画法在 series 的 box_whisker；换图型（新式之间、新式和普通之间）用 replace。做不到：三维图、圆环图、雷达图、股价图这类只能改标题；地图这类别的新式图表、数据透视图不能改；图表页上的图能改不能删（删图表页用 excel_sheet）；新图的右下角超出 Excel 的最后一列（XFD）或最后一行时拒绝（把 at 往左上挪或把 size 改小）；设了保护的表不能改；不设堆积、平滑线、趋势线、坐标轴刻度范围、字体字号、单个点的颜色。CSV、TSV 存不了图表（请用户另存成 .xlsx；表很小的也可以用 excel_create 重建，数字、日期会按样子认）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。图里写上了当前的值，Excel 打开时按格子刷新；新文件经独立核对后作为附件交回，存到哪由调用方决定。 set_data 只收 chart.data、series_in、series_match；默认 name（去首尾空白、不分大小写，同名等量按出现顺序，空名也配；仅剩一对视为改名），position 按原可见顺序；匹配到的继承样式、主次轴和图型，未匹配的新系列用默认样式、走主轴，旧的去掉；隐藏系列保留原引用，不参加匹配。replace 必须给完整 type/data，按新建图定义原位换，锚点、组合、图表页保持；不支持的旧图型拒绝。add/replace 的 chart 必填 type、data；edit 只收样式。edit 和 set_data 同图时按最终状态规划，重复同类动作拒绝；同一轴、整图标签、系列标签各只能写一次。",
   "params": {
     "type": "object",
     "properties": {
@@ -73,19 +73,25 @@
                     "line",
                     "area",
                     "pie",
-                    "scatter"
+                    "scatter",
+                    "waterfall",
+                    "funnel",
+                    "sunburst",
+                    "treemap",
+                    "histogram",
+                    "pareto",
+                    "box_whisker"
                   ],
-                  "details": "column 竖柱、bar 横条。column 竖柱、bar 横条、line 折线、area 面积、pie 饼、scatter 散点。新建必填。组合图写主要的类型，别的系列在 series 里另设：column、line、area 任意搭配；bar 只和 bar；饼图、散点图不能组合；Excel 饼图多给系列只画第一条并提醒。"
+                  "details": "column 竖柱、bar 横条。column 竖柱、bar 横条、line 折线、area 面积、pie 饼、scatter 散点。新建必填。组合图写主要的类型，别的系列在 series 里另设：column、line、area 任意搭配；bar 只和 bar；饼图、散点图不能组合；Excel 饼图多给系列只画第一条并提醒。waterfall 瀑布、funnel 漏斗、sunburst 旭日、treemap 树状、histogram 直方、pareto 排列、box_whisker 箱线：不能组合，换图型用 replace。"
                 },
                 "data": {
                   "type": "string",
-                  "description": "区域，如 A1:C13 或 表!A1:C13；首行名、首列分类",
-                  "details": "默认首行系列名、首列分类；series_in=rows 时反过来；散点 x 全为数。"
+                  "description": "如 A1:C13；首行系列名，首列分类",
+                  "details": "区域，如 A1:C13 或 表!A1:C13。默认首行系列名、首列分类；series_in=rows 时反过来；散点 x 全为数。waterfall、funnel：一列分类加一列数；sunburst、treemap：几列分类（上级在左，重复的可以空着）加最后一列非负的权重；histogram：一列原始数；pareto：一列原始数，或分类加数；box_whisker：每列一组数，第一列可以是分类。第一行都是名字。"
                 },
                 "title": {
                   "type": "string",
-                  "details": "标题；空字符串去掉。",
-                  "description": "空串去标题"
+                  "details": "空字符串去掉标题。"
                 },
                 "legend": {
                   "type": "string",
@@ -97,8 +103,7 @@
                     "top_right",
                     "none"
                   ],
-                  "details": "新建默认多个系列或饼图有右侧图例，单系列无。",
-                  "description": "none 关闭"
+                  "details": "none 关闭。新建默认多个系列或饼图有右侧图例，单系列无。"
                 },
                 "axes": {
                   "type": "array",
@@ -127,8 +132,7 @@
                       "axis"
                     ]
                   },
-                  "description": "每根轴一条，禁止重复",
-                  "details": "坐标轴，每根一条；同一根写两条拒绝；没写的轴不动。饼图没有坐标轴。",
+                  "details": "每根轴一条，同一根写两条拒绝；没写的轴不动。饼图没有坐标轴。",
                   "maxItems": 3
                 },
                 "series": {
@@ -138,7 +142,8 @@
                     "properties": {
                       "name": {
                         "type": "string",
-                        "description": "系列名或 #N（优先编号，按可见或新数据顺序）"
+                        "description": "系列名或 #N",
+                        "details": "系列名或 #N（优先编号，按可见或新数据顺序）。"
                       },
                       "type": {
                         "type": "string",
@@ -156,8 +161,17 @@
                       },
                       "color": {
                         "type": "string",
-                        "description": "主题色 accent1–6、text1/2、bg1/2 或 #RRGGBB；空串恢复",
-                        "details": "支持 #RRGGBB；主题色照 PPT 约定映射工作簿主题。饼图不能设；空串恢复默认。"
+                        "description": "主题色（accent1 等）或 #RRGGBB",
+                        "details": "主题色 accent1–6、text1/2、bg1/2 或 #RRGGBB；空串恢复默认。主题色照 PPT 约定映射工作簿主题。饼图不能设。"
+                      },
+                      "rename": {
+                        "type": "string",
+                        "details": "改系列名，仅新式图表。改成写死的字，不再跟着格子（会提醒）。"
+                      },
+                      "box_whisker": {
+                        "type": "object",
+                        "description": "箱线图：mean_line、mean_marker、inner_points、outliers、quartile",
+                        "details": "写了的才改。mean_line 平均值连线、mean_marker 平均值标记（新建默认有）、inner_points 箱须之间的点、outliers 离群点（新建默认有）写 true 或 false；quartile 四分位数含不含中位数，写 inclusive 或 exclusive（新建默认）。"
                       }
                     },
                     "required": [
@@ -174,7 +188,8 @@
                     "properties": {
                       "series": {
                         "type": "string",
-                        "description": "同 name 编号规则；省略为整图"
+                        "description": "不写是整张图",
+                        "details": "同 name 编号规则；省略为整图。"
                       },
                       "show": {
                         "type": "array",
@@ -212,7 +227,7 @@
                       }
                     }
                   },
-                  "description": "单系列整条覆盖整图；show 省略显示值、[]关闭；清逐点设置",
+                  "description": "show 空数组关闭",
                   "details": "整图设置与单系列设置各一条；单系列整条覆盖整图，show 省略默认 value，[] 关闭，指定标签后清掉逐点设置。",
                   "maxItems": 256
                 },
@@ -222,17 +237,29 @@
                     "columns",
                     "rows"
                   ],
-                  "details": "新建默认 columns；只随 data 给。",
-                  "description": "默认 columns"
+                  "details": "新建默认 columns；只随 data 给。"
                 },
                 "series_match": {
                   "type": "string",
-                  "description": "默认 name 同名等量顺序配；position 按位置",
+                  "description": "默认按名字配",
                   "enum": [
                     "name",
                     "position"
                   ],
-                  "details": "名字去前后空白，不分大小写；同名且新旧数量相等按出现的先后配对（空名也一样）；剩下一对视为改名。只匹配可见系列，原隐藏系列保留。匹配到的继承样式、图型和主次轴，未匹配的用默认样式和主轴。position 按原先后匹配。"
+                  "details": "默认 name 同名等量顺序配；position 按位置。名字去前后空白，不分大小写；同名且新旧数量相等按出现的先后配对（空名也一样）；剩下一对视为改名。只匹配可见系列，原隐藏系列保留。匹配到的继承样式、图型和主次轴，未匹配的用默认样式和主轴。position 按原先后匹配。"
+                },
+                "subtotals": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "瀑布图第几个点是小计",
+                  "details": "从 1 数；[] 清掉。"
+                },
+                "binning": {
+                  "type": "object",
+                  "description": "分箱：size、count、auto 选一；另有 closed、underflow、overflow",
+                  "details": "直方图、一列原始数的排列图用。size 每箱多宽（大于 0），count 分几箱，auto 写 true 改回自动；closed 区间哪边闭，left 或 right（默认）；underflow 不大于它的归一箱，overflow 大于它的归一箱，写数或 auto。"
                 }
               },
               "description": "add/replace 要 type、data；edit 只改样式；set_data 只换数据",
@@ -249,7 +276,8 @@
       "check_only": {
         "type": "boolean",
         "default": false,
-        "description": "预览并核对，不交文件"
+        "description": "只预览",
+        "details": "预览并核对，不交文件。"
       }
     },
     "required": [
@@ -512,9 +540,7 @@
             "action": "edit",
             "sheet": "销售",
             "id": 1,
-            "chart": {
-              "title": "收支"
-            }
+            "chart": { "title": "收支" }
           },
           {
             "action": "delete",
@@ -914,6 +940,32 @@
       },
       "expect": {
         "error": "bad_args"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/charts.xlsx",
+        "check_only": true,
+        "edits": [
+          {
+            "action": "add",
+            "sheet": "销售",
+            "chart": {
+              "type": "waterfall",
+              "data": "A1:B5",
+              "title": "流水",
+              "subtotals": [
+                4
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "contains": "瀑布图",
+        "data": {
+          "rejected": []
+        }
       }
     }
   ]

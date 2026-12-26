@@ -25,14 +25,14 @@ impl ChartOps {
                     "chart",
                     "sheet at size",
                     "type data",
-                    "type data series_in title legend axes series labels",
+                    "type data series_in title legend axes series labels subtotals binning",
                 ),
                 "replace" => (
                     "replace",
                     "id chart",
                     "sheet",
                     "type data",
-                    "type data series_in title legend axes series labels",
+                    "type data series_in title legend axes series labels subtotals binning",
                 ),
                 "set_data" => (
                     "set_data",
@@ -46,7 +46,7 @@ impl ChartOps {
                     "id chart",
                     "sheet",
                     "",
-                    "type title legend axes series labels",
+                    "type title legend axes series labels subtotals binning",
                 ),
                 "delete" => ("delete", "id", "sheet", "", ""),
                 _ => return Err(bad(&at, "未知 action")),
@@ -84,6 +84,7 @@ impl ChartOps {
             let mut mode = EditMode::Position;
             if name != "delete" {
                 let mut chart = map.remove("chart").unwrap();
+                chart::part::check_open(&chart).map_err(|e| bad(&at, e))?;
                 let fields = chart.as_object_mut().unwrap();
                 for k in chart_required.split_whitespace() {
                     if !fields.contains_key(k) {

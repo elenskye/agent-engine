@@ -130,6 +130,23 @@ impl Drawing {
     }
 }
 
+/// 装着这个成员的外壳：成员在 `mc:AlternateContent` 的 `Choice` 里时是整个 `AlternateContent`，不然就是它自己。
+pub(crate) fn host_path<'a>(d: &Drawing, obj: usize, path: &'a [usize]) -> &'a [usize] {
+    let Some(up) = path.len().checked_sub(2) else {
+        return path;
+    };
+    let is = |p: &[usize], local: &str| d.at(obj, p).is_some_and(|e| e.local() == local);
+    if is(&path[..up], "AlternateContent") && is(&path[..up + 1], "Choice") {
+        &path[..up]
+    } else {
+        path
+    }
+}
+
+pub(crate) fn host<'a>(d: &'a Drawing, obj: usize, path: &[usize]) -> Option<&'a El> {
+    d.at(obj, host_path(d, obj, path))
+}
+
 /// 锚点里的成员（组合里能放的东西）。
 const MEMBERS: &[&str] = &[
     "sp",
@@ -799,6 +816,30 @@ impl Batch {
             }
         }
         Ok(Ok(()))
+    }
+
+    /// drawing 里的 `gone` 已经换成别的：它用的关系没有别处再用时去掉，指着的部件进待删的队列。
+    pub fn unlink(&mut self, d: &Drawing, gone: &El) {
+        let ids: HashSet<&str> = d.rels.iter().map(|r| r.id.as_str()).collect();
+        let skip = self.gone.entry(d.part.clone()).or_default();
+        skip.push(gone.start);
+        let skip: HashSet<usize> = skip.iter().copied().collect();
+        let (mut keep, mut used) = (HashSet::new(), HashSet::new());
+        rel_ids_in(&d.root, &ids, &skip, &mut keep);
+        rel_ids_in(gone, &ids, &HashSet::new(), &mut used);
+        for r in d
+            .rels
+            .iter()
+            .filter(|r| used.contains(&r.id) && !keep.contains(&r.id))
+        {
+            let edit = self.rels.entry(rels_of(&d.part)).or_default();
+            if !edit.remove.contains(&r.id) {
+                edit.remove.push(r.id.clone());
+            }
+            if !r.external {
+                self.dropped.push(r.target.clone());
+            }
+        }
     }
 
     /// 往一张表上加东西的去处（没有 drawing 就起一个新名字，`place` 时再建）。

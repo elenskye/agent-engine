@@ -13,6 +13,7 @@ use std::io::Cursor;
 
 mod bulk;
 mod chart_doc;
+pub(crate) mod chart_ex;
 mod chart_part;
 mod charts;
 mod columns;

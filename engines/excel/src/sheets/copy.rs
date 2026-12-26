@@ -26,6 +26,7 @@ pub(super) const SHARED: &[&str] = &["image", "hdphoto", "media", "video", "audi
 pub(super) const COPIED: &[&str] = &[
     "drawing",
     "chart",
+    "chartEx",
     "chartStyle",
     "chartColorStyle",
     "chartUserShapes",
@@ -305,7 +306,7 @@ impl<'a, 'p> Copier<'a, 'p> {
             job.out.types.push((copy.clone(), ct.clone()));
         }
         let body = match kind {
-            "chart" => {
+            "chart" | "chartEx" => {
                 let xml = self.text(src)?;
                 let (from, to) = (job.from.to_string(), job.to.to_string());
                 match scan::visit(Kind::Chart, &xml, &mut |_, text| {
@@ -329,7 +330,7 @@ impl<'a, 'p> Copier<'a, 'p> {
                 for rel in self.graph.rels.get(src).into_iter().flatten() {
                     let n = job.pointed;
                     rels.push_str(&self.link(job, &copy, rel)?);
-                    if rel.kind == "chart" {
+                    if matches!(rel.kind.as_str(), "chart" | "chartEx") {
                         by_rid.insert(rel.id.clone(), job.pointed > n);
                     }
                 }
@@ -517,6 +518,14 @@ pub(super) fn problem(pkg: &Package<'_>, kind: &str, target: &str) -> Result<Opt
             let xml = pkg.read(target)?.unwrap_or_default();
             if xml.contains("pivotSource>") || xml.contains("pivotSource ") {
                 "数据透视图".to_string()
+            } else {
+                return Ok(None);
+            }
+        }
+        // 数据写在隐藏名称里的：名称指着原表，副本会画原表的数
+        "chartEx" => {
+            if pkg.read(target)?.unwrap_or_default().contains("_xlchart.") {
+                "数据写在隐藏名称里的新式图表".to_string()
             } else {
                 return Ok(None);
             }

@@ -589,20 +589,78 @@ pub(crate) fn chart_xml(
     ))
 }
 
-/// drawing 里的一个锚点：`from`、`to` 是 (列, 行)，从 0 数。`xp` 是 drawing 里 spreadsheetDrawing 的前缀。
-pub(crate) fn anchor_xml(xp: &str, from: (u32, u32), to: (u32, u32), id: u32, rid: &str) -> String {
+/// 图在 drawing 里的外壳：普通图是 `graphicFrame`；新式图表包一层 `mc:AlternateContent`，老版本看到的是一个
+/// 写着说明的框（照 Excel 写的，框的编号写 0，不和别的重复）。`nv`、`xfrm` 是 `graphicFrame` 里那两段的原文。
+/// `ns` 是写在 DrawingML 元素上的声明（外面已经声明了 `a` 的给空串），`ex` 是新式图表的图型。
+fn host_xml(xp: &str, nv: &str, xfrm: &str, rid: &str, ns: &str, ex: Option<&str>) -> String {
+    let frame = |uri: &str, cp: &str| {
+        format!(
+            "<{xp}graphicFrame macro=\"\">{nv}{xfrm}<a:graphic{ns}><a:graphicData uri=\"{uri}\"><{cp}:chart xmlns:{cp}=\"{uri}\" xmlns:r=\"{REL_NS}\" r:id=\"{}\"/></a:graphicData></a:graphic></{xp}graphicFrame>",
+            esc_attr(rid)
+        )
+    };
+    let Some(kind) = ex else {
+        return frame(C_NS, "c");
+    };
+    // 漏斗图比另外几种晚一版。
+    let (need, uri) = if kind == "funnel" {
+        (
+            "cx2",
+            "http://schemas.microsoft.com/office/drawing/2015/10/21/chartex",
+        )
+    } else {
+        (
+            "cx1",
+            "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex",
+        )
+    };
+    format!(
+        "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice xmlns:{need}=\"{uri}\" Requires=\"{need}\">{}</mc:Choice><mc:Fallback><{xp}sp macro=\"\" textlink=\"\"><{xp}nvSpPr><{xp}cNvPr id=\"0\" name=\"\"/><{xp}cNvSpPr><a:spLocks{ns} noTextEdit=\"1\"/></{xp}cNvSpPr></{xp}nvSpPr><{xp}spPr{ns}><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"4572000\" cy=\"2743200\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:solidFill><a:prstClr val=\"white\"/></a:solidFill><a:ln w=\"1\"><a:solidFill><a:prstClr val=\"green\"/></a:solidFill></a:ln></{xp}spPr><{xp}txBody{ns}><a:bodyPr vertOverflow=\"clip\" horzOverflow=\"clip\"/><a:lstStyle/><a:p><a:r><a:rPr lang=\"zh-CN\" sz=\"1100\"/><a:t>这个版本的 Excel 画不了这种图表。编辑这个框或另存成别的格式会让图表再也打不开。</a:t></a:r></a:p></{xp}txBody></{xp}sp></mc:Fallback></mc:AlternateContent>",
+        frame(
+            "http://schemas.microsoft.com/office/drawing/2014/chartex",
+            "cx"
+        )
+    )
+}
+
+/// drawing 里的一个锚点：`from`、`to` 是 (列, 行)，从 0 数。`xp` 是 drawing 里 spreadsheetDrawing 的前缀；
+/// `ex` 是新式图表的图型。
+pub(crate) fn anchor_xml(
+    xp: &str,
+    from: (u32, u32),
+    to: (u32, u32),
+    id: u32,
+    rid: &str,
+    ex: Option<&str>,
+) -> String {
     let pos = |tag: &str, (c, r): (u32, u32)| {
         format!(
             "<{xp}{tag}><{xp}col>{c}</{xp}col><{xp}colOff>0</{xp}colOff><{xp}row>{r}</{xp}row><{xp}rowOff>0</{xp}rowOff></{xp}{tag}>"
         )
     };
+    let nv = format!(
+        "<{xp}nvGraphicFramePr><{xp}cNvPr id=\"{id}\" name=\"{}\"/><{xp}cNvGraphicFramePr/></{xp}nvGraphicFramePr>",
+        esc_attr(&format!("Chart {id}"))
+    );
+    let xfrm = format!("<{xp}xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></{xp}xfrm>");
     format!(
-        "<{xp}twoCellAnchor xmlns:a=\"{A_NS}\">{}{}<{xp}graphicFrame macro=\"\"><{xp}nvGraphicFramePr><{xp}cNvPr id=\"{id}\" name=\"{}\"/><{xp}cNvGraphicFramePr/></{xp}nvGraphicFramePr><{xp}xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></{xp}xfrm><a:graphic><a:graphicData uri=\"{C_NS}\"><c:chart xmlns:c=\"{C_NS}\" xmlns:r=\"{REL_NS}\" r:id=\"{}\"/></a:graphicData></a:graphic></{xp}graphicFrame><{xp}clientData/></{xp}twoCellAnchor>",
+        "<{xp}twoCellAnchor xmlns:a=\"{A_NS}\">{}{}{}<{xp}clientData/></{xp}twoCellAnchor>",
         pos("from", from),
         pos("to", to),
-        esc_attr(&format!("Chart {id}")),
-        esc_attr(rid)
+        host_xml(xp, &nv, &xfrm, rid, "", ex)
     )
+}
+
+/// 已有的 `graphicFrame` 换成另一类图的外壳：编号、名字、说明、位置照旧。
+pub(crate) fn rehosted(xml: &str, frame: &El, ex: Option<&str>, rid: &str) -> Option<String> {
+    Some(host_xml(
+        frame.prefix(),
+        frame.child("nvGraphicFramePr")?.raw(xml),
+        frame.child("xfrm")?.raw(xml),
+        rid,
+        &format!(" xmlns:a=\"{A_NS}\""),
+        ex,
+    ))
 }
 
 #[cfg(test)]
@@ -629,7 +687,7 @@ mod tests {
     fn a_new_chart_parses_and_escapes() {
         let xml = chart_xml("column", Some("A<B"), &series(), None).unwrap();
         let root = crate::xml::patch::parse(&xml).unwrap();
-        let doc = super::super::model::chart_doc(&xml, false).unwrap();
+        let doc = super::super::model::chart_doc(&xml).unwrap();
         assert_eq!(doc.kind, "column");
         assert_eq!(doc.title.as_deref(), Some("A<B"));
         assert_eq!(doc.series[0].name.as_deref(), Some("收入 & 其他"));

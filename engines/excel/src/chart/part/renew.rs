@@ -16,17 +16,17 @@ use std::collections::{HashMap, HashSet};
 
 /// 新旧系列怎么对上：新的第几个照原来的第几个。
 #[derive(Debug, Default, PartialEq)]
-struct Pairs {
-    from: Vec<Option<usize>>,
+pub(super) struct Pairs {
+    pub(super) from: Vec<Option<usize>>,
     /// 按改名对上的 (原来的, 新的)。
-    renamed: Option<(usize, usize)>,
+    pub(super) renamed: Option<(usize, usize)>,
     /// 原来的里没有沿用的。
-    lost: Vec<usize>,
+    pub(super) lost: Vec<usize>,
 }
 
 /// 先把两边都只有一个、名字一样的锁定（两边重名的个数一样时照先后对）；剩下的两边各只有一个，按改名；
 /// 再多就说不准谁是谁，都当新的。
-fn pair(old: &[String], new: &[String]) -> Pairs {
+pub(super) fn pair(old: &[String], new: &[String]) -> Pairs {
     let mut out = Pairs {
         from: vec![None; new.len()],
         ..Pairs::default()
@@ -64,6 +64,9 @@ pub fn set_data(
 ) -> Done<Part> {
     crate::cancel::check(cancel)?;
     data.check_size(xml.len(), cancel)?;
+    if super::ex::read::is_ex(xml) {
+        return super::extended::set_data(xml, workbook, data, cancel);
+    }
     let (plain, doc) = editable(xml)?;
     let plain = rework::stable_prefixes(&plain).ok_or_else(|| bad(LABEL))?;
     let root = parse(&plain).ok_or_else(|| bad(LABEL))?;
@@ -181,7 +184,7 @@ pub fn set_data(
                     values: cache(s.child("val").or_else(|| s.child("yVal")), &plain).reference,
                 })
                 .collect();
-            Some(sheet::locate(&refs)?)
+            Some(sheet::locate(&refs, false)?)
         }
     };
     let grid = place.as_ref().map_or_else(Grid::fresh, |p| p.grid.clone());
@@ -505,7 +508,7 @@ fn cat_numbers(kind: &str, old: &Cache, data: &Data, shift: f64) -> Option<CatNu
 }
 
 /// 原来的第几个点现在是第几个：同名的照第几次出现对，名字没了的交 `None`。
-fn follow(old: &[String], new: &[String]) -> Vec<Option<u32>> {
+pub(super) fn follow(old: &[String], new: &[String]) -> Vec<Option<u32>> {
     let mut spots: HashMap<&str, Vec<u32>> = HashMap::new();
     for (i, n) in new.iter().enumerate() {
         spots.entry(n).or_default().push(i as u32);

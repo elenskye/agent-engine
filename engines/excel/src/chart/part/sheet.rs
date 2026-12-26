@@ -25,6 +25,8 @@ pub(super) struct Grid {
     /// 左上角那格的行、列。
     pub head: u32,
     pub cat: u32,
+    /// 前几条是分类：普通图一条；旭日图这类一级一条；直方图没有。
+    pub levels: u32,
 }
 
 impl Grid {
@@ -34,10 +36,11 @@ impl Grid {
             by_rows: false,
             head: 1,
             cat: 1,
+            levels: 1,
         }
     }
 
-    /// 第 `line` 条（0 是分类，系列从 1 起）、第 `pos` 个（0 是名字，点从 1 起）是哪一格：(列, 行)。
+    /// 第 `line` 条（先是分类，再是系列）、第 `pos` 个（0 是名字，点从 1 起）是哪一格：(列, 行)。
     fn at(&self, line: u32, pos: u32) -> (u32, u32) {
         if self.by_rows {
             (self.cat + pos, self.head + line)
@@ -52,19 +55,20 @@ impl Grid {
     }
 
     pub(super) fn name(&self, k: u32) -> String {
-        self.span(k + 1, 0, 0)
+        self.span(self.levels + k, 0, 0)
     }
 
     pub(super) fn cats(&self, n: u32) -> String {
-        self.span(0, 1, n)
+        let ((c1, r1), (c2, r2)) = (self.at(0, 1), self.at(self.levels.max(1) - 1, n));
+        abs_ref(&self.sheet, c1, r1, c2, r2)
     }
 
     pub(super) fn values(&self, k: u32, n: u32) -> String {
-        self.span(k + 1, 1, n)
+        self.span(self.levels + k, 1, n)
     }
 
     pub(super) fn area(&self, series: usize, points: usize) -> Area {
-        let (c, r) = self.at(series as u32, points as u32);
+        let (c, r) = self.at(self.levels + series as u32 - 1, points as u32);
         Area {
             first_col: self.cat,
             first_row: self.head,
@@ -103,10 +107,11 @@ pub(super) fn inside(text: &str, sheet: &str, area: &Area) -> bool {
     })
 }
 
-/// 从系列的引用认出那一块。要连成一片：系列名一行、分类一列（或者横过来），系列一条挨一条。
-pub(super) fn locate(all: &[Refs]) -> Result<Place, String> {
+/// 从系列的引用认出那一块。要连成一片：系列名一行、分类一列（或者横过来），系列一条挨一条。`extended` 是新式图表：
+/// 分类能有几级（几列），也能没有。
+pub(super) fn locate(all: &[Refs], extended: bool) -> Result<Place, String> {
     let odd = || format!("图表的数据引用不是连成一块的，内嵌工作簿改不了：{REPLACE}");
-    let mut found: Vec<(Area, Area, Area)> = vec![];
+    let mut found: Vec<(Area, Option<Area>, Area)> = vec![];
     let mut sheet: Option<String> = None;
     for r in all {
         let mut one = |t: &Option<String>| -> Result<Area, String> {
@@ -126,12 +131,17 @@ pub(super) fn locate(all: &[Refs]) -> Result<Place, String> {
                 }
             }
         };
-        let refs = (one(&r.name)?, one(&r.cats)?, one(&r.values)?);
-        if [refs.0, refs.1, refs.2].iter().any(|a| {
+        let cats = match &r.cats {
+            None if extended => None,
+            c => Some(one(c)?),
+        };
+        let refs = (one(&r.name)?, cats, one(&r.values)?);
+        let big = |a: Area, several: bool| {
             let rows = a.last_row - a.first_row + 1;
             let cols = a.last_col - a.first_col + 1;
-            (rows > 1 && cols > 1) || rows.max(cols) > 100_000
-        }) {
+            (rows > 1 && cols > 1 && !several) || rows.max(cols) > 100_000
+        };
+        if big(refs.0, false) || big(refs.2, false) || cats.is_some_and(|c| big(c, extended)) {
             return Err(odd());
         }
         found.push(refs);
@@ -154,19 +164,24 @@ pub(super) fn locate(all: &[Refs]) -> Result<Place, String> {
             a.bounds()
         }
     };
-    let (cat, first, _, last) = turn(cats);
+    let (_, first, _, last) = turn(vals);
     let head = first - 1;
+    // 分类那几条；没有分类时从第一个系列算起。
+    let (cat, levels) = match cats.map(turn) {
+        Some((a, _, b, _)) => (a, b - a + 1),
+        None => (found.iter().map(|f| turn(f.2).0).min().unwrap_or(1), 0),
+    };
     let mut lines = vec![];
     for (n, c, v) in &found {
-        let (n, c, v) = (turn(*n), turn(*c), turn(*v));
+        let (n, c, v) = (turn(*n), c.map(turn), turn(*v));
         let fits = n == (v.0, head, v.0, head)
-            && c == (cat, first, cat, last)
+            && c == (levels > 0).then(|| (cat, first, cat + levels - 1, last))
             && v == (v.0, first, v.0, last)
-            && v.0 > cat;
+            && v.0 >= cat + levels;
         if !fits {
             return Err(odd());
         }
-        lines.push(v.0 - cat - 1);
+        lines.push(v.0 - cat - levels);
     }
     let mut sorted = lines.clone();
     sorted.sort_unstable();
@@ -180,6 +195,7 @@ pub(super) fn locate(all: &[Refs]) -> Result<Place, String> {
                 by_rows,
                 head: cat,
                 cat: head,
+                levels,
             }
         } else {
             Grid {
@@ -187,6 +203,7 @@ pub(super) fn locate(all: &[Refs]) -> Result<Place, String> {
                 by_rows,
                 head,
                 cat,
+                levels,
             }
         },
         points: (last - first + 1) as usize,
@@ -218,33 +235,39 @@ pub(super) fn new_workbook(
             format!("'{}", text.chars().take(60).collect::<String>())
         }
     };
-    let mut rows = vec![
-        std::iter::once(seed(&data.corner))
-            .chain(data.names.iter().map(|n| seed(n)))
-            .collect(),
-    ];
+    let levels = data.levels();
+    let heads = data.heads();
+    let mut rows: Vec<Vec<String>> = vec![heads.iter().map(|n| seed(n)).collect()];
     let mut cells = Vec::new();
-    for (k, text) in std::iter::once(&data.corner).chain(&data.names).enumerate() {
+    for (k, text) in heads.iter().enumerate() {
         if !text.is_empty() {
-            cells.push((SHEET.to_string(), k as u32 + 1, 1, Put::Text(text.clone())));
+            cells.push((
+                SHEET.to_string(),
+                k as u32 + 1,
+                1,
+                Put::Text(text.to_string()),
+            ));
         }
     }
-    for (i, c) in data.cats.iter().enumerate() {
+    for i in 0..data.points() {
         crate::cancel::check(cancel)?;
         let row = i as u32 + 2;
-        let mut line = vec![String::new(); data.names.len() + 1];
-        if cats.is_none() {
-            line[0] = seed(c);
+        let mut line = vec![String::new(); heads.len()];
+        for (l, (_, texts)) in levels.iter().enumerate() {
+            let put = match cats {
+                Some((xs, _)) => xs[i].map_or(Put::Empty, Put::Number),
+                None => {
+                    line[l] = seed(&texts[i]);
+                    words(&texts[i])
+                }
+            };
+            cells.push((SHEET.to_string(), l as u32 + 1, row, put));
         }
         rows.push(line);
-        let put = match cats {
-            Some((xs, _)) => xs[i].map_or(Put::Empty, Put::Number),
-            None => words(c),
-        };
-        cells.push((SHEET.to_string(), 1, row, put));
         for (k, vals) in data.vals.iter().enumerate() {
             if let Some(x) = vals[i] {
-                cells.push((SHEET.to_string(), k as u32 + 2, row, Put::Number(x)));
+                let col = (levels.len() + k) as u32 + 1;
+                cells.push((SHEET.to_string(), col, row, Put::Number(x)));
             }
         }
     }
@@ -294,7 +317,12 @@ pub(super) fn new_workbook(
         })
     };
     let cells: Vec<CellFormat> = std::iter::once(one(1, &cats.and_then(|c| c.1.clone())))
-        .chain(formats.iter().enumerate().map(|(k, f)| one(k + 2, f)))
+        .chain(
+            formats
+                .iter()
+                .enumerate()
+                .map(|(k, f)| one(levels.len() + k + 1, f)),
+        )
         .flatten()
         .collect();
     if cells.is_empty() {
@@ -323,7 +351,117 @@ pub(super) fn rewrite(
     from: &[Option<usize>],
     cancel: Option<&Cancel>,
 ) -> Done<Vec<u8>> {
-    let no = |why: String| Stop::from(format!("内嵌工作簿改不了：{why}；{REPLACE}"));
+    let grid = &place.grid;
+    let fresh = Grid {
+        levels: data.levels().len() as u32,
+        ..grid.clone()
+    };
+    let old = grid.area(place.lines.len(), place.points);
+    let new = fresh.area(data.names.len(), data.points());
+    // 要写的格子：先把原来的清空，再写新的。
+    let mut cells: Vec<BlockCell> = vec![];
+    let mut texts: HashMap<(u32, u32), String> = HashMap::new();
+    let heads = data.heads();
+    let levels = data.levels();
+    let (lines, points) = (
+        (grid.levels as usize + place.lines.len()).max(heads.len()) as u32,
+        place.points.max(data.points()) as u32,
+    );
+    if u64::from(lines) * u64::from(points + 1) > 100_000 {
+        return Err(refused("图表的数据区域太大（最多 100000 格）".into()));
+    }
+    for line in 0..lines {
+        for pos in 0..=points {
+            let at = grid.at(line, pos);
+            if (line, pos) == (0, 0) && !levels.is_empty() && grid.levels > 0 {
+                // 左上角没写就照旧（PowerPoint 自己建的是一个空格）。
+                if !data.corner.is_empty() {
+                    texts.insert(at, data.corner.clone());
+                    cells.push(BlockCell {
+                        at,
+                        put: Put::Text(data.corner.clone()),
+                        like: None,
+                    });
+                }
+                continue;
+            }
+            let live = (line as usize) < heads.len() && pos as usize <= data.points();
+            if !live {
+                if old.contains(at.0, at.1) {
+                    cells.push(BlockCell {
+                        at,
+                        put: Put::Empty,
+                        like: None,
+                    });
+                }
+                continue;
+            }
+            let put = match (line as usize, pos as usize) {
+                (l, 0) => words(heads[l]),
+                (l, p) if l < levels.len() => match cats {
+                    Some((xs, _)) => xs[p - 1].map_or(Put::Empty, Put::Number),
+                    None => words(&levels[l].1[p - 1]),
+                },
+                (l, p) => data.vals[l - levels.len()][p - 1].map_or(Put::Empty, Put::Number),
+            };
+            if let Put::Text(t) = &put {
+                texts.insert(at, t.clone());
+            }
+            // 样式照原来同一个系列、同一个（再往后就照最后一个）点的格子。
+            let src_line = match (line as usize).checked_sub(levels.len()) {
+                None => line.min(grid.levels.max(1) - 1),
+                Some(k) => from[k]
+                    .or_else(|| from.iter().flatten().next().copied())
+                    .map_or(grid.levels, |k| place.lines[k] + grid.levels),
+            };
+            cells.push(BlockCell {
+                at,
+                put,
+                like: Some(grid.at(src_line, pos.min(place.points as u32))),
+            });
+        }
+    }
+    put_block(bytes, &grid.sheet, (old, new), cells, &texts, cancel)
+}
+
+fn refused(why: String) -> Stop {
+    Stop::from(format!("内嵌工作簿改不了：{why}；{REPLACE}"))
+}
+
+/// 改几格系列名：`heads` 是 (哪一格, 新的字)。
+pub(super) fn rename(
+    bytes: &[u8],
+    heads: &[(String, String)],
+    cancel: Option<&Cancel>,
+) -> Done<Vec<u8>> {
+    let mut out = bytes.to_vec();
+    for (at, text) in heads {
+        let (sheet, area) = reference(at)
+            .filter(|(_, a)| (a.first_col, a.first_row) == (a.last_col, a.last_row))
+            .ok_or_else(|| refused("系列名的引用不是一格".into()))?;
+        let at = (area.first_col, area.first_row);
+        let cells = vec![BlockCell {
+            at,
+            put: Put::Text(text.clone()),
+            like: Some(at),
+        }];
+        let texts = HashMap::from([(at, text.clone())]);
+        out = put_block(&out, &sheet, (area, area), cells, &texts, cancel)?;
+    }
+    Ok(out)
+}
+
+/// 把 `cells` 写进 `sheet` 的一块（原来是 `old`、改完是 `new`），那一块上的表格对象跟着改。别的图、透视表也用着
+/// 这一块时不动。
+fn put_block(
+    bytes: &[u8],
+    sheet: &str,
+    (old, new): (Area, Area),
+    cells: Vec<BlockCell>,
+    texts: &HashMap<(u32, u32), String>,
+    cancel: Option<&Cancel>,
+) -> Done<Vec<u8>> {
+    let no = refused;
     let lim = limits();
     if bytes.len() as u64 > lim.max_file {
         return Err(Error::too_large(lim.max_file).into());
@@ -346,15 +484,12 @@ pub(super) fn rewrite(
     let pkg = Package::open(bytes, lim.max_part).map_err(sort)?.cached();
     let sheets = pkg.sheets(cancel).map_err(sort)?;
     let names: Vec<&str> = sheets.iter().map(|s| s.name.as_str()).collect();
-    let grid = &place.grid;
-    let Some(i) = crate::book::pick_sheet(names.iter().copied(), &grid.sheet)
+    let Some(i) = crate::book::pick_sheet(names.iter().copied(), sheet)
         .filter(|&i| sheets[i].kind == SheetKind::Work && sheets[i].part.is_some())
     else {
-        return Err(no(format!("里面没有图表用的表「{}」", grid.sheet)));
+        return Err(no(format!("里面没有图表用的表「{}」", sheet)));
     };
     let part = sheets[i].part.clone().ok_or_else(damaged)?;
-    let old = grid.area(place.lines.len(), place.points);
-    let new = grid.area(data.names.len(), data.points());
     if new.last_col > crate::addr::MAX_COL || new.last_row > crate::addr::MAX_ROW {
         return Err(no("放不下，会超出最后一行或最后一列".into()));
     }
@@ -372,7 +507,7 @@ pub(super) fn rewrite(
             return true;
         }
         Area::parse(range).is_none_or(|a| {
-            name == grid.sheet.to_lowercase() && [old, new].iter().any(|b| a.intersects(b))
+            name == sheet.to_lowercase() && [old, new].iter().any(|b| a.intersects(b))
         })
     };
     for (part, kind) in pkg.graph().map_err(sort)?.kinds() {
@@ -407,7 +542,7 @@ pub(super) fn rewrite(
     {
         let xml = pkg.read(name).map_err(sort)?.unwrap_or_default();
         let source = crate::tables::parse_cache(&xml).source;
-        let same_sheet = |s: &str| s.to_lowercase() == grid.sheet.to_lowercase();
+        let same_sheet = |s: &str| s.to_lowercase() == sheet.to_lowercase();
         let mut uses = source.sheet.as_deref().is_some_and(same_sheet);
         if let Some(name) = source.name {
             // 名字可能是表格对象，也可能是定义名称。无法确定其范围时不能安全地换数据。
@@ -443,67 +578,6 @@ pub(super) fn rewrite(
         }
     }
 
-    // 要写的格子：先把原来的清空，再写新的。
-    let mut cells: Vec<BlockCell> = vec![];
-    let mut texts: HashMap<(u32, u32), String> = HashMap::new();
-    let (lines, points) = (
-        place.lines.len().max(data.names.len()) as u32,
-        place.points.max(data.points()) as u32,
-    );
-    if u64::from(lines + 1) * u64::from(points + 1) > 100_000 {
-        return Err(no("图表的数据区域太大（最多 100000 格）".into()));
-    }
-    for line in 0..=lines {
-        for pos in 0..=points {
-            let at = grid.at(line, pos);
-            if (line, pos) == (0, 0) {
-                // 左上角没写就照旧（PowerPoint 自己建的是一个空格）。
-                if !data.corner.is_empty() {
-                    texts.insert(at, data.corner.clone());
-                    cells.push(BlockCell {
-                        at,
-                        put: Put::Text(data.corner.clone()),
-                        like: None,
-                    });
-                }
-                continue;
-            }
-            let live = line as usize <= data.names.len() && pos as usize <= data.points();
-            if !live {
-                if old.contains(at.0, at.1) {
-                    cells.push(BlockCell {
-                        at,
-                        put: Put::Empty,
-                        like: None,
-                    });
-                }
-                continue;
-            }
-            let put = match (line as usize, pos as usize) {
-                (0, p) => match cats {
-                    Some((xs, _)) => xs[p - 1].map_or(Put::Empty, Put::Number),
-                    None => words(&data.cats[p - 1]),
-                },
-                (l, 0) => words(&data.names[l - 1]),
-                (l, p) => data.vals[l - 1][p - 1].map_or(Put::Empty, Put::Number),
-            };
-            if let Put::Text(t) = &put {
-                texts.insert(at, t.clone());
-            }
-            // 样式照原来同一个系列、同一个（再往后就照最后一个）点的格子。
-            let src_line = match line {
-                0 => 0,
-                l => from[l as usize - 1]
-                    .or_else(|| from.iter().flatten().next().copied())
-                    .map_or(1, |k| place.lines[k] + 1),
-            };
-            cells.push(BlockCell {
-                at,
-                put,
-                like: Some(grid.at(src_line, pos.min(place.points as u32))),
-            });
-        }
-    }
     let written = write_block(
         bytes,
         lim.max_part,
@@ -527,7 +601,7 @@ pub(super) fn rewrite(
             .read(&rel.target)
             .map_err(sort)?
             .ok_or_else(|| no("读不懂它".into()))?;
-        let table = table(&pkg, &xml, old, new, &texts, cancel);
+        let table = table(&pkg, &xml, old, new, texts, cancel);
         crate::cancel::check(cancel)?;
         if let Some(x) = table.map_err(no)? {
             tables.insert(rel.target.clone());

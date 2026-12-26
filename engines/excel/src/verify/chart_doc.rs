@@ -697,6 +697,25 @@ fn shaped(
     Ok((legend, out))
 }
 
+/// 原位整换当成照同样的参数新建。
+pub(super) fn as_add(e: &EditChart) -> Result<AddChart> {
+    Ok(AddChart {
+        sheet: e.sheet.clone(),
+        kind: e.kind.clone().ok_or(Error::VerifyFailed)?,
+        data: e.data.clone().ok_or(Error::VerifyFailed)?,
+        series_in: e.series_in.clone(),
+        title: e.title.clone(),
+        at: None,
+        size: None,
+        series: e.series.clone(),
+        legend: e.legend.clone(),
+        axes: e.axes.clone(),
+        data_labels: e.data_labels.clone(),
+        subtotals: None,
+        binning: None,
+    })
+}
+
 impl Expect {
     /// 改一张图：`old` 是改之前的；`data` 给了是新数据的 (引用, 名字)。
     pub(super) fn edit(
@@ -706,19 +725,7 @@ impl Expect {
         mode: EditMode,
     ) -> Result<Expect> {
         if mode == EditMode::Replace {
-            let fresh = AddChart {
-                sheet: e.sheet.clone(),
-                kind: e.kind.clone().ok_or(Error::VerifyFailed)?,
-                data: e.data.clone().ok_or(Error::VerifyFailed)?,
-                series_in: e.series_in.clone(),
-                title: e.title.clone(),
-                at: None,
-                size: None,
-                series: e.series.clone(),
-                legend: e.legend.clone(),
-                axes: e.axes.clone(),
-                data_labels: e.data_labels.clone(),
-            };
+            let fresh = as_add(e)?;
             let mut expect = Self::add(&fresh, data.ok_or(Error::VerifyFailed)?)?;
             expect.replaced = true;
             return Ok(expect);
@@ -838,6 +845,11 @@ impl Expect {
             named,
             replaced: false,
         })
+    }
+
+    pub(super) fn replaced(mut self) -> Expect {
+        self.replaced = true;
+        self
     }
 
     /// 新建一张图：`data` 是 (引用, 名字)。

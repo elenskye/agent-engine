@@ -185,7 +185,7 @@ pub(super) fn short(kind: &str) -> String {
 
 /// 哪根坐标轴：分类轴（散点图的 x 轴）、数值轴、次数值轴。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Which {
+pub(crate) enum Which {
     Category,
     Value,
     Secondary,

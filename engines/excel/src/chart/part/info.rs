@@ -1,6 +1,7 @@
 //! 读一份图表部件：图型、每个系列（名字、图型、次轴、颜色、引用、缓存、标签）、标题、图例、坐标轴。只看缓存，
 //! 也就是画面上看到的；和工作簿对不对得上用 `verify::chart_part` 查。改不了的图（三维、新式图表）也读，说清为什么。
-use super::{LABEL, foreign, plain_ids, why_not};
+use super::ex;
+use super::{Binning, BoxLook, LABEL, foreign, plain_ids, why_not};
 use crate::chart::model::{self, kind_label, on};
 use crate::chart::rework::bad;
 use crate::chart::style::{self, Paint};
@@ -9,7 +10,7 @@ use crate::xml::patch::{El, parse};
 use serde::Serialize;
 
 /// 一个系列最多读这么多点（Excel 的上限），再多就不读完，[`Info::complete`] 是 `false`。
-const MAX_POINTS: u32 = 32_000;
+pub(super) const MAX_POINTS: u32 = 32_000;
 /// 全部系列加起来最多读这么多点。
 const MAX_TOTAL: usize = 200_000;
 
@@ -38,6 +39,14 @@ pub struct Info {
     pub hidden_series: usize,
     /// 点太多没读完时是 `false`。
     pub complete: bool,
+    /// 新式图表（ChartEx）。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub chart_ex: bool,
+    /// 瀑布图的小计是第几个点，从 1 数。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtotals: Option<Vec<u32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binning: Option<Binning>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -73,6 +82,11 @@ pub struct SeriesInfo {
     /// 值的格式码。
     pub value_format: Option<String>,
     pub labels: LabelInfo,
+    /// 旭日图、树状图的几级分类，上级在前；`categories` 是连成一串的路径。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub box_whisker: Option<BoxLook>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -245,8 +259,102 @@ fn title_text(holder: &El, xml: &str) -> Option<String> {
     v.first().map(|v| v.text(xml))
 }
 
+/// 新式图表。
+fn extended(xml: &str) -> Result<Info, String> {
+    let doc = ex::read::doc(xml, &|_| None)?;
+    let mut total = 0;
+    let mut complete = true;
+    let series = doc
+        .series
+        .iter()
+        .map(|s| {
+            let cats = s.levels.iter().map(Vec::len).max().unwrap_or(0);
+            total += cats * s.levels.len().max(1) + s.values.len();
+            complete &= total <= MAX_TOTAL
+                && cats < MAX_POINTS as usize
+                && s.values.len() < MAX_POINTS as usize;
+            let color = s.color.as_ref().map(color);
+            let words = |l: &Vec<Option<String>>| -> Vec<String> {
+                l.iter().map(|t| t.clone().unwrap_or_default()).collect()
+            };
+            SeriesInfo {
+                name: s.name.clone(),
+                name_ref: s.name_ref.clone(),
+                kind: doc.kind.clone(),
+                shaded: color.as_ref().is_some_and(|c| c.1),
+                color: color.map(|c| c.0),
+                categories_ref: s.cats_ref.clone(),
+                values_ref: s.vals_ref.clone(),
+                categories: if complete { s.paths() } else { vec![] },
+                values: if complete { s.values.clone() } else { vec![] },
+                value_format: s.format.clone(),
+                labels: s
+                    .labels
+                    .as_ref()
+                    .map_or(LabelInfo::default(), |l| LabelInfo {
+                        show: l.show.clone(),
+                        position: l
+                            .pos
+                            .as_deref()
+                            .and_then(style::position_of_code)
+                            .map(String::from),
+                        number_format: l.format.clone(),
+                        points: l.points,
+                    }),
+                levels: if ex::hierarchy(&doc.kind) && complete {
+                    s.levels.iter().map(words).collect()
+                } else {
+                    vec![]
+                },
+                box_whisker: s.boxes.clone(),
+                ..SeriesInfo::default()
+            }
+        })
+        .collect();
+    Ok(Info {
+        label: kind_label(&doc.kind),
+        editable: doc.why.is_none(),
+        why: doc.why,
+        title: doc.title,
+        title_ref: doc.title_ref,
+        auto_title: doc.auto_title,
+        legend: match doc.legend.as_deref() {
+            None => "none",
+            Some("l") => "left",
+            Some("t") => "top",
+            Some("b") => "bottom",
+            Some("tr") => "top_right",
+            Some(_) => "right",
+        }
+        .into(),
+        axes: doc
+            .axes
+            .into_iter()
+            .map(|a| AxisInfo {
+                axis: a.axis.into(),
+                title: a.title,
+                number_format: a.format,
+                shown: a.shown,
+                min: a.min,
+                max: a.max,
+            })
+            .collect(),
+        series,
+        hidden_series: doc.hidden,
+        complete,
+        chart_ex: true,
+        subtotals: (doc.kind == "waterfall").then(|| doc.subtotals.iter().map(|i| i + 1).collect()),
+        binning: doc.binning,
+        kind: doc.kind,
+        ..Info::default()
+    })
+}
+
 /// 读一份图表部件。只有 XML 坏了、根本不是图表的才出错。
 pub fn read(xml: &str) -> Result<Info, String> {
+    if ex::read::is_ex(xml) {
+        return extended(xml);
+    }
     let xml = plain_ids(xml).ok_or_else(|| bad(LABEL))?;
     let root = parse(&xml).ok_or_else(|| bad(LABEL))?;
     if let Some(why) = foreign(&root) {
@@ -262,7 +370,7 @@ pub fn read(xml: &str) -> Result<Info, String> {
             ..Info::default()
         });
     }
-    let doc = model::chart_doc(&xml, false).map_err(|_| bad(LABEL))?;
+    let doc = model::chart_doc(&xml).map_err(|_| bad(LABEL))?;
     let chart = root.child("chart").ok_or_else(|| bad(LABEL))?;
     let plots = model::plots(chart);
     let why = why_not(&root, &doc, &xml);
@@ -347,6 +455,7 @@ pub fn read(xml: &str) -> Result<Info, String> {
             values_ref: vals.reference,
             value_format: vals.format,
             labels: labels(s, plots[i]),
+            ..SeriesInfo::default()
         });
     }
     let pair = |second: bool| {

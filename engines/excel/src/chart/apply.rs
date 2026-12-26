@@ -1,9 +1,12 @@
 //! 规划和写出：把每处新建、修改、删除换成预览和要写的部件，写不了的在这里拒绝；整批通过才写新文件。
 //! 只重写动过的部件（表、它的关系、drawing、图、内容类型），别的按原压缩字节复制。drawing、关系、内容类型
 //! 的写法在 `crate::drawing`，组合图的分组在 `combo`，样子在 `style`。
+mod ex;
+
 use super::build::{self, Cat, Series};
 use super::combo::{self, Target};
 use super::model::{self, ChartDoc, OnSheet, Placed, kind_label};
+use super::part::{EX_KINDS, extended_style, is_extended};
 use super::rework::{self, Plain, Styles, Which, abs_ref, short, styled, titled};
 use super::style::{self, Lab};
 use super::{
@@ -15,11 +18,11 @@ use crate::cancel::check;
 use crate::drawing::{self, Batch, CHART_TYPE};
 use crate::edit::{EditResult, Item, Kind, Report};
 use crate::formula::quote_sheet;
-use crate::pkg::{CHART_CT, NewPart, Package, SheetKind, damaged};
+use crate::pkg::{CHART_CT, NewPart, Package, SheetKind, damaged, relative, rels_of};
 use crate::{Book, Cancel, Open, Result, Value};
 use std::collections::{BTreeMap, HashMap};
 
-const KINDS: &[&str] = &["column", "bar", "line", "area", "pie", "scatter"];
+const KINDS: &[&str] = super::part::KINDS;
 
 /// 数据区域：在哪张表、哪块格子、按列还是按行分系列。
 #[derive(Debug, Clone)]
@@ -40,8 +43,18 @@ impl Data {
     }
 }
 
+/// 新式图表和它的样式、配色部件的内容类型、关系类型。
+const CHART_EX_CT: &str = "application/vnd.ms-office.chartex+xml";
+const CHART_EX_TYPE: &str = "http://schemas.microsoft.com/office/2014/relationships/chartEx";
+const STYLE_CT: &str = "application/vnd.ms-office.chartstyle+xml";
+const STYLE_TYPE: &str = "http://schemas.microsoft.com/office/2011/relationships/chartStyle";
+const COLORS_CT: &str = "application/vnd.ms-office.chartcolorstyle+xml";
+const COLORS_TYPE: &str = "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle";
+
 struct NewChart {
     sheet: usize,
+    /// 新式图表的图型；普通图没有。
+    ex: Option<String>,
     xml: String,
     from: (u32, u32),
     to: (u32, u32),
@@ -50,6 +63,8 @@ struct NewChart {
 struct Change {
     sheet: usize,
     chart: usize,
+    /// 改完是哪种新式图表（普通图没有）；和原来不一样时连部件、关系、drawing 里的外壳一起换。
+    ex: Option<String>,
     xml: String,
 }
 
@@ -190,7 +205,8 @@ impl Plan<'_> {
     }
 
     /// 数据区域：`A1:C13` 或 `'表'!A1:C13`。
-    fn data(&self, home: usize, text: &str, series_in: Option<&str>) -> Plain<Data> {
+    /// `thin` 时一列（一行）也行：新式图表有的只要一列数。
+    fn data(&self, home: usize, text: &str, series_in: Option<&str>, thin: bool) -> Plain<Data> {
         let by_rows = match series_in.map(str::trim) {
             None | Some("" | "columns") => false,
             Some("rows") => true,
@@ -208,7 +224,7 @@ impl Plan<'_> {
         let area = Area::parse(range)
             .filter(|_| range.contains(':'))
             .ok_or_else(|| format!("data「{text}」不是区域的写法（写 A1:C13 这样的）"))?;
-        if area.first_col == area.last_col || area.first_row == area.last_row {
+        if !thin && (area.first_col == area.last_col || area.first_row == area.last_row) {
             return Err(format!(
                 "数据区域 {area} 至少要两行两列：{}",
                 if by_rows {
@@ -228,11 +244,13 @@ impl Plan<'_> {
 
 fn kind_of(k: &str) -> Plain<String> {
     let k = k.trim();
-    if KINDS.contains(&k) {
+    if KINDS.contains(&k) || is_extended(k) {
         Ok(k.to_string())
     } else {
         Err(format!(
-            "type 只能是 column、bar、line、area、pie、scatter（写的是「{k}」）"
+            "type 只能是 {}、{}（写的是「{k}」）",
+            KINDS.join("、"),
+            EX_KINDS.join("、")
         ))
     }
 }
@@ -351,22 +369,9 @@ struct Shaped {
     what: Vec<String>,
 }
 
-/// `names` 是改完以后每个系列的名字；`doc` 是改之前的图（新建的是照 `type` 写出来的那张）；`kind` 是改的类型。
-/// `adding` 时预览照新建的写（「「支出」折线、次坐标轴」）。
-#[allow(clippy::too_many_arguments)]
-fn shape(
-    names: &[String],
-    doc: &ChartDoc,
-    kind: Option<&str>,
-    series: &[SeriesSet],
-    legend: Option<&str>,
-    axes: Option<&Axes>,
-    labels: Option<&Labels>,
-    adding: bool,
-    pairing: Option<&[Option<usize>]>,
-) -> Plain<Shaped> {
+/// `series` 里每一项点的是第几个系列（从 0 数）；同一样写了两次的拒绝。
+fn picked(names: &[String], series: &[SeriesSet]) -> Plain<Vec<usize>> {
     let count = names.len();
-    // 点名的系列。
     let mut picked: Vec<usize> = vec![];
     for (n, s) in series.iter().enumerate() {
         let which = format!("series 第 {} 项", n + 1);
@@ -411,6 +416,8 @@ fn shape(
                 && s.kind.is_none()
                 && s.secondary.is_none()
                 && s.color.is_none()
+                && s.rename.is_none()
+                && s.box_whisker.is_none()
         };
         if picked.iter().enumerate().any(|(i, p)| {
             *p == k
@@ -419,14 +426,36 @@ fn shape(
         }) {
             return Err(format!("系列 {} 在 series 或 labels 里写了两次", k + 1));
         }
+        picked.push(k);
+    }
+    Ok(picked)
+}
+
+/// `names` 是改完以后每个系列的名字；`doc` 是改之前的图（新建的是照 `type` 写出来的那张）；`kind` 是改的类型。
+/// `adding` 时预览照新建的写（「「支出」折线、次坐标轴」）。
+#[allow(clippy::too_many_arguments)]
+fn shape(
+    names: &[String],
+    doc: &ChartDoc,
+    kind: Option<&str>,
+    series: &[SeriesSet],
+    legend: Option<&str>,
+    axes: Option<&Axes>,
+    labels: Option<&Labels>,
+    adding: bool,
+    pairing: Option<&[Option<usize>]>,
+) -> Plain<Shaped> {
+    let count = names.len();
+    let picked = picked(names, series)?;
+    for (n, s) in series.iter().enumerate() {
         if let Some(t) = s.kind.as_deref().map(str::trim)
             && !KINDS.contains(&t)
         {
             return Err(format!(
-                "{which}：type 只能是 column、bar、line、area（写的是「{t}」）"
+                "series 第 {} 项：type 只能是 column、bar、line、area（写的是「{t}」）",
+                n + 1
             ));
         }
-        picked.push(k);
     }
     let moves: Vec<combo::Move<'_>> = series
         .iter()
@@ -815,8 +844,8 @@ fn plan_edit(
     if model::protected(plan.pkg, &on.sheet)? {
         return Ok(Err(format!("表「{}」设了保护，不能改图", on.sheet.name)));
     }
-    if doc.ex {
-        return Ok(Err(format!("{label}是新式图表，只能列出，不能改")));
+    if let Some(why) = doc.ext.as_ref().and_then(|d| d.why.as_ref()) {
+        return fail(why.clone());
     }
     if doc.pivot {
         return Ok(Err(format!(
@@ -829,11 +858,15 @@ fn plan_edit(
     if let Some(Err(why)) = e.title.as_deref().map(crate::xml::text_ok) {
         return fail(format!("标题{why}"));
     }
-    let styling =
-        !e.series.is_empty() || e.legend.is_some() || e.axes.is_some() || e.data_labels.is_some();
+    let styling = !e.series.is_empty()
+        || e.legend.is_some()
+        || e.axes.is_some()
+        || e.data_labels.is_some()
+        || e.subtotals.is_some()
+        || e.binning.is_some();
     if e.title.is_none() && e.data.is_none() && e.kind.is_none() && !styling {
         return fail(
-            "没有给要改的（title、data、type、series、legend、axes、labels 至少一样）".into(),
+            "没有给要改的（title、data、type、series、legend、axes、labels、subtotals、binning 至少一样）".into(),
         );
     }
     if (e.data.is_some() || e.kind.is_some() || styling) && !doc.editable {
@@ -843,6 +876,23 @@ fn plan_edit(
         Ok(k) => k,
         Err(why) => return fail(why),
     };
+    let wish = ex::Wish::from(e);
+    let to = kind.clone().unwrap_or_else(|| doc.kind.clone());
+    if is_extended(&to) && (doc.ex || mode == EditMode::Replace) {
+        return plan_extended(plan, cells, e, mode, (i, n), &to, &label);
+    }
+    if doc.ex || is_extended(&to) {
+        if mode != EditMode::Replace {
+            return fail(format!(
+                "{}不能直接改成{}：用 replace 原位整换",
+                kind_label(&doc.kind),
+                kind_label(&to)
+            ));
+        }
+    }
+    if let Some(why) = wish.only_extended() {
+        return fail(why.into());
+    }
     if let Some(k) = &kind
         && mode != EditMode::Replace
     {
@@ -868,7 +918,7 @@ fn plan_edit(
     let final_kind = kind.clone().unwrap_or_else(|| doc.kind.clone());
     let mut data = match &e.data {
         Some(text) => {
-            let d = match plan.data(i, text, e.series_in.as_deref()) {
+            let d = match plan.data(i, text, e.series_in.as_deref(), false) {
                 Ok(d) => d,
                 Err(why) => return fail(why),
             };
@@ -913,7 +963,7 @@ fn plan_edit(
         let data = data.as_ref().ok_or_else(damaged)?;
         let title = e.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
         let base = build::chart_xml(&final_kind, title, data, None)?;
-        let fresh = model::chart_doc(&base, false)?;
+        let fresh = model::chart_doc(&base)?;
         let shaped = match shape(
             &names,
             &fresh,
@@ -949,6 +999,7 @@ fn plan_edit(
                     Change {
                         sheet: i,
                         chart: n,
+                        ex: None,
                         xml,
                     },
                     format!("{label}：原位整换{}", kind_label(&final_kind)),
@@ -1071,11 +1122,90 @@ fn plan_edit(
         Change {
             sheet: i,
             chart: n,
+            ex: None,
             xml: new,
         },
         format!("{label}：{}", what.join("、")),
         warnings,
     )))
+}
+
+/// 改成（或改动）一张新式图表。
+fn plan_extended(
+    plan: &Plan<'_>,
+    cells: &mut Cells<'_>,
+    e: &EditChart,
+    mode: EditMode,
+    (i, n): (usize, usize),
+    kind: &str,
+    label: &str,
+) -> Result<Plain<EditPlanned>> {
+    let fail = |why: String| Ok(Err(format!("{label}：{why}")));
+    let placed = &plan.all[i].items[n];
+    let wish = ex::Wish::from(e);
+    let mut what = vec![];
+    if let Some(t) = &e.title {
+        what.push(if t.trim().is_empty() {
+            "去掉标题".to_string()
+        } else {
+            format!("标题改成「{}」", t.trim())
+        });
+    }
+    let feed = match &e.data {
+        None => None,
+        Some(text) => {
+            let d = match plan.data(i, text, e.series_in.as_deref(), true) {
+                Ok(d) => d,
+                Err(why) => return fail(why),
+            };
+            what.push(format!("数据改成 {}", d.text()));
+            match ex::feed(cells, &d, kind)? {
+                Ok(f) => Some(f),
+                Err(why) => return fail(why),
+            }
+        }
+    };
+    let change = |xml: String| Change {
+        sheet: i,
+        chart: n,
+        ex: Some(kind.to_string()),
+        xml,
+    };
+    if mode == EditMode::Replace {
+        let feed = feed.as_ref().ok_or_else(damaged)?;
+        return match ex::create(kind, feed, &wish) {
+            Ok(d) => Ok(Ok((
+                change(d.xml),
+                format!("{label}：原位整换{}", kind_label(kind)),
+                d.warnings,
+            ))),
+            Err(why) => fail(why),
+        };
+    }
+    let old = placed.doc.ext.as_ref().ok_or_else(damaged)?;
+    if kind != old.kind {
+        return fail(format!(
+            "{}不能直接改成{}：用 replace 原位整换",
+            kind_label(&old.kind),
+            kind_label(kind)
+        ));
+    }
+    let xml = plan.pkg.read(&placed.part)?.ok_or_else(damaged)?;
+    let by_name = mode == EditMode::Name;
+    match ex::edit(cells, &xml, old, feed.as_ref(), by_name, &wish)? {
+        Ok(d) => {
+            what.extend(d.what);
+            Ok(Ok((
+                change(d.xml),
+                format!("{label}：{}", what.join("、")),
+                d.warnings
+                    .into_iter()
+                    .map(|w| format!("{label}：{w}"))
+                    .collect(),
+            )))
+        }
+        Err(why) => fail(why),
+    }
 }
 
 type Planned = Plain<(NewChart, String, Vec<String>)>;
@@ -1100,28 +1230,11 @@ fn plan_add(
         Ok(k) => k,
         Err(why) => return fail(why),
     };
-    let d = match plan.data(i, &a.data, a.series_in.as_deref()) {
+    let extended = is_extended(&kind);
+    let d = match plan.data(i, &a.data, a.series_in.as_deref(), extended) {
         Ok(d) => d,
         Err(why) => return fail(why),
     };
-    let mut series = match series_of(cells, &d, kind == "scatter")? {
-        Ok(s) => s,
-        Err(why) => return fail(why),
-    };
-    let mut warnings = vec![];
-    if kind == "pie" && series.len() > 1 {
-        warnings.push(format!(
-            "表「{name}」新建的饼图只画第一个系列，其余 {} 个没有放进去",
-            series.len() - 1
-        ));
-        series.truncate(1);
-    }
-    if series.iter().all(|s| s.vals.iter().all(Option::is_none)) {
-        warnings.push(format!(
-            "表「{name}」新建图的数据区域 {} 里没有数，图是空的",
-            d.area
-        ));
-    }
     let size = a.size.unwrap_or(super::Size {
         cols: DEFAULT_COLS,
         rows: DEFAULT_ROWS,
@@ -1138,48 +1251,86 @@ fn plan_add(
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(String::from);
-    // 先照 type 写一张，再按 series 分组、加样子。
-    let base = build::chart_xml(&kind, title.as_deref(), &series, None)?;
-    let doc = model::chart_doc(&base, false)?;
-    let names: Vec<String> = series.iter().map(|s| s.name.clone()).collect();
-    let shaped = match shape(
-        &names,
-        &doc,
-        None,
-        &a.series,
-        a.legend.as_deref(),
-        a.axes.as_ref(),
-        a.data_labels.as_ref(),
-        true,
-        None,
-    ) {
-        Ok(s) => s,
-        Err(why) => return fail(why),
-    };
-    let label = format!("表「{name}」新建图");
-    let built = (|| -> Plain<(String, Vec<String>)> {
-        let mut xml = base.clone();
-        if shaped.targets != combo::current(&doc) {
-            let sers: Vec<String> = shaped
-                .targets
-                .iter()
-                .zip(&series)
-                .enumerate()
-                .map(|(k, ((t, _), s))| build::ser_xml("c:", t, k as u32, k as u32, s))
-                .collect();
-            xml = combo::rebuild(&xml, &sers, &shaped.targets, false)?.0;
+    let mut warnings = vec![];
+    let drawn = if extended {
+        let feed = match ex::feed(cells, &d, &kind)? {
+            Ok(f) => f,
+            Err(why) => return fail(why),
+        };
+        match ex::create(&kind, &feed, &ex::Wish::from(a)) {
+            Ok(x) => {
+                warnings.extend(x.warnings);
+                (x.xml, kind_label(&kind), x.names.len(), x.what)
+            }
+            Err(why) => return fail(why),
         }
-        if shaped.styles.is_empty() {
-            Ok((xml, vec![]))
-        } else {
-            styled(&xml, &shaped.styles, &names, &label)
+    } else {
+        if let Some(why) = ex::Wish::from(a).only_extended() {
+            return fail(why.into());
         }
-    })();
-    let (xml, more) = match built {
-        Ok(x) => x,
-        Err(why) => return fail(why),
+        let mut series = match series_of(cells, &d, kind == "scatter")? {
+            Ok(s) => s,
+            Err(why) => return fail(why),
+        };
+        if kind == "pie" && series.len() > 1 {
+            warnings.push(format!(
+                "表「{name}」新建的饼图只画第一个系列，其余 {} 个没有放进去",
+                series.len() - 1
+            ));
+            series.truncate(1);
+        }
+        if series.iter().all(|s| s.vals.iter().all(Option::is_none)) {
+            warnings.push(format!(
+                "表「{name}」新建图的数据区域 {} 里没有数，图是空的",
+                d.area
+            ));
+        }
+        // 先照 type 写一张，再按 series 分组、加样子。
+        let base = build::chart_xml(&kind, title.as_deref(), &series, None)?;
+        let doc = model::chart_doc(&base)?;
+        let names: Vec<String> = series.iter().map(|s| s.name.clone()).collect();
+        let shaped = match shape(
+            &names,
+            &doc,
+            None,
+            &a.series,
+            a.legend.as_deref(),
+            a.axes.as_ref(),
+            a.data_labels.as_ref(),
+            true,
+            None,
+        ) {
+            Ok(s) => s,
+            Err(why) => return fail(why),
+        };
+        let label = format!("表「{name}」新建图");
+        let built = (|| -> Plain<(String, Vec<String>)> {
+            let mut xml = base.clone();
+            if shaped.targets != combo::current(&doc) {
+                let sers: Vec<String> = shaped
+                    .targets
+                    .iter()
+                    .zip(&series)
+                    .enumerate()
+                    .map(|(k, ((t, _), s))| build::ser_xml("c:", t, k as u32, k as u32, s))
+                    .collect();
+                xml = combo::rebuild(&xml, &sers, &shaped.targets, false)?.0;
+            }
+            if shaped.styles.is_empty() {
+                Ok((xml, vec![]))
+            } else {
+                styled(&xml, &shaped.styles, &names, &label)
+            }
+        })();
+        let (xml, more) = match built {
+            Ok(x) => x,
+            Err(why) => return fail(why),
+        };
+        warnings.extend(more);
+        let slots = combo::layout(&doc.plots, &shaped.targets);
+        (xml, combo::label(&slots), series.len(), shaped.what)
     };
-    warnings.extend(more);
+    let (xml, called, count, what) = drawn;
 
     let occupied = taken.entry(i).or_insert_with(|| rects(on));
     let (col0, row0) = match a.at.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
@@ -1220,23 +1371,23 @@ fn plan_add(
         last_col: col0 + size.cols,
         last_row: row0 + size.rows,
     };
-    let slots = combo::layout(&doc.plots, &shaped.targets);
     let mut line = format!(
         "表「{name}」新建{}{}：数据 {}，{} 个系列，放在 {shown}",
-        combo::label(&slots),
+        called,
         title
             .as_deref()
             .map_or(String::new(), |t| format!("「{t}」")),
         d.text(),
-        series.len()
+        count
     );
-    for w in &shaped.what {
+    for w in &what {
         line.push('；');
         line.push_str(w);
     }
     Ok(Ok((
         NewChart {
             sheet: i,
+            ex: extended.then_some(kind),
             xml,
             from: (col0, row0),
             to: (col0 + size.cols, row0 + size.rows),
@@ -1259,17 +1410,41 @@ fn write(
     let pkg = plan.pkg;
     let mut b = Batch::default();
 
-    // 改图：只改那张图的 chart 部件。
+    // 每张表的 drawing 只排一次关系号、形状号，换外壳和新建接着用同一份。
+    let mut spots: BTreeMap<usize, drawing::Target> = BTreeMap::new();
+
+    // 改图：只改那张图的 chart 部件；普通图和新式图表互换时部件、关系、drawing 里的外壳一起换。
     for c in changes {
-        b.modified
-            .insert(plan.all[c.sheet].items[c.chart].part.clone(), c.xml.clone());
+        let on = &plan.all[c.sheet];
+        let p = &on.items[c.chart];
+        if p.doc.ex == c.ex.is_some() {
+            b.modified.insert(p.part.clone(), c.xml.clone());
+            continue;
+        }
+        let d = on.drawing.as_ref().ok_or_else(damaged)?;
+        let t = spots
+            .entry(c.sheet)
+            .or_insert_with(|| b.target(pkg, Some(d)));
+        let rid = new_chart(&mut b, pkg, t, c.ex.is_some(), &c.xml);
+        let host = drawing::host(d, p.obj, &p.path).ok_or_else(damaged)?;
+        let frame = d.at(p.obj, &p.path).ok_or_else(damaged)?;
+        let Some(new) = build::rehosted(&d.xml, frame, c.ex.as_deref(), &rid) else {
+            return Ok(Err("图表在 drawing 里的写法认不出，不能整换".into()));
+        };
+        b.patches(d).put(host.start, host.end, new);
+        b.unlink(d, host);
     }
 
     // 删图：锚点里只去掉那个 graphicFrame（组合的规矩见 `drawing::cut`）。
     let mut by_sheet: BTreeMap<usize, Vec<(usize, Vec<usize>)>> = BTreeMap::new();
     for &(i, n) in deletes {
         let p = &plan.all[i].items[n];
-        by_sheet.entry(i).or_default().push((p.obj, p.path.clone()));
+        // 新式图表连两支兼容写法的外壳一起删。
+        let path = match &plan.all[i].drawing {
+            Some(d) if p.doc.ex => drawing::host_path(d, p.obj, &p.path).to_vec(),
+            _ => p.path.clone(),
+        };
+        by_sheet.entry(i).or_default().push((p.obj, path));
     }
     for (i, cuts) in by_sheet {
         check(cancel)?;
@@ -1291,14 +1466,21 @@ fn write(
         let on = &plan.all[i];
         let sheet_part = on.sheet.part.clone().ok_or_else(damaged)?;
         let d = on.drawing.as_ref();
-        let mut t = b.target(pkg, d);
+        let mut t = match spots.remove(&i) {
+            Some(t) => t,
+            None => b.target(pkg, d),
+        };
         let mut anchors = String::new();
         for a in adds.iter().filter(|a| a.sheet == i) {
-            let part = b.new_part(pkg, "xl/charts/chart", ".xml");
-            b.created.push((part.clone(), NewPart::Text(a.xml.clone())));
-            b.types.push((part.clone(), CHART_CT));
-            let rid = b.link(&mut t, CHART_TYPE, &part);
-            anchors.push_str(&build::anchor_xml(&t.xp, a.from, a.to, t.next_id, &rid));
+            let rid = new_chart(&mut b, pkg, &mut t, a.ex.is_some(), &a.xml);
+            anchors.push_str(&build::anchor_xml(
+                &t.xp,
+                a.from,
+                a.to,
+                t.next_id,
+                &rid,
+                a.ex.as_deref(),
+            ));
             t.next_id += 1;
         }
         if let Err(why) = b.place(pkg, &sheet_part, &t, d, anchors)? {
@@ -1306,4 +1488,38 @@ fn write(
         }
     }
     b.finish(pkg, bytes, cancel)
+}
+
+/// 登记一个新的图表部件（新式图表连样式、配色两个），交回 drawing 里指着它的关系号。
+fn new_chart(
+    b: &mut Batch,
+    pkg: &Package<'_>,
+    t: &mut drawing::Target,
+    ex: bool,
+    xml: &str,
+) -> String {
+    let (stem, ct, ty) = if ex {
+        ("xl/charts/chartEx", CHART_EX_CT, CHART_EX_TYPE)
+    } else {
+        ("xl/charts/chart", CHART_CT, CHART_TYPE)
+    };
+    let part = b.new_part(pkg, stem, ".xml");
+    b.created
+        .push((part.clone(), NewPart::Text(xml.to_string())));
+    b.types.push((part.clone(), ct));
+    if ex {
+        let (style, colors) = extended_style();
+        for (stem, xml, ct, ty) in [
+            ("xl/charts/style", style, STYLE_CT, STYLE_TYPE),
+            ("xl/charts/colors", colors, COLORS_CT, COLORS_TYPE),
+        ] {
+            let side = b.new_part(pkg, stem, ".xml");
+            b.created.push((side.clone(), NewPart::Text(xml)));
+            b.types.push((side.clone(), ct));
+            let edit = b.rels.entry(rels_of(&part)).or_default();
+            let id = format!("rId{}", edit.add.len() + 1);
+            edit.add.push((id, ty.into(), relative(&part, &side)));
+        }
+    }
+    b.link(t, ty, &part)
 }

@@ -368,7 +368,7 @@ fn fill(p: &mut Patches, el: &El, xml: &str, solid: &str, order: &[&str]) {
 }
 
 /// 元素里加一段（空元素先撑开）。
-fn insert(p: &mut Patches, el: &El, xml: &str, at: usize, text: &str) {
+pub(super) fn insert(p: &mut Patches, el: &El, xml: &str, at: usize, text: &str) {
     if el.empty {
         let open = el.tag(xml).trim_end_matches("/>").trim_end();
         p.put(el.start, el.end, format!("{open}>{text}</{}>", el.name));

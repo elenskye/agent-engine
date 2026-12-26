@@ -286,7 +286,7 @@ impl Check<'_> {
         let ob = self.old.bytes(old_part)?.ok_or(Error::VerifyFailed)?;
         let nb = self.new.bytes(new_part)?.ok_or(Error::VerifyFailed)?;
         match kind {
-            "chart" => {
+            "chart" | "chartEx" => {
                 let text = |b: Vec<u8>| String::from_utf8(b).map_err(|_| Error::VerifyFailed);
                 let (ot, nt) = (text(ob)?, text(nb)?);
                 // 元素树上除 `f` 外逐字一样（和增删行列后的图表同一个比法，`verify/charts.rs`）

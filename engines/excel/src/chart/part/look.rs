@@ -28,7 +28,7 @@ pub(super) struct Plan {
 }
 
 /// 按名字找系列：名字原样一样的只有一个就是它；重名的、没名字的写 `#几`。
-fn pick(names: &[String], want: &str) -> Result<usize, String> {
+pub(super) fn pick(names: &[String], want: &str) -> Result<usize, String> {
     let want = want.trim();
     let hits: Vec<usize> = (0..names.len())
         .filter(|&k| !want.is_empty() && names[k].trim() == want)
@@ -108,6 +108,18 @@ pub(super) fn plan(
     let count = names.len();
     let mut bad: Vec<String> = vec![];
     let mut out = Plan::default();
+    if look.subtotals.is_some() {
+        bad.push("subtotals 只有瀑布图能设".into());
+    }
+    if look.binning.is_some() {
+        bad.push("binning 只有直方图、排列图能设".into());
+    }
+    if look.series.iter().any(|s| s.rename.is_some()) {
+        bad.push("rename 只有新式图表能用：别的图用 set_data 换表头".into());
+    }
+    if look.series.iter().any(|s| s.box_whisker.is_some()) {
+        bad.push("box_whisker 只有箱线图能设".into());
+    }
     let kind = kind.map(str::trim);
     if let Some(k) = kind
         && let Err(why) = retype(doc, count, k)

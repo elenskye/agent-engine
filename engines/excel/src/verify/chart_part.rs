@@ -4,6 +4,7 @@ use super::chart_doc::{
     axis_sound, cached_name, flat, full, markers_match, prefixes_declared, refs_of, series_paint,
     sound,
 };
+use super::chart_ex;
 use super::charts::{N, dom};
 use super::pkg::Zip;
 use super::{Contents, Workbook, fail, worksheet};
@@ -20,6 +21,9 @@ const MAX_PART: u64 = 500 * 1024 * 1024;
 /// 一份图表部件的结构：轴号成对、系列编号不重、标签位置合图型、前缀都声明了（和 `excel_chart` 同一份规矩）。
 /// `ordered` 时再查绘图元素的先后。
 pub(crate) fn chart_xml(xml: &str, ordered: bool) -> Result<()> {
+    if chart_ex::is_extended(xml) {
+        return chart_ex::sound(xml);
+    }
     let root = dom(xml).ok_or(Error::VerifyFailed)?;
     let got = full(&root)?;
     if !prefixes_declared(xml) {
@@ -442,6 +446,85 @@ fn parts(
     .unwrap_or_else(|_| Err("内嵌工作簿读不出来".into()))
 }
 
+fn cells_of(workbook: Option<&[u8]>) -> std::result::Result<Option<Cells<'_>>, String> {
+    workbook
+        .map(|bytes| {
+            Ok(Cells {
+                book: Workbook::new(Cursor::new(bytes)).map_err(|_| "内嵌工作簿读不出来")?,
+                read: HashMap::new(),
+                bytes,
+            })
+        })
+        .transpose()
+}
+
+/// 新式图表：每一级缓存和引用里对应的那一列（横着数时是一行）一格对一格。
+fn extended(
+    xml: &str,
+    workbook: Option<&[u8]>,
+    cancel: Option<&Cancel>,
+) -> std::result::Result<(), String> {
+    let root = chart_ex::tree(xml).ok_or("图表的 XML 读不懂")?;
+    let dims = chart_ex::dims(&root)?;
+    let mut book = cells_of(workbook)?;
+    for d in dims {
+        crate::cancel::check(cancel).map_err(|e| e.to_string())?;
+        let Some(book) = book.as_mut() else {
+            continue;
+        };
+        let what = &d.what;
+        let (sheet, area) =
+            target(&d.reference).ok_or_else(|| format!("{what}的引用「{}」认不出", d.reference))?;
+        let sheet = book.sheet(&sheet)?;
+        let (rows, cols) = (
+            area.last_row - area.first_row + 1,
+            area.last_col - area.first_col + 1,
+        );
+        let (lines, count) = if d.by_rows {
+            (rows, cols)
+        } else {
+            (cols, rows)
+        };
+        if d.levels.is_empty() {
+            return Err(format!("{what}没有缓存"));
+        }
+        if lines as usize != d.levels.len() {
+            return Err(format!(
+                "{what}：图里有 {} 级，工作簿里的 {area} 是 {lines} 级",
+                d.levels.len()
+            ));
+        }
+        for (l, (points, cache)) in d.levels.iter().enumerate() {
+            if *points != count as usize {
+                return Err(format!(
+                    "{what}：图里有 {points} 个点，工作簿里的 {area} 是 {count} 格"
+                ));
+            }
+            for i in 0..count {
+                let l = l as u32;
+                let at = if d.by_rows {
+                    (area.first_row + l, area.first_col + i)
+                } else {
+                    (area.first_row + i, area.first_col + l)
+                };
+                let cell = sheet.contents.get(&at).map_or(&Data::Empty, |c| &c.0);
+                let formatted = sheet.formatted.as_ref().is_none_or(|f| f.contains(&at));
+                let point = cache.get(&(i as usize));
+                if !same_point(point, cell, d.numeric, formatted) {
+                    return Err(format!(
+                        "{what}第 {} 个：图里是 {}，工作簿的 {} 是 {}",
+                        i + 1,
+                        point.map_or("空的", |t| t.as_str()),
+                        cell_name(at.1, at.0),
+                        shown(cell)
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn parts_impl(
     xml: &str,
     workbook: Option<&[u8]>,
@@ -449,19 +532,15 @@ fn parts_impl(
     with_axes: bool,
     cancel: Option<&Cancel>,
 ) -> std::result::Result<(), String> {
+    if chart_ex::is_extended(xml) {
+        return extended(xml, workbook, cancel);
+    }
     let root = dom(xml).ok_or("图表的 XML 读不懂")?;
     let got = full(&root).map_err(|_| "图表的 XML 读不懂")?;
     if with_axes {
         axis_sound(&got).map_err(|_| "图表的坐标轴编号超范围、重复或配对不正确")?;
     }
-    let mut book = match workbook {
-        None => None,
-        Some(bytes) => Some(Cells {
-            book: Workbook::new(Cursor::new(bytes)).map_err(|_| "内嵌工作簿读不出来")?,
-            read: HashMap::new(),
-            bytes,
-        }),
-    };
+    let mut book = cells_of(workbook)?;
     let mut titles: Vec<&N> = vec![];
     if with_titles {
         got.root.every("title", &mut titles);
