@@ -881,14 +881,12 @@ fn plan_edit(
     if is_extended(&to) && (doc.ex || mode == EditMode::Replace) {
         return plan_extended(plan, cells, e, mode, (i, n), &to, &label);
     }
-    if doc.ex || is_extended(&to) {
-        if mode != EditMode::Replace {
-            return fail(format!(
-                "{}不能直接改成{}：用 replace 原位整换",
-                kind_label(&doc.kind),
-                kind_label(&to)
-            ));
-        }
+    if (doc.ex || is_extended(&to)) && mode != EditMode::Replace {
+        return fail(format!(
+            "{}不能直接改成{}：用 replace 原位整换",
+            kind_label(&doc.kind),
+            kind_label(&to)
+        ));
     }
     if let Some(why) = wish.only_extended() {
         return fail(why.into());
