@@ -149,6 +149,8 @@ pub(super) struct PivotPart {
     pub location: Area,
     pub pages: u32,
     pub page_cols: u32,
+    pub filters: u32,
+    across: bool,
     pub cache: Option<String>,
     /// 缓存设成了打开时刷新（刷新出多大事先不知道）。
     pub refresh: bool,
@@ -159,20 +161,38 @@ pub(super) struct PivotPart {
 impl PivotPart {
     // 两格一组的筛选字段之间、主体上面的空隙都可能写着别的内容。
     pub(super) fn occupied(&self) -> impl Iterator<Item = Area> + '_ {
-        let top = self.area().first_row;
-        std::iter::once(self.location).chain(
-            (top..self.location.first_row.saturating_sub(1)).flat_map(move |r| {
-                (0..self.page_cols.max(1)).map(move |k| {
-                    let c = self.location.first_col + 3 * k;
-                    Area {
-                        first_col: c,
-                        last_col: c + 1,
-                        first_row: r,
-                        last_row: r,
-                    }
-                })
-            }),
-        )
+        let cols = self.page_cols.max(1);
+        let rows = self.pages.max(1);
+        std::iter::once(self.location).chain((0..self.filters.min(16384)).map(move |i| {
+            let (row, col) = if self.across {
+                (i / cols, i % cols)
+            } else {
+                (i % rows, i / rows)
+            };
+            let r = self.area().first_row + row;
+            let c = self.location.first_col + col * 3;
+            Area {
+                first_col: c,
+                last_col: c + 1,
+                first_row: r,
+                last_row: r,
+            }
+        }))
+    }
+
+    pub(super) fn valid_filters(&self) -> bool {
+        let cols = self.page_cols.max(1);
+        if self.pages == 0 {
+            return self.filters == 0 && self.page_cols == 0;
+        }
+        self.filters <= 16384
+            && self.pages <= self.location.first_row.saturating_sub(2)
+            && cols <= (16386 - self.location.first_col) / 3
+            && self
+                .filters
+                .div_ceil(if self.across { cols } else { self.pages })
+                == if self.across { self.pages } else { cols }
+            && self.filters >= cols.max(self.pages)
     }
 
     pub(super) fn area(&self) -> Area {
@@ -208,7 +228,10 @@ pub(super) fn read_parts(
             let Some(location) = loc.attr("ref").and_then(parse_range) else {
                 continue;
             };
-            let num = |k: &str| loc.attr(k).and_then(|v| v.parse().ok()).unwrap_or(0);
+            let num = |k: &str| {
+                loc.attr(k)
+                    .map_or(0, |v| v.trim().parse().unwrap_or(u32::MAX))
+            };
             let cache = pkg
                 .rels(&rel.target)?
                 .into_iter()
@@ -231,6 +254,10 @@ pub(super) fn read_parts(
                 location,
                 pages: num("rowPageCount"),
                 page_cols: num("colPageCount"),
+                filters: root
+                    .child("pageFields")
+                    .map_or(0, |f| f.kids("pageField").count() as u32),
+                across: matches!(root.attr("pageOverThenDown"), Some("true" | "1")),
                 cache,
                 refresh,
             });
@@ -278,6 +305,10 @@ pub(super) fn plan_deletes(
             );
             continue;
         }
+        if !st.pivots[k].valid_filters() {
+            report.reject(it, "透视表筛选字段的数量或位置不对，不能安全清格子");
+            continue;
+        }
         if st.sheet(si)?.protected {
             report.reject(
                 it,
@@ -290,6 +321,7 @@ pub(super) fn plan_deletes(
             format!("删了透视表「{name}」，清掉了「{sheet}」{area}"),
         );
         for a in st.pivots[k].occupied() {
+            check(st.cancel)?;
             cells.push((
                 sheet.clone(),
                 a.first_col,

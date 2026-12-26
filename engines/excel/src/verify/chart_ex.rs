@@ -101,7 +101,11 @@ pub(super) fn tree(xml: &str) -> Option<X> {
     let root = root.filter(|_| stack.is_empty())?;
     // 分类和数值都计入，重复引用同一份数据时每次都要算。
     let mut left = 200_000usize;
+    let mut bytes = 32 * 1024 * 1024usize;
     for ser in series(&root) {
+        if let Some(name) = ser.at(&["tx", "txData", "v"]) {
+            bytes = bytes.checked_sub(name.text.len())?;
+        }
         let Some(data) = data_of(&root, ser) else {
             continue;
         };
@@ -112,6 +116,9 @@ pub(super) fn tree(xml: &str) -> Option<X> {
                     return None;
                 }
                 left = left.checked_sub(n.max(1))?;
+                for pt in l.all("pt") {
+                    bytes = bytes.checked_sub(pt.text.len())?;
+                }
             }
         }
     }
@@ -626,7 +633,7 @@ impl<'a> Asked<'a> {
         labels: Option<&'a Labels>,
     ) -> Asked<'a> {
         let name = |s: &SeriesSet| match (s.index, &s.name) {
-            (Some(i), _) => format!("#{i}"),
+            (Some(i), _) => format!("\0{i}"),
             (_, n) => n.clone().unwrap_or_default(),
         };
         // `excel_chart` 没写 `show` 是显示值，位置写空等于没写。
@@ -691,9 +698,18 @@ impl<'a> From<&'a EditChart> for Asked<'a> {
     }
 }
 
+/// 编号选择器以内含 XML 禁用字符的串传递，避免和字面名称 #1 混淆。
 /// 点名的是第几个：一模一样的、不分大小写的都只认唯一一个，再认 `#几`。
 pub(super) fn pick(names: &[String], want: &str) -> Result<usize> {
     let want = want.trim();
+    if let Some(index) = want.strip_prefix('\0') {
+        return index
+            .parse::<usize>()
+            .ok()
+            .filter(|i| (1..=names.len()).contains(i))
+            .map(|i| i - 1)
+            .ok_or(Error::VerifyFailed);
+    }
     for same in [
         &(|n: &str| n == want) as &dyn Fn(&str) -> bool,
         &|n: &str| n.to_lowercase() == want.to_lowercase(),
@@ -1125,6 +1141,31 @@ fn strip_dims(d: &mut X) {
     d.drop("strDim");
 }
 
+/// 下级留空不继承；上级变了就从它下面重新开始。
+pub(super) fn category_keys(lines: impl Iterator<Item = Vec<String>>) -> Vec<String> {
+    let mut prior = Vec::<String>::new();
+    let mut bytes = 32 * 1024 * 1024usize;
+    let mut keys = vec![];
+    for mut line in lines {
+        let leaf = line.len().saturating_sub(1);
+        for (level, item) in line.iter_mut().take(leaf).enumerate() {
+            if !item.is_empty() && prior.get(level) != Some(item) {
+                break;
+            }
+            if let Some(value) = prior.get(level) {
+                item.clone_from(value);
+            }
+        }
+        let Some(left) = bytes.checked_sub(line.iter().map(|v| v.len() + 1).sum::<usize>()) else {
+            return vec![];
+        };
+        bytes = left;
+        keys.push(line.join("\0"));
+        prior = line;
+    }
+    keys
+}
+
 /// 每个点从上级到下级的名字，第几次出现；没有分类的是空的。
 fn paths(data: &X) -> Option<Vec<String>> {
     let c = data.get("strDim")?;
@@ -1134,17 +1175,12 @@ fn paths(data: &X) -> Option<Vec<String>> {
     if levels.iter().any(|l| l.0 != n) {
         return None;
     }
-    Some(
-        (0..n)
-            .map(|i| {
-                levels
-                    .iter()
-                    .map(|(_, p)| p.get(&i).map_or("", String::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\0")
-            })
-            .collect(),
-    )
+    Some(category_keys((0..n).map(|i| {
+        levels
+            .iter()
+            .map(|(_, p)| p.get(&i).cloned().unwrap_or_default())
+            .collect()
+    })))
 }
 
 fn nth(names: &[String], i: usize) -> Option<(String, usize)> {
@@ -1374,20 +1410,52 @@ fn kept(before: &X, after: &X, asked: &Asked<'_>, renewed: Option<&Renewed>) -> 
         need(dx == dy)?;
     }
     // 隐藏的系列：样子不动；和看得见的共用分类格子的，分类缓存跟着换，值不许变。
-    let hidden = |r: &X| -> Vec<(X, Option<X>)> {
-        series(r)
+    fn hidden(root: &X) -> Vec<&X> {
+        series(root)
             .into_iter()
             .filter(|s| s.on("hidden") || s.attr("layoutId") == Some("paretoLine"))
-            .map(|s| {
-                let mut d = data_of(r, s).cloned();
-                if let (Some(d), Some(_)) = (&mut d, renewed) {
-                    d.drop("strDim");
-                }
-                (s.clone(), d)
-            })
             .collect()
-    };
-    need(hidden(before) == hidden(after))?;
+    }
+    let old_hidden = hidden(before);
+    let new_hidden = hidden(after);
+    need(old_hidden == new_hidden)?;
+    fn visible(root: &X) -> Option<&X> {
+        shown(root)
+            .first()
+            .and_then(|s| data_of(root, s))
+            .and_then(|d| d.get("strDim"))
+    }
+    let old_cat = visible(before);
+    for (s, t) in old_hidden.into_iter().zip(new_hidden) {
+        let (a, b) = (data_of(before, s), data_of(after, t));
+        let formula = |x: &X| x.get("f").map(|f| f.text.clone());
+        if renewed.is_some()
+            && let (Some(dx), Some(dy)) = (a, b)
+            && let Some(cat) = dx.get("strDim")
+            && formula(cat).is_some()
+            && formula(cat) == old_cat.and_then(formula)
+        {
+            let mut expected = dx.clone();
+            let live = visible(after).ok_or(Error::VerifyFailed)?;
+            need(formula(live) == formula(cat))?;
+            let target = expected.get_mut("strDim").ok_or(Error::VerifyFailed)?;
+            target.kids = live
+                .kids
+                .iter()
+                .filter(|k| matches!(k.tag.as_str(), "f" | "lvl"))
+                .cloned()
+                .collect();
+            target.kids.extend(
+                cat.kids
+                    .iter()
+                    .filter(|k| k.tag != "f" && k.tag != "lvl")
+                    .cloned(),
+            );
+            need(expected == *dy)?;
+        } else {
+            need(a == b)?;
+        }
+    }
     // 别的（底子、坐标轴、扩展）。
     for x in [&mut a, &mut b] {
         x.get_mut("chartData")
@@ -1523,7 +1591,7 @@ pub(super) fn check(
 fn unnamed<'a>(asked: &Asked<'a>, names: &[String]) -> Result<Asked<'a>> {
     let find = |want: &str| -> Result<String> {
         if let Ok(k) = pick(names, want) {
-            return Ok(format!("#{}", k + 1));
+            return Ok(format!("\0{}", k + 1));
         }
         // 请求里点的是旧名：找改成了的那个新名字。
         let new = asked
@@ -1532,7 +1600,7 @@ fn unnamed<'a>(asked: &Asked<'a>, names: &[String]) -> Result<Asked<'a>> {
             .find(|s| s.name.trim() == want.trim())
             .and_then(|s| s.rename)
             .ok_or(Error::VerifyFailed)?;
-        Ok(format!("#{}", pick(names, new)? + 1))
+        Ok(format!("\0{}", pick(names, new)? + 1))
     };
     Ok(Asked {
         title: asked.title,
@@ -1657,4 +1725,10 @@ fn wrong_level_order() {
     </c:strDim></c:data>"#;
     let a = paths(&tree(xml).unwrap()).unwrap();
     assert_ne!(a[0], a[1]);
+}
+
+#[test]
+fn carried_cache() {
+    let data=tree(r#"<c:data xmlns:c="http://schemas.microsoft.com/office/drawing/2014/chartex"><c:strDim type="cat"><c:lvl ptCount="2"><c:pt idx="1">其他</c:pt></c:lvl><c:lvl ptCount="2"><c:pt idx="0">北</c:pt></c:lvl></c:strDim></c:data>"#).unwrap();
+    assert_eq!(paths(&data).unwrap()[1], "北\0其他");
 }

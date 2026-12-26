@@ -417,7 +417,10 @@ pub(super) fn edit(
     let mut values = first.cached.then(|| first.values.clone());
     if let Some(feed) = feed {
         // Excel 自己写的图没有缓存：原来每个点叫什么照格子读。
-        let mut paths = ex::paths(&first.levels);
+        let mut paths = match ex::paths(&first.levels) {
+            Ok(p) => p,
+            Err(why) => return Ok(Err(why)),
+        };
         if paths.is_empty()
             && let Some(all) = block(cells, first.cats_ref.as_ref(), first.by_rows)?
         {
@@ -429,7 +432,10 @@ pub(super) fn edit(
                         .collect()
                 })
                 .collect();
-            paths = ex::paths(&levels);
+            paths = match ex::paths(&levels) {
+                Ok(p) => p,
+                Err(why) => return Ok(Err(why)),
+            };
         }
         let names: Vec<String> = feed.series.iter().map(|v| v.name.clone()).collect();
         let from = if by_name || !renew::several(&old.kind) {

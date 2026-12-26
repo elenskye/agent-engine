@@ -337,6 +337,14 @@ impl<'a> Package<'a> {
         {
             return Ok(hit);
         }
+        let text = self.uncached(name)?;
+        if let Some(c) = &self.cache {
+            c.borrow_mut().insert(name.into(), text.clone());
+        }
+        Ok(text)
+    }
+
+    pub(crate) fn uncached(&self, name: &str) -> Result<Option<String>> {
         let text = match self.bytes_until(name, None)? {
             Some(b) if name.to_ascii_lowercase().ends_with(".rels") => Some(for_write(
                 engine_core::office::relationship_text(&b)
@@ -346,9 +354,6 @@ impl<'a> Package<'a> {
             Some(b) => Some(for_write(String::from_utf8(b).map_err(|_| damaged())?)?),
             None => None,
         };
-        if let Some(c) = &self.cache {
-            c.borrow_mut().insert(name.into(), text.clone());
-        }
         Ok(text)
     }
 
@@ -707,6 +712,9 @@ mod tests {
             w.write_all(data).unwrap();
         }
         let source = w.finish().unwrap().into_inner().into_inner();
+        let pkg = Package::open(&source, 10000).unwrap().cached();
+        pkg.uncached("xl/a.xml").unwrap();
+        assert!(pkg.cache.unwrap().borrow().is_empty());
         let big = "<row/>".repeat(FAST_OVER / 6 + 1);
         let job = Repack {
             replaced: HashMap::from([

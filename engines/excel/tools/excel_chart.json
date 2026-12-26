@@ -87,7 +87,7 @@
                 "data": {
                   "type": "string",
                   "description": "如 A1:C13；首行系列名，首列分类",
-                  "details": "区域，如 A1:C13 或 表!A1:C13。默认首行系列名、首列分类；series_in=rows 时反过来；散点 x 全为数。waterfall、funnel：一列分类加一列数；sunburst、treemap：几列分类（上级在左，重复的可以空着）加最后一列非负的权重；histogram：一列原始数；pareto：一列原始数，或分类加数；box_whisker：每列一组数，第一列可以是分类。第一行都是名字。"
+                  "details": "区域，如 A1:C13 或 表!A1:C13。默认首行系列名、首列分类；series_in=rows 时反过来；散点 x 全为数。waterfall、funnel：一列分类加一列数；sunburst、treemap：几列分类（上级在左，上级留空沿用同组上一项）加最后一列非负的权重；histogram：一列原始数；pareto：一列原始数，或分类加数；box_whisker：每列一组数，第一列可以是分类。第一行都是名字。"
                 },
                 "title": {
                   "type": "string",

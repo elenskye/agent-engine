@@ -1459,12 +1459,15 @@ fn open_sheet<'a>(
 }
 
 /// 图表的字符串缓存可能是按格子的数字格式显示的。一次读出有非 General 格式的格子。
-pub(super) fn non_general_cells(bytes: &[u8], sheet: &str) -> Result<HashSet<(u32, u32)>> {
+pub(super) fn chart_formats(
+    bytes: &[u8],
+    sheet: &str,
+) -> Result<HashMap<(u32, u32), crate::value::NumKind>> {
     let book = Book::open(bytes, 500 * 1024 * 1024)?;
     let i = book.find(sheet).ok_or(Error::VerifyFailed)?;
     let s = book.sheet(i)?;
     let Some(styles) = book.styles()? else {
-        return Ok(HashSet::new());
+        return Ok(HashMap::new());
     };
     Ok(s.cells
         .iter()
@@ -1487,7 +1490,11 @@ pub(super) fn non_general_cells(bytes: &[u8], sheet: &str) -> Result<HashSet<(u3
                 .fmts
                 .get(&id)
                 .map_or(id == 0, |f| f.eq_ignore_ascii_case("General"));
-            (!general).then_some(at)
+            let kind = styles.fmts.get(&id).map_or_else(
+                || crate::value::builtin_kind(id),
+                |code| crate::value::code_kind(code),
+            );
+            (!general).then_some((at, kind))
         })
         .collect())
 }

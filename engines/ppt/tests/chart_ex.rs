@@ -393,3 +393,44 @@ fn uncached_subtotal() {
             .contains("<cx:idx val=\"1\"/>")
     );
 }
+
+#[test]
+fn inherited_point() {
+    use std::io::Write;
+    for kind in ["treemap", "sunburst"] {
+        let mut ask = add(kind);
+        ask["chart"]["data"] = json!([
+            ["区", "项目", "量"],
+            ["北", "甲", "1"],
+            ["", "其他", "2"],
+            ["南", "乙", "3"],
+            ["", "其他", "4"]
+        ]);
+        let out = run(&engine_ppt::samples::report(), json!([ask])).unwrap();
+        let mut parts = unpack(&out.bytes);
+        let key = "ppt/charts/chartEx1.xml";
+        let xml = String::from_utf8(parts[key].clone()).unwrap();
+        let xml=xml.replace("<cx:dataId ",r#"<cx:dataPt idx="1"><cx:spPr><a:solidFill><a:srgbClr val="CC0000"/></a:solidFill></cx:spPr></cx:dataPt><cx:dataId "#);
+        parts.insert(key.into(), xml.into_bytes());
+        let mut zipped = zip::ZipWriter::new(Cursor::new(vec![]));
+        for (name, b) in parts {
+            zipped
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zipped.write_all(&b).unwrap();
+        }
+        let src = zipped.finish().unwrap().into_inner();
+        let doc = Document::open(src.clone(), &Open::default()).unwrap();
+        let (el, _) = graph(&doc, 4);
+        let data = json!([
+            ["区", "项目", "量"],
+            ["南", "乙", "3"],
+            ["", "其他", "4"],
+            ["北", "甲", "1"],
+            ["", "其他", "2"]
+        ]);
+        let out=run(&src,json!([{"action":"set_data","page":4,"id":el.id.to_string(),"expect":el.name,"chart":{"data":data}}])).unwrap();
+        let xml = String::from_utf8(unpack(&out.bytes)[key].clone()).unwrap();
+        assert!(xml.contains(r#"<cx:dataPt idx="3""#));
+    }
+}

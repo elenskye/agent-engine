@@ -1547,10 +1547,16 @@ fn write(
         let path = pkg.workbook_path()?;
         let xml = pkg.read(&path)?.ok_or_else(damaged)?;
         let root = crate::xml::patch::parse(&xml).ok_or_else(damaged)?;
-        let removed: std::collections::HashSet<_> = deletes
+        let mut removed: std::collections::HashSet<_> = deletes
             .iter()
             .map(|&(i, j)| plan.all[i].items[j].part.as_str())
             .collect();
+        for c in changes {
+            let p = &plan.all[c.sheet].items[c.chart];
+            if p.doc.ex != c.ex.is_some() {
+                removed.insert(p.part.as_str());
+            }
+        }
         for name in &pkg.names {
             if removed.contains(name.as_str()) {
                 continue;
@@ -1563,10 +1569,16 @@ fn write(
             if low == path.to_lowercase() || !low.ends_with(".xml") && !low.ends_with(".vml") {
                 continue;
             }
-            let Some(text) = pkg.read(name)? else {
-                continue;
+            let text;
+            let content = if let Some(current) = b.modified.get(name) {
+                current
+            } else {
+                let Some(original) = pkg.uncached(name)? else {
+                    continue;
+                };
+                text = original;
+                &text
             };
-            let content = b.modified.get(name).unwrap_or(&text);
             let decoded = quick_xml::escape::unescape(content)
                 .map_err(|_| damaged())?
                 .to_lowercase();
@@ -1626,4 +1638,74 @@ fn new_chart(
         }
     }
     b.link(t, ty, &part)
+}
+
+#[test]
+fn sibling_text() {
+    use crate::Open;
+    use crate::chart::{EditMode, chart, chart_with};
+    use crate::edit::{NewSheet, create};
+    use crate::pkg::{Package, Repack, repack};
+    use serde_json::json;
+    use std::collections::HashMap;
+    let open = Open::new("表.xlsx");
+    let book = create(
+        &[NewSheet {
+            name: "表".into(),
+            rows: vec![
+                vec!["项".into(), "量".into()],
+                vec!["甲".into(), "1".into()],
+                vec!["乙".into(), "2".into()],
+            ],
+        }],
+        None,
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    let add =
+        serde_json::from_value(json!({"add":[{"sheet":"表","type":"funnel","data":"A1:B3"}]}))
+            .unwrap();
+    let one = chart(&book, &open, &add).unwrap().bytes.unwrap();
+    let part = "xl/drawings/drawing1.xml";
+    let xml = Package::open(&one, open.limits.max_part)
+        .unwrap()
+        .read(part)
+        .unwrap()
+        .unwrap();
+    let xml=xml.replace("</xdr:wsDr>",r#"<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="100" cy="100"/><xdr:sp><xdr:txBody><a:p><a:r><a:t>safe</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>"#);
+    let src = repack(
+        &one,
+        Repack {
+            replaced: HashMap::from([(part.to_string(), xml)]),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let ask = serde_json::from_value(
+        json!({"edit":[{"sheet":"表","chart":1,"type":"waterfall","data":"A1:B3"}]}),
+    )
+    .unwrap();
+    let modes = [EditMode::Replace];
+    let out = chart_with(&src, &open, &ask, &modes)
+        .unwrap()
+        .bytes
+        .unwrap();
+    let xml = Package::open(&out, open.limits.max_part)
+        .unwrap()
+        .read(part)
+        .unwrap()
+        .unwrap();
+    assert!(xml.contains("safe"));
+    let bad = repack(
+        &out,
+        Repack {
+            replaced: HashMap::from([(part.to_string(), xml.replace("safe", "bad"))]),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(crate::verify::charts_with(&src, &bad, &ask, &open, &modes).is_err());
 }

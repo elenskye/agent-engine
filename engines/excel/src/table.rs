@@ -270,7 +270,7 @@ pub(crate) fn pivots_after(
         {
             let mut a = q.area;
             if q.pages > 0 {
-                a.first_row = a.first_row.saturating_sub(q.pages + 1).max(1);
+                a.first_row = a.first_row.saturating_sub(q.pages.saturating_add(1)).max(1);
                 a.last_col = a.last_col.max(a.first_col + 1);
             }
             let sheet = after.sheet(&q.sheet)?;

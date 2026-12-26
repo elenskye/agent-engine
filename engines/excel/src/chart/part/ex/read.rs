@@ -327,6 +327,7 @@ pub(crate) fn doc(xml: &str, resolve: Resolve<'_>) -> Plain<Doc> {
         })
     };
     let mut budget = super::super::info::MAX_TOTAL;
+    let mut bytes = 32 * 1024 * 1024usize;
     let mut wild = false;
     for (at, s) in sers.iter().enumerate() {
         if s.attr("layoutId") == Some("paretoLine") {
@@ -337,9 +338,20 @@ pub(crate) fn doc(xml: &str, resolve: Resolve<'_>) -> Plain<Doc> {
             continue;
         }
         let data = data_of(&root, s);
+        // 同一个 dataId 每展开一次都要付字符串的代价。
+        if let Some(d) = data {
+            bytes = bytes
+                .checked_sub(d.end - d.start)
+                .ok_or("图表缓存展开超过 32 MiB")?;
+        }
         let (cat, val) = data.map_or((None, None), dims);
         wild |= val.is_none();
         let name = s.path(&["tx", "txData"]);
+        if let Some(tx) = name {
+            bytes = bytes
+                .checked_sub(tx.end - tx.start)
+                .ok_or("图表缓存展开超过 32 MiB")?;
+        }
         let lvl = val.and_then(|v| v.child("lvl"));
         let mut levels: Vec<Vec<Option<String>>> = vec![];
         if let Some(c) = cat {

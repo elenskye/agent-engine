@@ -61,23 +61,35 @@ pub(crate) struct Feed {
 
 impl Feed {
     /// 每个点从上级到下级的名字；没有分类的是空的。
-    pub fn paths(&self) -> Vec<String> {
-        self.cats.as_ref().map_or(vec![], |c| paths(&c.levels))
+    pub fn paths(&self) -> Result<Vec<String>, String> {
+        self.cats
+            .as_ref()
+            .map_or_else(|| Ok(vec![]), |c| paths(&c.levels))
     }
 }
 
-/// 几级分类（上级在前）连成每个点的路径，匹配时保留空级，用 XML 文字里不会出现的 NUL 分隔。
-pub(crate) fn paths(levels: &[Vec<Option<String>>]) -> Vec<String> {
+/// 几级分类（上级在前）连成每个点的路径，上级省略时沿用同组的值，末级空白保留，用 XML 文字里不会出现的 NUL 分隔。
+pub(crate) fn paths(levels: &[Vec<Option<String>>]) -> Result<Vec<String>, String> {
     let n = levels.iter().map(Vec::len).max().unwrap_or(0);
-    (0..n)
-        .map(|i| {
-            levels
-                .iter()
-                .map(|l| l.get(i).and_then(Option::as_deref).unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join("\0")
-        })
-        .collect()
+    let mut parents = vec![""; levels.len()];
+    let mut bytes = 32 * 1024 * 1024usize;
+    let mut result = Vec::with_capacity(n);
+    for i in 0..n {
+        for (j, level) in levels.iter().enumerate() {
+            let text = level.get(i).and_then(Option::as_deref).unwrap_or_default();
+            if j + 1 == levels.len() || !text.is_empty() && parents[j] != text {
+                parents[j] = text;
+                parents[j + 1..].fill("");
+            }
+        }
+        let size = parents.iter().map(|v| v.len() + 1).sum::<usize>();
+        let Some(left) = bytes.checked_sub(size) else {
+            return Err("分类路径展开超过 32 MiB".into());
+        };
+        bytes = left;
+        result.push(parents.join("\0"));
+    }
+    Ok(result)
 }
 
 pub(crate) fn hierarchy(kind: &str) -> bool {
@@ -468,8 +480,19 @@ fn distinct_paths() {
     let keys = paths(&[
         vec![Some("A / B".into()), Some("A".into())],
         vec![Some("C".into()), Some("B / C".into())],
-    ]);
+    ])
+    .unwrap();
     assert_ne!(keys[0], keys[1]);
     let moved = super::renew::follow(&keys, &[keys[1].clone(), keys[0].clone()]);
     assert_eq!(moved, [Some(1), Some(0)]);
+}
+
+#[test]
+fn carried_parent() {
+    let keys = paths(&[
+        vec![Some("北".into()), None, Some("南".into()), None],
+        vec![Some("其他".into()); 4],
+    ])
+    .unwrap();
+    assert_ne!(keys[1], keys[3]);
 }

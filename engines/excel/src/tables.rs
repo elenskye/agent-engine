@@ -494,8 +494,10 @@ pub(crate) fn parse_pivot(xml: &str) -> Option<PivotXml> {
 pub(crate) fn pivot_area(location: Area, pages: u32, page_cols: u32) -> Area {
     let mut a = location;
     if pages > 0 {
-        a.first_row = a.first_row.saturating_sub(pages + 1).max(1);
-        a.last_col = a.last_col.max(a.first_col + 3 * page_cols.max(1) - 2);
+        a.first_row = a.first_row.saturating_sub(pages.saturating_add(1)).max(1);
+        a.last_col = a
+            .last_col
+            .max(a.first_col + 3 * page_cols.clamp(1, 5462) - 2);
     }
     a
 }

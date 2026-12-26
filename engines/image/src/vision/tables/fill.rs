@@ -197,17 +197,45 @@ fn split(grid: &Grid, word: &Word) -> Vec<(Option<usize>, Range<usize>)> {
     }
     // 压着格线的单个字母、数字跟着它那个词走。
     while runs.len() > 1 && word.chars.len() > 2 {
-        let Some(at) = runs.iter().position(|(cell, r)| {
-            if r.len() != 1 {
-                return false;
+        let Some((at, to)) = runs.iter().enumerate().find_map(|(at, (cell, range))| {
+            if range.len() != 1 {
+                return None;
             }
-            let quad = &word.chars[r.start].1;
-            cell.is_none() || quad.iter().any(|&p| locate(p) != *cell)
+            let quad = &word.chars[range.start].1;
+            [at.checked_sub(1), Some(at + 1)]
+                .into_iter()
+                .flatten()
+                .find(|&into| {
+                    let Some((Some(target), _)) = runs.get(into) else {
+                        return false;
+                    };
+                    let other = &grid.cells[*target];
+                    let Some(index) = cell else {
+                        return quad.iter().any(|&p| away(&other.quad, p) == 0.);
+                    };
+                    let here = &grid.cells[*index];
+                    let side = if here.cols.end == other.cols.start {
+                        [1, 2]
+                    } else if here.cols.start == other.cols.end {
+                        [0, 3]
+                    } else {
+                        return false;
+                    };
+                    if here.rows.start >= other.rows.end || other.rows.start >= here.rows.end {
+                        return false;
+                    }
+                    let [a, b] = side.map(|i| here.quad[i]);
+                    let cross = |p: Point| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+                    quad.iter().any(|&p| {
+                        cross(p) * cross(center(&here.quad)) < 0. && away(&other.quad, p) == 0.
+                    })
+                })
+                .map(|to| (at, to))
         }) else {
             break;
         };
         let (_, lone) = runs.remove(at);
-        let into = if at == 0 { 0 } else { at - 1 };
+        let into = if to > at { to - 1 } else { to };
         let range = &mut runs[into].1;
         *range = range.start.min(lone.start)..range.end.max(lone.end);
         if at > 0 && at < runs.len() && runs[at].0 == runs[at - 1].0 {
@@ -430,20 +458,7 @@ impl Filled {
                 let system = slot.text.trim();
                 let agreed = system.is_empty() || same(&text, system) || {
                     // 文档识别把同一行隔壁几格的字也并了进来，拆开以后都对得上。
-                    !text.is_empty()
-                        && rest(system, &text).is_some_and(|rest| {
-                            let mut neighbors = grid
-                                .cells
-                                .iter()
-                                .zip(&read)
-                                .enumerate()
-                                .filter(|(i, (c, _))| {
-                                    *i != index && c.rows.contains(&slot.rows.start)
-                                })
-                                .flat_map(|(_, (_, r))| r.0.split_whitespace());
-                            rest.into_iter()
-                                .all(|token| neighbors.any(|other| same(other, token)))
-                        })
+                    !text.is_empty() && aligned(system, &text, index, grid, &read)
                 };
                 let only_system = text.is_empty() && !system.is_empty();
                 Cell {
@@ -543,16 +558,37 @@ fn assemble(pieces: Vec<Piece>, frame: &Frame) -> String {
     rows.join("\n")
 }
 
-/// `all` 去掉 `part` 的各段还剩哪几段；`part` 有不在里面的就是 None。
-fn rest<'a>(all: &'a str, part: &str) -> Option<Vec<&'a str>> {
-    let mut expected = part.split_whitespace().peekable();
-    let mut left = Vec::new();
-    for token in all.split_whitespace() {
-        if expected.next_if(|t| same(t, token)).is_none() {
-            left.push(token);
-        }
-    }
-    expected.next().is_none().then_some(left)
+/// 本格必须完整出现在原来的列序位置，两边按列向外核对。
+fn aligned(all: &str, part: &str, index: usize, grid: &Grid, read: &[(String, f32)]) -> bool {
+    let slot = &grid.cells[index];
+    let tokens: Vec<_> = all.split_whitespace().collect();
+    let own: Vec<_> = part.split_whitespace().collect();
+    let mut row: Vec<_> = grid
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.rows.contains(&slot.rows.start))
+        .collect();
+    row.sort_by_key(|(_, c)| c.cols.start);
+    let words = |&(i, _): &(usize, &super::grid::Slot)| read[i].0.split_whitespace();
+    let at = row.iter().position(|&(i, _)| i == index).unwrap();
+    !own.is_empty()
+        && tokens.windows(own.len()).enumerate().any(|(k, seq)| {
+            seq.iter().zip(&own).all(|(a, b)| same(a, b))
+                && tokens[..k]
+                    .iter()
+                    .rev()
+                    .zip(row[..at].iter().flat_map(words).rev())
+                    .filter(|(a, b)| same(a, b))
+                    .count()
+                    == k
+                && tokens[k + own.len()..]
+                    .iter()
+                    .zip(row[at + 1..].iter().flat_map(words))
+                    .filter(|(a, b)| same(a, b))
+                    .count()
+                    == tokens.len() - k - own.len()
+        })
 }
 
 /// 归一化以后一样：空白、全角半角、大小写、几种点和横线不算不一样。
@@ -574,18 +610,20 @@ fn same(a: &str, b: &str) -> bool {
 
 #[test]
 fn three_digits() {
+    // 顶角落在上一行的底边。
     let grid = Grid {
-        rows: 1,
+        rows: 2,
         cols: 3,
-        cells: (0..3)
+        cells: (0..6)
             .map(|i| {
-                let x = i as f64 * 20.;
+                let x = (i % 3) as f64 * 20.;
+                let y = if i < 3 { -20. } else { 0. };
                 super::grid::Slot {
-                    rows: 0..1,
-                    cols: i..i + 1,
+                    rows: i / 3..i / 3 + 1,
+                    cols: i % 3..i % 3 + 1,
                     text: (i + 1).to_string(),
                     confidence: 1.,
-                    quad: [(x, 0.), (x + 20., 0.), (x + 20., 20.), (x, 20.)],
+                    quad: [(x, y), (x + 20., y), (x + 20., y + 20.), (x, y + 20.)],
                 }
             })
             .collect(),
@@ -607,5 +645,22 @@ fn three_digits() {
 
 #[test]
 fn reversed_numbers() {
-    assert!(rest("34 12", "12 34").is_none());
+    let grid = Grid {
+        rows: 1,
+        cols: 2,
+        cells: (0..2)
+            .map(|i| super::grid::Slot {
+                rows: 0..1,
+                cols: i..i + 1,
+                text: String::new(),
+                confidence: 1.,
+                quad: [(0., 0.); 4],
+            })
+            .collect(),
+    };
+    let read = [("12".into(), 1.), ("34".into(), 1.)];
+    assert!(!aligned("34 12", "12", 0, &grid, &read));
+    assert!(!aligned("12 34 34", "12", 0, &grid, &read));
+    assert!(aligned("12 34", "12", 0, &grid, &read));
+    assert!(aligned("12 34", "34", 1, &grid, &read));
 }

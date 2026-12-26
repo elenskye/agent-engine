@@ -181,7 +181,7 @@ fn cached(holder: &N) -> std::result::Result<(usize, HashMap<usize, String>), St
 
 struct SheetCells {
     contents: Contents,
-    formatted: Option<HashSet<(u32, u32)>>,
+    formatted: Option<HashMap<(u32, u32), crate::value::NumKind>>,
 }
 
 struct Cells<'a> {
@@ -202,7 +202,7 @@ impl Cells<'_> {
             let got =
                 worksheet(&mut self.book, &name, None).map_err(|_| "工作簿读不出来".to_string())?;
             // 未能读取格式时，保守地接受 Office 的显示文字。
-            let formatted = super::format::non_general_cells(self.bytes, &name).ok();
+            let formatted = super::format::chart_formats(self.bytes, &name).ok();
             self.read.insert(
                 name.clone(),
                 SheetCells {
@@ -212,6 +212,30 @@ impl Cells<'_> {
             );
         }
         Ok(&self.read[&name])
+    }
+}
+
+/// 分类和表头用显示文字，数值缓存仍对底层数字。
+pub(super) fn category_text(cell: &Data, kind: Option<&crate::value::NumKind>) -> String {
+    use crate::value::NumKind;
+    let n = match cell {
+        Data::Float(x) => *x,
+        Data::Int(i) => *i as f64,
+        Data::DateTime(d) => d.as_f64(),
+        Data::Bool(b) => return b.to_string().to_uppercase(),
+        Data::Empty => return String::new(),
+        _ => return cell.to_string(),
+    };
+    match kind {
+        Some(NumKind::Percent) => {
+            format!("{}%", crate::value::number_text((n * 1e8).round() / 1e6))
+        }
+        Some(NumKind::Date { time_only }) => crate::Value::Date {
+            serial: n,
+            time_only: *time_only,
+        }
+        .display(),
+        _ => crate::value::number_text(n),
     }
 }
 
@@ -321,7 +345,7 @@ fn agrees(
             pts.get(&i),
             cell,
             numeric,
-            sheet.formatted.as_ref().is_none_or(|f| f.contains(&at)),
+            sheet.formatted.as_ref().is_none_or(|f| f.contains_key(&at)),
         ) {
             return Err(format!(
                 "{what}第 {} 个：图里是 {}，工作簿的 {} 是 {}",
@@ -470,25 +494,20 @@ pub(crate) fn old_categories(bytes: &[u8], reference: &str, rows: bool) -> Resul
     } else {
         (width, height)
     };
-    let mut paths = Vec::with_capacity(count as usize);
-    for i in 0..count {
-        let mut labels = vec![];
-        for k in 0..levels {
-            let at = if rows {
-                (area.first_row + k, area.first_col + i)
-            } else {
-                (area.first_row + i, area.first_col + k)
-            };
-            labels.push(
-                sheet
-                    .contents
-                    .get(&at)
-                    .map_or(String::new(), |v| v.0.to_string()),
-            );
-        }
-        paths.push(labels.join("\0"));
-    }
-    Ok(paths)
+    Ok(super::chart_ex::category_keys((0..count).map(|i| {
+        (0..levels)
+            .map(|k| {
+                let at = if rows {
+                    (area.first_row + k, area.first_col + i)
+                } else {
+                    (area.first_row + i, area.first_col + k)
+                };
+                sheet.contents.get(&at).map_or_else(String::new, |v| {
+                    category_text(&v.0, sheet.formatted.as_ref().and_then(|f| f.get(&at)))
+                })
+            })
+            .collect()
+    })))
 }
 
 fn cells_of(workbook: Option<&[u8]>) -> std::result::Result<Option<Cells<'_>>, String> {
@@ -553,7 +572,7 @@ fn extended(
                     (area.first_row + i, area.first_col + l)
                 };
                 let cell = sheet.contents.get(&at).map_or(&Data::Empty, |c| &c.0);
-                let formatted = sheet.formatted.as_ref().is_none_or(|f| f.contains(&at));
+                let formatted = sheet.formatted.as_ref().is_none_or(|f| f.contains_key(&at));
                 let point = cache.get(&(i as usize));
                 if !same_point(point, cell, d.numeric, formatted) {
                     return Err(format!(
@@ -870,6 +889,24 @@ mod tests {
         };
         let r = edit(bytes, &Open::new("图.xlsx"), &request).unwrap();
         r.bytes.unwrap_or_else(|| panic!("{:?}", r.rejected))
+    }
+
+    #[test]
+    fn embedded_percent() {
+        let bytes = create(
+            &[NewSheet {
+                name: "Sheet1".into(),
+                rows: vec![vec!["25%".into()]],
+            }],
+            None,
+        )
+        .unwrap()
+        .bytes
+        .unwrap();
+        assert_eq!(
+            old_categories(&bytes, "Sheet1!$A$1", false).unwrap(),
+            ["25%"]
+        );
     }
 
     #[test]

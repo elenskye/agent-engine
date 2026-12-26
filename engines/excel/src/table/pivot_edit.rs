@@ -1609,6 +1609,9 @@ fn one(
     let p = &st.pivots[k];
     let old_area = p.area();
     let (c0, body0) = (p.location.first_col, p.location.first_row);
+    if !p.valid_filters() {
+        stop!("筛选字段的数量或位置不对，不能安全清格子");
+    }
     let (n_old, page_cols) = (p.pages, p.page_cols);
     let n = page_nodes.len() as u32;
     let count_changed = e.filters.is_some() && page_nodes.len() != old_pages.len();

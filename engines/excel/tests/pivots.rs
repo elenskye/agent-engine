@@ -1113,3 +1113,50 @@ fn third_measure() {
     );
     assert!(verify::table(&source, &bad, &request(ask), &Open::new("表.xlsx")).is_err());
 }
+
+#[test]
+fn partial_filters() {
+    let path = "xl/pivotTables/pivotTable3.xml";
+    let src = swapped(&made(), path, r#"ref="A3""#, r#"ref="A4""#);
+    let src = swapped(
+        &src,
+        path,
+        r#"rowPageCount="1" colPageCount="1""#,
+        r#"rowPageCount="2" colPageCount="2""#,
+    );
+    let src = swapped(
+        &src,
+        path,
+        "</pageFields>",
+        r#"<pageField fld="1"/><pageField fld="2"/></pageFields>"#,
+    );
+    let src = swapped(
+        &src,
+        path,
+        r#"<pageFields count="1""#,
+        r#"<pageFields count="3""#,
+    );
+    let sheet = "xl/worksheets/sheet5.xml";
+    let src = swapped(
+        &src,
+        sheet,
+        "</sheetData>",
+        r#"<row r="2"><c r="D2"><f>3+4</f><v>7</v></c></row></sheetData>"#,
+    );
+    let ask = json!({"delete_pivots":[{"pivot":"台账"}]});
+    let (out, _) = written(&src, ask.clone());
+    assert!(part(&out, sheet).unwrap().contains("3+4"));
+    let bad = swapped(&out, sheet, "3+4", "3+5");
+    assert!(verify::table(&src, &bad, &request(ask), &Open::new("表.xlsx")).is_err());
+}
+
+#[test]
+fn oversized_filters() {
+    let src = swapped(
+        &made(),
+        "xl/pivotTables/pivotTable3.xml",
+        r#"rowPageCount="1" colPageCount="1""#,
+        r#"rowPageCount="2" colPageCount="5000""#,
+    );
+    refused(&src, json!({"delete_pivots":[{"pivot":"台账"}]}));
+}

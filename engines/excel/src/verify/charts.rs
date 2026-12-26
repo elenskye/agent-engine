@@ -328,18 +328,49 @@ pub(super) struct Obj {
     pub(super) tree: N,
 }
 
+fn version_change(chart: &str, kind: &str, old: &Zip<'_>) -> Result<bool> {
+    let (was, _, _) = chart_ex::summary(&text_at(old, chart)?)?;
+    Ok((was == "funnel") != (kind == "funnel"))
+}
+
+fn set_version(node: &mut N, rid: &str, kind: &str) {
+    if node.tag == "Choice"
+        && node
+            .at(&["graphicFrame", "graphic", "graphicData", "chart"])
+            .and_then(|c| c.attr("id"))
+            == Some(rid)
+    {
+        let version = if kind == "funnel" { "10/21" } else { "9/8" };
+        for (key, value) in &mut node.attrs {
+            if key == "Requires" {
+                *value =
+                    format!("http://schemas.microsoft.com/office/drawing/2015/{version}/chartex");
+            }
+        }
+    }
+    for child in &mut node.kids {
+        if child.tag != "Fallback" {
+            set_version(child, rid, kind);
+        }
+    }
+}
+
 impl Obj {
     /// Choice 的 Requires 是前缀列表，按解析时记下的绑定核对版本。
     fn version(&self, index: usize, kind: &str) -> Result<()> {
+        let mut ids = vec![];
+        chart_ids(&self.tree, false, &mut ids);
+        let ord = *self.ords.get(index).ok_or(Error::VerifyFailed)?;
+        let (rid, _) = ids.get(ord).ok_or(Error::VerifyFailed)?;
         let mut choices = vec![];
         self.tree.every("Choice", &mut choices);
         let choice = choices
             .into_iter()
-            .filter(|n| {
+            .find(|n| {
                 n.at(&["graphicFrame", "graphic", "graphicData", "chart"])
-                    .is_some()
+                    .and_then(|c| c.attr("id"))
+                    == Some(rid.as_str())
             })
-            .nth(index)
             .ok_or(Error::VerifyFailed)?;
         let version = if kind == "funnel" { "10/21" } else { "9/8" };
         let uri = format!("http://schemas.microsoft.com/office/drawing/2015/{version}/chartex");
@@ -732,8 +763,14 @@ enum Ask {
     Edit(EditChart),
 }
 
+#[derive(Default)]
+pub(super) struct ChartSheet {
+    values: Contents,
+    formats: HashMap<(u32, u32), crate::value::NumKind>,
+}
+
 /// 一格的字，没有的空着。
-fn word(cells: &HashMap<String, Contents>, sheet: &str, r: u32, c: u32) -> Option<String> {
+fn word(cells: &HashMap<String, ChartSheet>, sheet: &str, r: u32, c: u32) -> Option<String> {
     let at = (sheet.to_string(), c, r);
     Some(name_at(cells, &at)).filter(|t| !t.is_empty())
 }
@@ -754,7 +791,7 @@ fn ext_data(
     kind: &str,
     data: &str,
     by_rows: bool,
-    cells: &HashMap<String, Contents>,
+    cells: &HashMap<String, ChartSheet>,
 ) -> Result<ExtData> {
     let sheet = os[data_sheet(os, home, data)?].name.clone();
     let (_, range) = data.trim().rsplit_once('!').unwrap_or(("", data.trim()));
@@ -789,7 +826,7 @@ fn ext_data(
         cells
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(&sheet))
-            .and_then(|(_, m)| m.get(&(r, c)))
+            .and_then(|(_, m)| m.values.get(&(r, c)))
             .and_then(|(d, _)| match d {
                 calamine::Data::Float(x) => Some(*x),
                 calamine::Data::Int(i) => Some(*i as f64),
@@ -841,21 +878,18 @@ fn ext_data(
             .map(|&l| (1..=points).map(|p| value(l, p)).collect())
             .collect(),
         paths: (levels > 0).then(|| {
-            (1..=points)
-                .map(|p| {
-                    (0..levels)
-                        .map(|l| text(l, p).unwrap_or_default())
-                        .collect::<Vec<_>>()
-                        .join("\0")
-                })
-                .collect()
+            chart_ex::category_keys((1..=points).map(|p| {
+                (0..levels)
+                    .map(|l| text(l, p).unwrap_or_default())
+                    .collect()
+            }))
         }),
     })
 }
 
 /// 引用里每个点从上级到下级的名字（Excel 写的图没有缓存，从格子读）。
 fn paths_at(
-    cells: &HashMap<String, Contents>,
+    cells: &HashMap<String, ChartSheet>,
     reference: &str,
     by_rows: bool,
 ) -> Option<Vec<String>> {
@@ -866,22 +900,24 @@ fn paths_at(
     };
     let (a, b) = range.split_once(':').unwrap_or((range, range));
     let ((c1, r1), (c2, r2)) = (cell(a)?, cell(b)?);
-    let line = |spots: Vec<(u32, u32)>| {
-        spots
-            .into_iter()
-            .map(|(c, r)| word(cells, &sheet, r, c).unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\0")
-    };
-    Some(if by_rows {
-        (c1..=c2)
-            .map(|c| line((r1..=r2).map(|r| (c, r)).collect()))
+    let rows = r2.checked_sub(r1)?.checked_add(1)?;
+    let cols = c2.checked_sub(c1)?.checked_add(1)?;
+    if u64::from(rows) * u64::from(cols) > u64::from(crate::chart::MAX_POINTS) * 16 {
+        return None;
+    }
+    let (levels, count) = if by_rows { (rows, cols) } else { (cols, rows) };
+    Some(chart_ex::category_keys((0..count).map(|i| {
+        (0..levels)
+            .map(|l| {
+                let (c, r) = if by_rows {
+                    (c1 + i, r1 + l)
+                } else {
+                    (c1 + l, r1 + i)
+                };
+                word(cells, &sheet, r, c).unwrap_or_default()
+            })
             .collect()
-    } else {
-        (r1..=r2)
-            .map(|r| line((c1..=c2).map(|c| (c, r)).collect()))
-            .collect()
-    })
+    })))
 }
 
 impl Ext {
@@ -890,7 +926,7 @@ impl Ext {
         after: &str,
         before: Option<&str>,
         names: &HashMap<String, String>,
-        cells: &HashMap<String, Contents>,
+        cells: &HashMap<String, ChartSheet>,
     ) -> Result<()> {
         let asked = match &self.ask {
             Ask::Add(a) => chart_ex::Asked::from(a),
@@ -1055,16 +1091,17 @@ pub(super) fn anchor_node(n: &N) -> Option<&N> {
 }
 
 /// 系列名那一格的字（calamine 读的原文件）。
-fn name_at(cells: &HashMap<String, Contents>, (sheet, c, r): &NameCell) -> String {
-    let v = cells
+fn name_at(cells: &HashMap<String, ChartSheet>, (sheet, c, r): &NameCell) -> String {
+    let Some((_, tab)) = cells
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(sheet))
-        .and_then(|(_, m)| m.get(&(*r, *c)));
-    match v {
-        Some((calamine::Data::String(s), _)) => s.clone(),
-        Some((d, _)) => d.to_string(),
-        None => String::new(),
-    }
+        .find(|(name, _)| name.eq_ignore_ascii_case(sheet))
+    else {
+        return String::new();
+    };
+    let at = (*r, *c);
+    tab.values.get(&at).map_or_else(String::new, |(d, _)| {
+        super::chart_part::category_text(d, tab.formats.get(&at))
+    })
 }
 
 /// 照 data 排出的 (引用, 系列名)。
@@ -1073,7 +1110,7 @@ fn data_of(
     home: usize,
     data: &str,
     series_in: Option<&str>,
-    cells: &HashMap<String, Contents>,
+    cells: &HashMap<String, ChartSheet>,
 ) -> Result<Vec<(Refs, String)>> {
     Ok(expected_series(os, home, data, series_in.map(str::trim))?
         .into_iter()
@@ -1210,7 +1247,7 @@ pub(crate) fn charts_with(
     {
         return fail();
     }
-    let keep = request.add.len() + request.edit.iter().filter(|e| e.data.is_some()).count() > 0;
+    let keep = !request.add.is_empty() || request.edit.iter().any(|e| e.data.is_some());
     let (used_cols, cells) = same_cells(before, after, keep, cancel)?;
     let plan = Expected::of(&os, &old, request, &used_cols, &cells, cancel, modes)?;
     plan.objects_match(&os, &ns, &old, &new, &cells, cancel)?;
@@ -1229,14 +1266,14 @@ pub(super) fn same_cells(
     after: &[u8],
     keep: bool,
     cancel: Option<&Cancel>,
-) -> Result<(HashMap<String, u32>, HashMap<String, Contents>)> {
+) -> Result<(HashMap<String, u32>, HashMap<String, ChartSheet>)> {
     let mut ob = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
     let mut nb = Workbook::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
     if ob.sheets_metadata() != nb.sheets_metadata() {
         return fail();
     }
     let mut used_cols: HashMap<String, u32> = HashMap::new();
-    let mut cells: HashMap<String, Contents> = HashMap::new();
+    let mut cells: HashMap<String, ChartSheet> = HashMap::new();
     for s in ob.sheets_metadata().to_vec() {
         check(cancel)?;
         if s.typ != SheetType::WorkSheet {
@@ -1245,7 +1282,23 @@ pub(super) fn same_cells(
         let a = worksheet(&mut ob, &s.name, cancel)?;
         used_cols.insert(s.name.clone(), a.keys().map(|(_, c)| *c).max().unwrap_or(0));
         if keep {
-            cells.insert(s.name.clone(), a.clone());
+            let formats = if a.values().any(|(v, _)| {
+                matches!(
+                    v,
+                    calamine::Data::Int(_) | calamine::Data::Float(_) | calamine::Data::DateTime(_)
+                )
+            }) {
+                super::format::chart_formats(before, &s.name)?
+            } else {
+                HashMap::new()
+            };
+            cells.insert(
+                s.name.clone(),
+                ChartSheet {
+                    values: a.clone(),
+                    formats,
+                },
+            );
         }
         check_contents(a, worksheet(&mut nb, &s.name, cancel)?)?;
     }
@@ -1271,7 +1324,7 @@ impl Expected {
         old: &Zip<'_>,
         request: &ChartRequest,
         used_cols: &HashMap<String, u32>,
-        cells: &HashMap<String, Contents>,
+        cells: &HashMap<String, ChartSheet>,
         cancel: Option<&Cancel>,
         modes: &[EditMode],
     ) -> Result<Expected> {
@@ -1370,17 +1423,15 @@ impl Expected {
             if let Shape::Extended(e) = &doc
                 && old_ex
                 && e.fresh
+                && version_change(&chart, &e.kind, old)?
             {
-                let (was, _, _) = chart_ex::summary(&text_at(old, &chart)?)?;
-                if (was == "funnel") != (e.kind == "funnel") {
-                    edited_parts.insert(
-                        os[i]
-                            .drawing
-                            .as_ref()
-                            .ok_or(Error::VerifyFailed)?
-                            .to_lowercase(),
-                    );
-                }
+                edited_parts.insert(
+                    os[i]
+                        .drawing
+                        .as_ref()
+                        .ok_or(Error::VerifyFailed)?
+                        .to_lowercase(),
+                );
             }
             // 换了一类图：部件、关系、外壳都是新的，旧的可以跟着去掉。
             if old_ex != matches!(doc, Shape::Extended(_)) {
@@ -1464,7 +1515,7 @@ impl Expected {
         ns: &[Sheet],
         old: &Zip<'_>,
         new: &Zip<'_>,
-        cells: &HashMap<String, Contents>,
+        cells: &HashMap<String, ChartSheet>,
         cancel: Option<&Cancel>,
     ) -> Result<()> {
         let names = chart_names(old)?;
@@ -1487,31 +1538,51 @@ impl Expected {
                         if o.anchors != g.anchors || left.len() != g.charts.len() {
                             return fail();
                         }
-                        // 删了组合里的图：剩下的（组合的 grpSpPr、别的成员）一字不差。
-                        if let Some((tree, _)) = cut
-                            && flat(tree) != flat(&g.tree)
-                        {
-                            return fail();
-                        }
-                        // 换了一类图的：除了图的外壳，这个东西别的一字不差。
+                        // 在删过成员的树上只放行换壳、兼容声明的必要改动。
                         let swapped = |k: usize| {
                             docs.get(&k).is_some_and(|d| {
                                 matches!(d, Shape::Extended(_)) != o.charts[k].0.starts_with("ex:")
                             })
                         };
-                        let shell = |k: usize| {
-                            swapped(k) || matches!(docs.get(&k),Some(Shape::Extended(w)) if w.fresh)
-                        };
-                        if cut.is_none() && (0..o.charts.len()).any(shell) {
-                            let which = |k: usize| shell(k).then_some(o.ords[k]);
-                            let gone: Vec<usize> = (0..o.charts.len()).filter_map(which).collect();
-                            if flat(&blanked(&o.tree, &gone, &mut 0))
-                                != flat(&blanked(&g.tree, &gone, &mut 0))
-                            {
+
+                        {
+                            let gone: Vec<_> = left
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, (k, _))| swapped(*k))
+                                .map(|(j, _)| g.ords[j])
+                                .collect();
+                            let mut expected = std::borrow::Cow::Borrowed(
+                                cut.as_ref().map_or(&o.tree, |(trimmed, _)| trimmed),
+                            );
+                            for (&k, doc) in docs {
+                                if let Shape::Extended(w) = doc
+                                    && w.fresh
+                                    && !swapped(k)
+                                    && version_change(&o.charts[k].0, &w.kind, old)?
+                                {
+                                    let mut ids = vec![];
+                                    chart_ids(&o.tree, false, &mut ids);
+                                    let (id, _) = ids
+                                        .get(*o.ords.get(k).ok_or(Error::VerifyFailed)?)
+                                        .ok_or(Error::VerifyFailed)?;
+                                    set_version(expected.to_mut(), id, &w.kind);
+                                }
+                            }
+                            let compare = |tree: &N| {
+                                if gone.is_empty() {
+                                    flat(tree)
+                                } else {
+                                    flat(&blanked(tree, &gone, &mut 0))
+                                }
+                            };
+                            if compare(&expected) != compare(&g.tree) {
                                 return fail();
                             }
                         }
-                        for ((k, (oc, og)), (gc, gg)) in left.into_iter().zip(&g.charts) {
+                        for (position, ((k, (oc, og)), (gc, gg))) in
+                            left.into_iter().zip(&g.charts).enumerate()
+                        {
                             if og != gg || (oc != gc) != swapped(k) {
                                 return fail();
                             }
@@ -1523,7 +1594,7 @@ impl Expected {
                                         return fail();
                                     }
                                     if want.fresh {
-                                        g.version(g.ords[k], &want.kind)?;
+                                        g.version(position, &want.kind)?;
                                     }
                                     let nx = text_at(new, gc)?;
                                     let ox = match swapped(k) {
@@ -2275,5 +2346,9 @@ mod tests {
             strip_drawing("<worksheet><x:drawing r:id=\"rId9\"/></worksheet>"),
             "<worksheet></worksheet>"
         );
+    }
+    #[test]
+    fn huge_reference() {
+        assert!(paths_at(&HashMap::new(), "Sheet1!$A$1:$Z$30000", false).is_none());
     }
 }

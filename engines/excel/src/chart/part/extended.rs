@@ -223,7 +223,7 @@ pub(super) fn set_data(
     };
     let feed = data.feed(&grid);
     let first = &doc.series[0];
-    let mut old = ex::paths(&first.levels);
+    let mut old = ex::paths(&first.levels)?;
     if old.is_empty()
         && let (Some(bytes), Some(p)) = (workbook, &place)
         && p.grid.levels > 0
@@ -250,7 +250,7 @@ pub(super) fn set_data(
             }
             levels.push(level);
         }
-        old = ex::paths(&levels);
+        old = ex::paths(&levels)?;
     }
     let reset = subtotals.is_some();
     let mut out = renew::refed(xml, &doc, &old, &feed, &from, reset, &mut notes)?;

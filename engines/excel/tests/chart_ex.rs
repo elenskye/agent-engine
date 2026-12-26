@@ -1049,3 +1049,114 @@ fn missing_categories() {
     .unwrap();
     assert!(set_data(&xml, None, &data, None).is_err());
 }
+
+#[test]
+fn native_column() {
+    tool(
+        &native(),
+        json!([{"action":"replace","sheet":"数 据","id":1,"chart":{"type":"column","data":"A1:B6"}}]),
+    );
+}
+
+#[test]
+fn numbered_box() {
+    let src = swap(&book(), "xl/worksheets/sheet1.xml", "乙", "#1");
+    done(
+        &src,
+        json!({"add":[{"sheet":"数 据","type":"box_whisker","data":"J1:L6","series":[{"index":1,"rename":"North"}]}]}),
+    );
+}
+
+#[test]
+fn percent_title() {
+    let sheet = "xl/worksheets/sheet1.xml";
+    let xml = part(&book(), sheet);
+    let at = xml.find("<c r=\"B1\"").unwrap();
+    let src = swap(
+        &book(),
+        sheet,
+        &xml[at..at + xml[at..].find("</c>").unwrap() + 4],
+        r#"<c r="B1" s="0"><v>0.25</v></c>"#,
+    );
+    let src = swap(&src, "xl/styles.xml", r#"numFmtId="0""#, r#"numFmtId="9""#);
+    let (out, _) = done(&src, add("waterfall"));
+    assert!(part(&out, EX).contains("25%"));
+}
+
+#[test]
+fn shared_bytes() {
+    let (one, _) = done(&book(), add("waterfall"));
+    let xml = part(&one, EX).replace("期初", &"x".repeat(1024 * 1024));
+    let series = &xml[xml.find("<cx:series ").unwrap()..xml.find("</cx:series>").unwrap() + 12];
+    assert!(engine_excel::chart::part::read(&xml.replace(series, &series.repeat(36))).is_err());
+}
+
+#[test]
+fn paired_choices() {
+    let draw = "xl/drawings/drawing1.xml";
+    for kind in ["waterfall", "column"] {
+        let (src, _) = done(
+            &book(),
+            json!({"add":[{"sheet":"数 据","type":kind,"data":"A1:B6"},{"sheet":"数 据","type":"waterfall","data":"A1:B6"}]}),
+        );
+        let mut xml = part(&src, draw);
+        let first = xml
+            .find(if kind == "column" {
+                "<xdr:graphicFrame"
+            } else {
+                "<mc:AlternateContent"
+            })
+            .unwrap();
+        let end = xml.rfind("</mc:AlternateContent>").unwrap() + 22;
+        let second = xml.rfind("<mc:AlternateContent").unwrap();
+        let frames = format!(
+            "<xdr:grpSp><xdr:nvGrpSpPr/><xdr:grpSpPr/>{}{}</xdr:grpSp>",
+            &xml[first..xml.find("<xdr:clientData").unwrap()],
+            &xml[second..end]
+        );
+        xml.replace_range(first..end, &frames);
+        let src = with_part(&src, draw, &xml);
+        let mut edits = json!([{"action":"replace","sheet":"数 据","id":2,"chart":{"type":"treemap","data":"D1:F6"}}]);
+        if kind == "waterfall" {
+            edits
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"action":"delete","sheet":"数 据","id":1}));
+        }
+        tool(&src, edits);
+    }
+}
+
+#[test]
+fn hidden_categories() {
+    let (one, _) = done(
+        &book(),
+        json!({"add":[{"sheet":"数 据","type":"box_whisker","data":"J1:L6"}]}),
+    );
+    let xml = part(&one, EX);
+    let at = xml.rfind("<cx:series ").unwrap();
+    let src = with_part(
+        &one,
+        EX,
+        &format!(
+            "{}{}",
+            &xml[..at],
+            xml[at..].replacen("<cx:series ", r#"<cx:series hidden="1" "#, 1)
+        ),
+    );
+    let xml = part(&src, EX);
+    let at = xml.rfind("<cx:data ").unwrap();
+    let src = with_part(
+        &src,
+        EX,
+        &format!(
+            "{}{}",
+            &xml[..at],
+            xml[at..].replace("$J$", "$D$").replace("$L$", "$F$")
+        ),
+    );
+    let ask = json!({"edit":[{"sheet":"数 据","chart":1,"data":"J1:K6"}]});
+    let (out, _) = done(&src, ask.clone());
+    let bad = swap(&out, EX, "$D$", "$E$");
+    assert!(verify::charts(&src, &bad, &req(ask), &open()).is_err());
+}

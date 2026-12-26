@@ -218,7 +218,7 @@ pub(crate) fn refed(
         return Err("图里几个系列共用一份数据，不能只换数据：用 replace 整张重做".into());
     }
 
-    let paths = feed.paths();
+    let paths = feed.paths()?;
     if old.is_empty() || paths.is_empty() {
         let anchored = olds.iter().any(|(s, _)| {
             s.child("dataPt").is_some()

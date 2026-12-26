@@ -29,33 +29,60 @@ pub(super) struct Found {
     pub location: Area,
     pub pages: u32,
     pub page_cols: u32,
+    filters: usize,
+    across: bool,
     pub cache: Option<String>,
 }
 
 impl Found {
-    fn occupied(&self) -> Vec<Area> {
+    fn occupied(&self) -> Result<Vec<Area>> {
         let mut areas = vec![self.location];
-        for row in 0..self.pages.min(self.location.first_row.saturating_sub(2)) {
-            let r = self.location.first_row - 2 - row;
-            for k in 0..self.page_cols.max(1) {
-                let c = self.location.first_col + k * 3;
+        let mut left = self.filters;
+        let cols = self.page_cols.max(1);
+        if left > 16384
+            || self.pages > self.location.first_row.saturating_sub(2)
+            || cols > 5461
+            || self.pages.max(cols) > left as u32 && (self.pages != 0 || self.page_cols != 0)
+        {
+            return fail();
+        }
+        for i in 0..if self.across { self.pages } else { cols } {
+            for j in 0..if self.across { cols } else { self.pages } {
+                if left == 0 {
+                    break;
+                }
+                let (r, c) = if self.across { (i, j) } else { (j, i) };
+                let row = self.location.first_row - 1 - self.pages + r;
+                let col = self.location.first_col + 3 * c;
+                if col >= 16384 {
+                    return fail();
+                }
                 areas.push(Area {
-                    first_row: r,
-                    last_row: r,
-                    first_col: c,
-                    last_col: c + 1,
+                    first_row: row,
+                    last_row: row,
+                    first_col: col,
+                    last_col: col + 1,
                 });
+                left -= 1;
             }
         }
-        areas
+        if left != 0 {
+            return fail();
+        }
+        Ok(areas)
     }
 
     /// 占的地方：`location` 加上面的筛选那几行（中间空一行），几列筛选时往右到最后一个值。
     pub(super) fn area(&self) -> Area {
         let mut a = self.location;
         if self.pages > 0 {
-            a.first_row = a.first_row.saturating_sub(self.pages + 1).max(1);
-            a.last_col = a.last_col.max(a.first_col + 3 * self.page_cols.max(1) - 2);
+            a.first_row = a
+                .first_row
+                .saturating_sub(self.pages.saturating_add(1))
+                .max(1);
+            a.last_col = a
+                .last_col
+                .max(a.first_col + 3 * self.page_cols.clamp(1, 5462) - 2);
         }
         a
     }
@@ -89,7 +116,10 @@ pub(super) fn found(zip: &Zip<'_>) -> Result<Vec<Found>> {
             let root = dom(&xml).ok_or(Error::VerifyFailed)?;
             let loc = root.get("location").ok_or(Error::VerifyFailed)?;
             let location = loc.attr("ref").and_then(range).ok_or(Error::VerifyFailed)?;
-            let num = |k: &str| loc.attr(k).and_then(|v| v.parse().ok()).unwrap_or(0);
+            let num = |k: &str| {
+                loc.attr(k)
+                    .map_or(0, |v| v.trim().parse().unwrap_or(u32::MAX))
+            };
             let cache = zip
                 .rels(&r.target)?
                 .into_iter()
@@ -102,6 +132,10 @@ pub(super) fn found(zip: &Zip<'_>) -> Result<Vec<Found>> {
                 location,
                 pages: num("rowPageCount"),
                 page_cols: num("colPageCount"),
+                filters: root.get("pageFields").map_or(0, |list| {
+                    list.kids.iter().filter(|k| k.tag == "pageField").count()
+                }),
+                across: matches!(root.attr("pageOverThenDown"), Some("1" | "true")),
                 cache,
             });
         }
@@ -195,7 +229,7 @@ impl Expect {
             gone.push(k);
             cleared.extend(
                 olds[k]
-                    .occupied()
+                    .occupied()?
                     .into_iter()
                     .map(|area| (olds[k].sheet.to_lowercase(), area)),
             );
@@ -223,7 +257,7 @@ impl Expect {
             if reshaped {
                 cleared.extend(
                     olds[k]
-                        .occupied()
+                        .occupied()?
                         .into_iter()
                         .map(|area| (olds[k].sheet.to_lowercase(), area)),
                 );
@@ -665,12 +699,13 @@ pub(super) fn check_table(
             .iter()
             .find(|(n, _)| same(n, &o.sheet))
             .and_then(|(_, r)| r.as_ref().map(|r| r.target.clone()));
+        let areas = o.occupied()?;
         if let Some(xml) = match part {
             Some(p) => b.text(&p)?,
             None => None,
         } && pivot_formats(&xml)
             .iter()
-            .any(|a| o.occupied().iter().any(|b| meets(*a, *b)))
+            .any(|a| areas.iter().any(|b| meets(*a, *b)))
         {
             return fail();
         }
