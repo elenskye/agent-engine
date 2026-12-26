@@ -230,3 +230,52 @@ pub(crate) fn content_type<'a>(types: &'a El, part: &str) -> Option<&'a str> {
         })?
         .attr("ContentType")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 迁到 `engine_core::opc` 之前的行为：越过包根就算指空。
+    #[test]
+    fn targets_resolve_from_their_owner() {
+        for (owner, target, want) in [
+            ("", "xl/a.xml", Some("xl/a.xml")),
+            ("a/b.xml", "/x/./y", Some("x/y")),
+            ("a/b.xml", "../x", Some("x")),
+            ("a/b.xml", "../../x", None),
+            ("a/b.xml", "/../x", None),
+            ("a/b.xml", "c//d", Some("a/c/d")),
+            ("a/b.xml", "c%20d", Some("a/c%20d")),
+            ("a/b.xml", "x#p", Some("a/x#p")),
+            ("a/b.xml", "#p", Some("a/#p")),
+        ] {
+            assert_eq!(resolve(owner, target).as_deref(), want, "{owner} {target}");
+        }
+        assert_eq!(rels_part(""), "_rels/.rels");
+        assert_eq!(rels_part("a"), "_rels/a.rels");
+        assert_eq!(rels_part("d/a"), "d/_rels/a.rels");
+    }
+
+    #[test]
+    fn entries_are_found_by_name_then_unescaped() {
+        let names = ["a/c%20d", "a/c d", "a/e f", "a/中.xml", "a/%20", "a/up/x"];
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in names {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        let package = Package::new(bytes.into(), Limits::default()).unwrap();
+        for (name, want) in [
+            ("a/c%20d", Some("a/c%20d")),
+            ("A/E%20F", Some("a/e f")),
+            ("a/%E4%B8%AD.xml", Some("a/中.xml")),
+            ("a/%2520", Some("a/%20")),
+            ("a/%GG", None),
+            ("a/%E4", None),
+            ("a%2Fup%2Fx", Some("a/up/x")),
+        ] {
+            assert_eq!(package.actual(name).as_deref(), want, "{name}");
+        }
+    }
+}

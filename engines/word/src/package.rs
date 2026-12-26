@@ -307,3 +307,35 @@ pub fn story_parts(pkg: &Package) -> Vec<String> {
     parts.dedup();
     parts
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::patch::{relative_target, rels_path, resolve_target, source_of_rels};
+
+    /// 迁到 `engine_core::opc` 之前的行为：多余的 `..` 停在包根，不解百分号；关系文件反查收不标准的名字。
+    #[test]
+    fn odd_targets() {
+        for (source, target, want) in [
+            ("", "xl/a.xml", "xl/a.xml"),
+            ("a/b.xml", "/x/./y", "x/y"),
+            ("a/b.xml", "../x", "x"),
+            ("a/b.xml", "../../x", "x"),
+            ("a/b.xml", "c//d", "a/c/d"),
+            ("a/b.xml", "c%20d", "a/c%20d"),
+            ("a/b.xml", "x#p", "a/x#p"),
+            ("a/b.xml", "#p", "a/#p"),
+        ] {
+            assert_eq!(resolve_target(source, target), want, "{source} {target}");
+        }
+        assert_eq!(rels_path(""), "_rels/.rels");
+        assert_eq!(rels_path("a"), "_rels/a.rels");
+        assert_eq!(rels_path("d/a"), "d/_rels/a.rels");
+        assert_eq!(source_of_rels("_rels/.rels").as_deref(), Some(""));
+        assert_eq!(source_of_rels("d/_rels/a.rels").as_deref(), Some("d/a"));
+        assert_eq!(source_of_rels("x_rels/a.rels").as_deref(), Some("xa"));
+        assert_eq!(source_of_rels("d/a.rels"), None);
+        assert_eq!(relative_target("a.xml", "b.xml"), "b.xml");
+        assert_eq!(relative_target("a/b/c.xml", "a/d.xml"), "../d.xml");
+        assert_eq!(relative_target("A/b.xml", "a/c.xml"), "../a/c.xml");
+    }
+}

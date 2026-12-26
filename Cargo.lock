@@ -690,6 +690,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-script",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

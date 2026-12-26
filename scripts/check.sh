@@ -45,6 +45,7 @@ check() {
       run engine-core encoding
       run engine-core clean
       run engine-core regex
+      run engine-core opc
       ;;
     pdf)
       run engine-pdf ""

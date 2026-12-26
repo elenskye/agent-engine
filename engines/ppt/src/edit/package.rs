@@ -544,3 +544,6 @@ fn rels_xml(rels: &[Rel]) -> Vec<u8> {
     let rels: String = rels.iter().map(|r| rel_xml(r, "", "")).collect();
     format!("{DECL}<Relationships xmlns=\"{NS}/relationships\">{rels}</Relationships>").into_bytes()
 }
+
+#[cfg(test)]
+mod tests;

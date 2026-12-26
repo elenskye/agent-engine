@@ -149,3 +149,56 @@ fn missing_and_non_utf8_parts() {
         "文件损坏：word/bad.xml 读不出来"
     );
 }
+
+fn digest(bytes: &[u8]) -> (usize, u64) {
+    let hash = |h: u64, b: &u8| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+    (bytes.len(), bytes.iter().fold(0xcbf2_9ce4_8422_2325, hash))
+}
+
+/// 写出的整份字节（迁到 `engine_core::opc` 之前记的摘要，不许重新生成来消差异；升 `zip` 或压缩后端时除外）。
+/// 原包不规矩但读得了：目录条目、数据描述符、额外字段、Stored 和 Deflated 混着、类型清单不在最前。
+#[test]
+fn written_bytes_stay_the_same() {
+    use std::io::Write;
+    use zip::write::{FullFileOptions, SimpleFileOptions};
+    let time = zip::DateTime::from_date_and_time(2024, 5, 6, 7, 8, 10).unwrap();
+    let parts = [
+        ("word/document.xml", "<d/>"),
+        ("[Content_Types].xml", "<Types/>"),
+        ("word/a.xml", "<a>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</a>"),
+        ("word/b.xml", "<b>bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</b>"),
+        ("word/gone.xml", "<gone/>"),
+    ];
+    let mut w = zip::ZipWriter::new_stream(Cursor::new(Vec::new()));
+    let plain = SimpleFileOptions::default().last_modified_time(time);
+    w.add_directory("word/", plain).unwrap();
+    for (i, (name, data)) in parts.iter().enumerate() {
+        let method = [
+            zip::CompressionMethod::Stored,
+            zip::CompressionMethod::Deflated,
+        ][i % 2];
+        let mut opts = FullFileOptions::default()
+            .last_modified_time(time)
+            .compression_method(method);
+        if i % 3 == 0 {
+            opts.add_extra_field(0xbeef, *b"odd", false).unwrap();
+        }
+        w.start_file(*name, opts).unwrap();
+        w.write_all(data.as_bytes()).unwrap();
+    }
+    let mut pkg = Package::read(&w.finish().unwrap().into_inner().into_inner()).unwrap();
+    let same = pkg.write().unwrap();
+    pkg.set("word/document.xml", "<d>\u{4e00}</d>".into());
+    pkg.set("word/new.xml", b"<n/>".to_vec());
+    pkg.remove("word/gone.xml");
+    let first = pkg.entries.remove(1);
+    pkg.entries.insert(0, first);
+    let edited = pkg.write().unwrap();
+    assert_eq!(
+        [digest(&same), digest(&edited)],
+        [
+            (639, 12_107_279_611_185_102_249),
+            (630, 15_437_516_417_259_858_418)
+        ]
+    );
+}

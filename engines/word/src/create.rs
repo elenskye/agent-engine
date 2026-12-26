@@ -2516,4 +2516,17 @@ mod tests {
         let e = check_note_math(&c.bytes, &["y".to_string(), "x".to_string()]).unwrap_err();
         assert!(matches!(e, Error::VerifyFailed(why) if why.contains("脚注")));
     }
+
+    #[test]
+    fn part_target_keeps_absolute_names_as_written() {
+        for (owner, target, want) in [
+            ("word/document.xml", "/x/./y", "x/./y"),
+            ("word/document.xml", "../x", "x"),
+            ("word/document.xml", "../../x", "x"),
+            ("word/document.xml", "c//d", "word/c/d"),
+            ("", "word/a.xml", "word/a.xml"),
+        ] {
+            assert_eq!(super::part_target(owner, target), want, "{owner} {target}");
+        }
+    }
 }

@@ -713,4 +713,88 @@ mod tests {
             "/xl/charts/c.xml"
         );
     }
+
+    /// 迁到 `engine_core::opc` 之前的行为：多余的 `..` 停在包根。
+    #[test]
+    fn odd_targets() {
+        for (base, target, want) in [
+            ("", "xl/a.xml", "xl/a.xml"),
+            ("a/", "/x/./y", "x/y"),
+            ("a/", "../x", "x"),
+            ("a/", "../../x", "x"),
+            ("a/", "c//d", "a/c/d"),
+            ("a/", "c%20d", "a/c%20d"),
+            ("a/", "x#p", "a/x#p"),
+            ("a/", "#p", "a/#p"),
+        ] {
+            assert_eq!(resolve(base, target), want, "{base} {target}");
+        }
+        assert_eq!(rels_of(""), "_rels/.rels");
+        assert_eq!(rels_of("a"), "_rels/a.rels");
+        assert_eq!(owner_of("_rels/a.rels").as_deref(), Some("a"));
+        assert_eq!(owner_of("x_rels/a.rels"), None);
+        assert_eq!(owner_of("d/_rels/a.xml"), None);
+        assert_eq!(relative("a.xml", "b.xml"), "b.xml");
+        assert_eq!(relative("a/b/c.xml", "a/d.xml"), "../d.xml");
+        assert_eq!(relative("A/b.xml", "a/c.xml"), "/a/c.xml");
+    }
+
+    fn digest(bytes: &[u8]) -> (usize, u64) {
+        let hash = |h: u64, b: &u8| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        (bytes.len(), bytes.iter().fold(0xcbf2_9ce4_8422_2325, hash))
+    }
+
+    /// 写出的整份字节（迁到 `engine_core::opc` 之前记的摘要，不许重新生成来消差异；升 `zip` 或压缩后端时除外）。
+    /// 原包不规矩但读得了：目录条目、数据描述符、额外字段、Stored 和 Deflated 混着、类型清单不在最前。
+    #[test]
+    fn repacked_bytes_stay_the_same() {
+        use zip::write::{FullFileOptions, SimpleFileOptions};
+        let time = zip::DateTime::from_date_and_time(2024, 5, 6, 7, 8, 10).unwrap();
+        let utf16: Vec<u8> = "\u{feff}<r/>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let parts: [(&str, &[u8]); 6] = [
+            ("xl/a.xml", b"<a/>"),
+            (CONTENT_TYPES, b"<Types/>"),
+            ("xl/_rels/a.xml.rels", &utf16),
+            ("xl/b.xml", b"<b>bbbbbbbbbbbbbbbbbbbbbbbbbbbbb</b>"),
+            ("xl/Gone.xml", b"<gone/>"),
+            ("xl/media/p.png", b"png"),
+        ];
+        let mut w = zip::ZipWriter::new_stream(Cursor::new(Vec::new()));
+        w.add_directory("xl/", SimpleFileOptions::default().last_modified_time(time))
+            .unwrap();
+        for (i, (name, data)) in parts.iter().enumerate() {
+            let method = [
+                zip::CompressionMethod::Stored,
+                zip::CompressionMethod::Deflated,
+            ][i % 2];
+            let mut opts = FullFileOptions::default()
+                .last_modified_time(time)
+                .compression_method(method);
+            if i % 3 == 0 {
+                opts.add_extra_field(0xbeef, *b"odd", false).unwrap();
+            }
+            w.start_file(*name, opts).unwrap();
+            w.write_all(data).unwrap();
+        }
+        let source = w.finish().unwrap().into_inner().into_inner();
+        let big = "<row/>".repeat(FAST_OVER / 6 + 1);
+        let job = Repack {
+            replaced: HashMap::from([
+                ("XL/a.xml".into(), "<a>\u{4e00}</a>".into()),
+                ("xl/_rels/a.xml.rels".into(), "<r>1</r>".into()),
+            ]),
+            removed: HashSet::from(["xl/gone.xml".to_string()]),
+            created: vec![
+                ("xl/new.xml".into(), NewPart::Text("<n/>".into())),
+                ("xl/copy.xml".into(), NewPart::Raw("xl/b.xml".into())),
+                ("xl/media/q.png".into(), NewPart::Bytes(b"png2".to_vec())),
+                ("xl/big.xml".into(), NewPart::Text(big)),
+            ],
+        };
+        let out = repack(&source, job, None).unwrap();
+        assert_eq!(digest(&out), (92_646, 13_529_978_017_517_728_694));
+    }
 }

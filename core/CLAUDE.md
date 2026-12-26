@@ -7,5 +7,5 @@
 - **依赖要轻**：每个引擎都带上本库的依赖。只用纯 Rust 的库，不引 HTTP、异步运行时、Mac 框架；重的放进 feature；借系统程序（`osascript`、`open`）只经 `process` 起进程。
 - **平台**：Linux 上也要能编译（`cargo check -p engine-core --target aarch64-unknown-linux-gnu --all-targets`），测试只在 Mac 上跑；`office` 不在 Mac 上报 `Unsupported`。
 - **花钱和清理归本库**：`spend` 是所有引擎的花钱规矩（门槛只在这里改，改门槛是站主的事）；`clean` 是仓库的清理程序，`scripts/clean.sh` 调它。
-- **检查**：`./scripts/check.sh core`（默认、`encoding`、`clean`、`regex` 四组）。
+- **检查**：`./scripts/check.sh core`（默认、`encoding`、`clean`、`regex`、`opc` 五组）。
 - 设计稿 `docs/design.md`，为什么 `docs/decisions.md`。
