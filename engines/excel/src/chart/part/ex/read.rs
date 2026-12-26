@@ -154,7 +154,7 @@ fn kind_of(sers: &[&El]) -> Option<&'static str> {
 }
 
 /// 按实际展开量扣除整张图的剩余点数。
-fn level(lvl: &El, xml: &str, budget: &mut usize) -> Plain<Vec<Option<String>>> {
+fn level(lvl: &El, xml: &str, budget: &mut usize, bytes: &mut usize) -> Plain<Vec<Option<String>>> {
     let idx = |point: &El| point.attr("idx")?.trim().parse::<usize>().ok();
     let said = lvl
         .attr("ptCount")
@@ -176,7 +176,11 @@ fn level(lvl: &El, xml: &str, budget: &mut usize) -> Plain<Vec<Option<String>>> 
         let slot = idx(p)
             .and_then(|i| out.get_mut(i))
             .ok_or_else(|| bad(LABEL))?;
-        *slot = Some(p.text(xml));
+        let text = p.text(xml);
+        *bytes = bytes
+            .checked_sub(text.len())
+            .ok_or("图表缓存展开超过 32 MiB")?;
+        *slot = Some(text);
     }
     Ok(out)
 }
@@ -327,7 +331,7 @@ pub(crate) fn doc(xml: &str, resolve: Resolve<'_>) -> Plain<Doc> {
         })
     };
     let mut budget = super::super::info::MAX_TOTAL;
-    let mut bytes = 32 * 1024 * 1024usize;
+    let mut bytes = crate::chart::MAX_CACHE_BYTES;
     let mut wild = false;
     for (at, s) in sers.iter().enumerate() {
         if s.attr("layoutId") == Some("paretoLine") {
@@ -339,24 +343,20 @@ pub(crate) fn doc(xml: &str, resolve: Resolve<'_>) -> Plain<Doc> {
         }
         let data = data_of(&root, s);
         // 同一个 dataId 每展开一次都要付字符串的代价。
-        if let Some(d) = data {
-            bytes = bytes
-                .checked_sub(d.end - d.start)
-                .ok_or("图表缓存展开超过 32 MiB")?;
-        }
         let (cat, val) = data.map_or((None, None), dims);
         wild |= val.is_none();
         let name = s.path(&["tx", "txData"]);
-        if let Some(tx) = name {
-            bytes = bytes
-                .checked_sub(tx.end - tx.start)
-                .ok_or("图表缓存展开超过 32 MiB")?;
-        }
+        let label = name
+            .and_then(|t| t.child("v"))
+            .map_or(String::new(), |v| v.text(xml));
+        bytes = bytes
+            .checked_sub(label.len())
+            .ok_or("图表缓存展开超过 32 MiB")?;
         let lvl = val.and_then(|v| v.child("lvl"));
         let mut levels: Vec<Vec<Option<String>>> = vec![];
         if let Some(c) = cat {
             for l in c.kids("lvl") {
-                let points = level(l, xml, &mut budget)?;
+                let points = level(l, xml, &mut budget, &mut bytes)?;
                 if levels
                     .first()
                     .is_some_and(|first| first.len() != points.len())
@@ -369,16 +369,14 @@ pub(crate) fn doc(xml: &str, resolve: Resolve<'_>) -> Plain<Doc> {
         levels.reverse();
         let mut values = vec![];
         if let Some(l) = lvl {
-            values = level(l, xml, &mut budget)?
+            values = level(l, xml, &mut budget, &mut bytes)?
                 .into_iter()
                 .map(|v| v?.trim().parse().ok())
                 .collect();
         }
         out.series.push(Series {
             at,
-            name: name
-                .and_then(|t| t.child("v"))
-                .map_or(String::new(), |v| v.text(xml)),
+            name: label,
             name_ref: reference(name.and_then(|t| t.child("f"))),
             cats_ref: reference(cat.and_then(|c| c.child("f"))),
             vals_ref: reference(val.and_then(|c| c.child("f"))),

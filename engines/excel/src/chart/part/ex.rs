@@ -72,7 +72,7 @@ impl Feed {
 pub(crate) fn paths(levels: &[Vec<Option<String>>]) -> Result<Vec<String>, String> {
     let n = levels.iter().map(Vec::len).max().unwrap_or(0);
     let mut parents = vec![""; levels.len()];
-    let mut bytes = 32 * 1024 * 1024usize;
+    let mut bytes = crate::chart::MAX_CACHE_BYTES;
     let mut result = Vec::with_capacity(n);
     for i in 0..n {
         for (j, level) in levels.iter().enumerate() {

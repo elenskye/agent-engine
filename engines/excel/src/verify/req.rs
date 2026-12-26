@@ -147,6 +147,10 @@ pub(super) fn column(item: &str, header: &[(u32, String)]) -> Option<u32> {
 
 /// 1900 年起算的序号 → `2026-10-01`（有时刻带 ` 12:30`）。1900-02-29 照 Excel 算一天。
 pub(super) fn date_text(serial: f64) -> Option<String> {
+    chart_date(serial, false)
+}
+
+pub(super) fn chart_date(serial: f64, time_only: bool) -> Option<String> {
     if !(0.0..=2_958_465.999_999).contains(&serial) {
         return None;
     }
@@ -160,7 +164,7 @@ pub(super) fn date_text(serial: f64) -> Option<String> {
         0 => format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60),
         s => format!("{:02}:{:02}:{s:02}", secs / 3600, secs % 3600 / 60),
     };
-    if day == 0 && secs != 0 {
+    if time_only || day == 0 && secs != 0 {
         return Some(time);
     }
     let date = match day {

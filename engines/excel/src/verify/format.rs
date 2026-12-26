@@ -1464,7 +1464,11 @@ pub(super) fn chart_formats(
     sheet: &str,
 ) -> Result<HashMap<(u32, u32), crate::value::NumKind>> {
     let book = Book::open(bytes, 500 * 1024 * 1024)?;
-    let i = book.find(sheet).ok_or(Error::VerifyFailed)?;
+    let i = book
+        .sheets
+        .iter()
+        .position(|(name, _, work)| *work && name == sheet)
+        .ok_or(Error::VerifyFailed)?;
     let s = book.sheet(i)?;
     let Some(styles) = book.styles()? else {
         return Ok(HashMap::new());

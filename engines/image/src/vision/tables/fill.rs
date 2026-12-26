@@ -226,9 +226,21 @@ fn split(grid: &Grid, word: &Word) -> Vec<(Option<usize>, Range<usize>)> {
                     }
                     let [a, b] = side.map(|i| here.quad[i]);
                     let cross = |p: Point| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
-                    quad.iter().any(|&p| {
-                        cross(p) * cross(center(&here.quad)) < 0. && away(&other.quad, p) == 0.
-                    })
+                    // 两个凸四边形在每条边的法线上的投影都得有正长度的重叠。
+                    let overlaps = |q: &Quad, r: &Quad| {
+                        (0..4).all(|i| {
+                            let (u, v) = (q[i], q[(i + 1) % 4]);
+                            let signed =
+                                |p: Point| (v.0 - u.0) * (p.1 - u.1) - (v.1 - u.1) * (p.0 - u.0);
+                            let inside = signed(q[(i + 2) % 4]);
+                            r.iter().any(|&p| signed(p) * inside > 0.)
+                        })
+                    };
+                    let inside = cross(center(&here.quad));
+                    quad.iter().any(|&p| cross(p) * inside < 0.)
+                        && quad.iter().any(|&p| cross(p) * inside > 0.)
+                        && overlaps(quad, &other.quad)
+                        && overlaps(&other.quad, quad)
                 })
                 .map(|to| (at, to))
         }) else {
@@ -641,6 +653,13 @@ fn three_digits() {
             .collect(),
     };
     assert_eq!(split(&grid, &word).len(), 3);
+    let mut word = word;
+    word.chars[0].1 = [(1., 0.), (7., 0.), (7., 20.), (1., 20.)];
+    word.chars[1].1 = [(8., 0.), (16., 0.), (16., 20.), (8., 20.)];
+    for (x, y, count) in [(17., -1., 1), (20., -1., 2), (17., 20., 2)] {
+        word.chars[2].1 = [(x, y), (25., y), (25., 21.), (x, 21.)];
+        assert_eq!(split(&grid, &word).len(), count);
+    }
 }
 
 #[test]

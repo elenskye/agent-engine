@@ -767,6 +767,7 @@ enum Ask {
 pub(super) struct ChartSheet {
     values: Contents,
     formats: HashMap<(u32, u32), crate::value::NumKind>,
+    date1904: bool,
 }
 
 /// 一格的字，没有的空着。
@@ -817,22 +818,36 @@ fn ext_data(
             (c1 + line, r1 + p)
         }
     };
+    let tab = cells
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(&sheet))
+        .ok_or(Error::VerifyFailed)?
+        .1;
     let text = |line: u32, p: u32| {
         let (c, r) = at(line, p);
         word(cells, &sheet, r, c)
     };
     let value = |line: u32, p: u32| {
         let (c, r) = at(line, p);
-        cells
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&sheet))
-            .and_then(|(_, m)| m.values.get(&(r, c)))
-            .and_then(|(d, _)| match d {
-                calamine::Data::Float(x) => Some(*x),
-                calamine::Data::Int(i) => Some(*i as f64),
-                calamine::Data::DateTime(t) => Some(t.as_f64()),
-                _ => None,
-            })
+        let at = (r, c);
+        let number = match &tab.values.get(&at)?.0 {
+            calamine::Data::Float(x) => *x,
+            calamine::Data::Int(i) => *i as f64,
+            calamine::Data::DateTime(t) => t.as_f64(),
+            _ => return None,
+        };
+        Some(
+            if tab.date1904
+                && matches!(
+                    tab.formats.get(&at),
+                    Some(crate::value::NumKind::Date { .. })
+                )
+            {
+                number + crate::OFFSET_1904
+            } else {
+                number
+            },
+        )
     };
     let wordy = (1..=points).any(|p| text(0, p).is_some() && value(0, p).is_none());
     let levels = match kind {
@@ -877,22 +892,25 @@ fn ext_data(
             .iter()
             .map(|&l| (1..=points).map(|p| value(l, p)).collect())
             .collect(),
-        paths: (levels > 0).then(|| {
-            chart_ex::category_keys((1..=points).map(|p| {
-                (0..levels)
-                    .map(|l| text(l, p).unwrap_or_default())
-                    .collect()
-            }))
-        }),
+        paths: (levels > 0)
+            .then(|| {
+                chart_ex::category_keys((1..=points).map(|p| {
+                    (0..levels)
+                        .map(|l| text(l, p).unwrap_or_default())
+                        .collect()
+                }))
+            })
+            .transpose()?,
     })
 }
 
 /// 引用里每个点从上级到下级的名字（Excel 写的图没有缓存，从格子读）。
+/// 引用认不出、范围太大的当没有旧分类（`None`），有单点设置时由 `kept` 拦。
 fn paths_at(
     cells: &HashMap<String, ChartSheet>,
     reference: &str,
     by_rows: bool,
-) -> Option<Vec<String>> {
+) -> Option<Result<Vec<String>>> {
     let (sheet, range) = reference.trim().rsplit_once('!')?;
     let sheet = match sheet.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
         Some(q) => q.replace("''", "'"),
@@ -1001,10 +1019,16 @@ impl Ext {
                     vec![Some(0)]
                 };
                 let paths = match chart_ex::first_cats(old)? {
-                    Some((r, by_rows, false)) => paths_at(cells, &resolve(&r), by_rows),
+                    Some((r, by_rows, false)) => {
+                        paths_at(cells, &resolve(&r), by_rows).transpose()?
+                    }
                     _ => None,
                 };
-                Some(chart_ex::Renewed { from, paths })
+                Some(chart_ex::Renewed {
+                    from,
+                    paths,
+                    names: Some(names),
+                })
             }
         };
         chart_ex::check(after, Some(old), &self.kind, &asked, renewed.as_ref())
@@ -1100,7 +1124,7 @@ fn name_at(cells: &HashMap<String, ChartSheet>, (sheet, c, r): &NameCell) -> Str
     };
     let at = (*r, *c);
     tab.values.get(&at).map_or_else(String::new, |(d, _)| {
-        super::chart_part::category_text(d, tab.formats.get(&at))
+        super::chart_part::category_text(d, tab.formats.get(&at), tab.date1904)
     })
 }
 
@@ -1165,12 +1189,11 @@ fn blanked(n: &N, gone: &[usize], seen: &mut usize) -> N {
                 continue;
             }
         }
-        out.kids
-            .push(if frame.is_some() && k.tag == "graphicFrame" {
-                k.clone()
-            } else {
-                blanked(k, gone, seen)
-            });
+        out.kids.push(if chart || k.tag == "graphicFrame" {
+            k.clone()
+        } else {
+            blanked(k, gone, seen)
+        });
     }
     out
 }
@@ -1295,6 +1318,7 @@ pub(super) fn same_cells(
             cells.insert(
                 s.name.clone(),
                 ChartSheet {
+                    date1904: ob.has_1904_epoch(),
                     values: a.clone(),
                     formats,
                 },

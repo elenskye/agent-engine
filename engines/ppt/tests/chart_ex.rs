@@ -361,7 +361,6 @@ fn replace_subtotals() {
 
 #[test]
 fn uncached_subtotal() {
-    use std::io::Write;
     let mut a = add("waterfall");
     a["chart"]["subtotals"] = json!([3]);
     let bytes = run(&engine_ppt::samples::report(), json!([a]))
@@ -375,13 +374,7 @@ fn uncached_subtotal() {
         "",
     );
     parts.insert(key.into(), xml.into_bytes());
-    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
-    for (name, b) in parts {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(&b).unwrap();
-    }
-    let bytes = zip.finish().unwrap().into_inner();
+    let bytes = pack(parts);
     let doc = Document::open(bytes.clone(), &Open::default()).unwrap();
     let (e, _) = graph(&doc, 4);
     let mut rows = data("waterfall");
@@ -432,5 +425,101 @@ fn inherited_point() {
         let out=run(&src,json!([{"action":"set_data","page":4,"id":el.id.to_string(),"expect":el.name,"chart":{"data":data}}])).unwrap();
         let xml = String::from_utf8(unpack(&out.bytes)[key].clone()).unwrap();
         assert!(xml.contains(r#"<cx:dataPt idx="3""#));
+    }
+}
+
+fn pack(parts: BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, b) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&b).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn embedded_display_cells() {
+    let mut a = add("waterfall");
+    a["chart"]["subtotals"] = json!([1]);
+    let bytes = run(&engine_ppt::samples::report(), json!([a]))
+        .unwrap()
+        .bytes;
+    let mut parts = unpack(&bytes);
+    let key = "ppt/charts/chartEx1.xml";
+    let mut xml = String::from_utf8(parts[key].clone()).unwrap();
+    xml.replace_range(
+        xml.find("<cx:lvl").unwrap()..xml.find("</cx:strDim>").unwrap(),
+        "",
+    );
+    parts.insert(key.into(), xml.into_bytes());
+    let path = parts.keys().find(|k| k.ends_with(".xlsx")).unwrap().clone();
+    let original = unpack(&parts[&path]);
+    for (fmt, value, expected) in [
+        (9, "0.125", "12.5%"),
+        (14, "44835", "2022-10-01"),
+        (20, "0.5", "12:00"),
+        (14, "1904", "2026-10-02"),
+        (0, "bool", "TRUE"),
+        (0, "error", "#DIV/0!"),
+        (0, "formula", "42"),
+        (0, "0.125", "0.125"),
+        (167, "1.25", "1.25"),
+        (20, "2", "00:00"),
+        (14, "-3", "-3"),
+    ] {
+        let mut src = original.clone();
+        if value == "1904" {
+            let wb = src.get_mut("xl/workbook.xml").unwrap();
+            *wb = String::from_utf8(wb.clone())
+                .unwrap()
+                .replace("<sheets>", r#"<workbookPr date1904="1"/><sheets>"#)
+                .into_bytes();
+        }
+        let sheet = "xl/worksheets/sheet1.xml";
+        let mut xml = String::from_utf8(src[sheet].clone()).unwrap();
+        {
+            let start = xml.find(r#"<c r="A2""#).unwrap();
+            let end = start + xml[start..].find("</c>").unwrap() + 4;
+            let body = match value {
+                "bool" => r#"t="b"><v>1</v>"#.into(),
+                "error" => r#"t="e"><v>#DIV/0!</v>"#.into(),
+                "formula" => "><f>40+2</f><v>42</v>".into(),
+                "1904" => "><v>44835</v>".into(),
+                _ => format!("><v>{value}</v>"),
+            };
+            xml.replace_range(start..end, &format!(r#"<c r="A2" s="0"{body}</c>"#));
+        }
+
+        src.insert(sheet.into(), xml.into_bytes());
+        let styles = src.get_mut("xl/styles.xml").unwrap();
+        *styles = String::from_utf8(styles.clone())
+            .unwrap()
+            .replace("<fonts ",r#"<numFmts count="1"><numFmt numFmtId="167" formatCode="000.000"/></numFmts><fonts "#)
+            .replace(r#"numFmtId="0""#, &format!(r#"numFmtId="{fmt}""#))
+            .into_bytes();
+        parts.insert(path.clone(), pack(src));
+        let bytes = pack(parts.clone());
+        let doc = Document::open(bytes.clone(), &Open::default()).unwrap();
+        let (e, _) = graph(&doc, 4);
+        let mut rows = data("waterfall");
+        rows[1][0] = json!(expected);
+        rows.as_array_mut().unwrap().swap(1, 2);
+        let result = run(
+            &bytes,
+            json!([{"action":"set_data","page":4,"id":e.id.to_string(),"expect":e.name,"chart":{"data":rows}}]),
+        );
+        if value == "formula" {
+            assert!(result.unwrap_err().reasons[0].detail.contains("公式"));
+            continue;
+        }
+        let out = result.unwrap();
+        assert!(
+            String::from_utf8(unpack(&out.bytes)[key].clone())
+                .unwrap()
+                .contains("<cx:idx val=\"1\"/>"),
+            "{value}"
+        );
     }
 }

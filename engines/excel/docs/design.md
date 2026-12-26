@@ -94,7 +94,7 @@
 
 每级缓存最多 32,000 点，整张图合计 200,000 点，按展开量计。箱线图换数据按系列名匹配时，Excel 忽略大小写，PowerPoint 区分大小写。
 
-每图展开缓存上限 32 MiB，共用数据按引用次数计。代码 `src/chart/part/ex*`，核对在 `src/verify/chart_ex.rs`；能改哪七种看清单，地图和认不出的只列出。
+缓存按分类、数值和系列名解码后的 UTF-8 字节计，共用数据按可见系列的引用次数计。缓存和补齐父级的分类路径各限 32 MiB，路径每级含一个分隔字节。代码 `src/chart/part/ex*`，核对在 `src/verify/chart_ex.rs`；能改哪七种看清单，地图和认不出的只列出。
 
 - **三个部件一起写**：图表、样式（`chartStyle`）、配色（`chartColorStyle`），缺一个 PowerPoint 打不开整份。
 - **外壳**是 `mc:AlternateContent`：`Requires` 漏斗图写 `cx2`，别的写 `cx1`；替身的 `cNvPr id` 照 Excel 写 0（写真编号会和别的重复）。删、换图时整个外壳一起动。

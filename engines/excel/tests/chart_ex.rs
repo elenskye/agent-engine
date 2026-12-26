@@ -1094,21 +1094,35 @@ fn shared_bytes() {
 #[test]
 fn paired_choices() {
     let draw = "xl/drawings/drawing1.xml";
-    for kind in ["waterfall", "column"] {
+    for (first_kind, second_kind) in [
+        ("waterfall", "waterfall"),
+        ("column", "waterfall"),
+        ("waterfall", "column"),
+    ] {
         let (src, _) = done(
             &book(),
-            json!({"add":[{"sheet":"数 据","type":kind,"data":"A1:B6"},{"sheet":"数 据","type":"waterfall","data":"A1:B6"}]}),
+            json!({"add":[{"sheet":"数 据","type":first_kind,"data":"A1:B6"},{"sheet":"数 据","type":second_kind,"data":"A1:B6"}]}),
         );
         let mut xml = part(&src, draw);
         let first = xml
-            .find(if kind == "column" {
+            .find(if first_kind == "column" {
                 "<xdr:graphicFrame"
             } else {
                 "<mc:AlternateContent"
             })
             .unwrap();
-        let end = xml.rfind("</mc:AlternateContent>").unwrap() + 22;
-        let second = xml.rfind("<mc:AlternateContent").unwrap();
+        let end = if second_kind == "column" {
+            xml.rfind("</xdr:graphicFrame>").unwrap() + 19
+        } else {
+            xml.rfind("</mc:AlternateContent>").unwrap() + 22
+        };
+        let second = xml
+            .rfind(if second_kind == "column" {
+                "<xdr:graphicFrame"
+            } else {
+                "<mc:AlternateContent"
+            })
+            .unwrap();
         let frames = format!(
             "<xdr:grpSp><xdr:nvGrpSpPr/><xdr:grpSpPr/>{}{}</xdr:grpSp>",
             &xml[first..xml.find("<xdr:clientData").unwrap()],
@@ -1117,11 +1131,14 @@ fn paired_choices() {
         xml.replace_range(first..end, &frames);
         let src = with_part(&src, draw, &xml);
         let mut edits = json!([{"action":"replace","sheet":"数 据","id":2,"chart":{"type":"treemap","data":"D1:F6"}}]);
-        if kind == "waterfall" {
+        if first_kind == second_kind {
             edits
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"action":"delete","sheet":"数 据","id":1}));
+        }
+        if second_kind == "column" {
+            edits.as_array_mut().unwrap().push(json!({"action":"replace","sheet":"数 据","id":1,"chart":{"type":"funnel","data":"A1:B6"}}));
         }
         tool(&src, edits);
     }
@@ -1159,4 +1176,156 @@ fn hidden_categories() {
     let (out, _) = done(&src, ask.clone());
     let bad = swap(&out, EX, "$D$", "$E$");
     assert!(verify::charts(&src, &bad, &req(ask), &open()).is_err());
+}
+
+#[test]
+fn shared_hidden_category_name() {
+    let (one, _) = done(
+        &book(),
+        json!({"add":[{"sheet":"数 据","type":"box_whisker","data":"J1:L6"}]}),
+    );
+    let mut xml = part(&one, EX);
+    let at = xml.rfind("<cx:series ").unwrap();
+    xml.insert_str(at + 11, " hidden=\"1\"");
+    let xml = xml.replace("'数 据'!$J$2:$J$6", "_xlchart.v1.0");
+    assert_eq!(xml.matches("_xlchart.v1.0").count(), 2);
+    let src = with_part(&one, EX, &xml);
+    let src = swap(
+        &src,
+        "xl/workbook.xml",
+        "</sheets>",
+        r#"</sheets><definedNames><definedName name="_xlchart.v1.0" hidden="1">'数 据'!$J$2:$J$6</definedName></definedNames>"#,
+    );
+    let ask = json!({"edit":[{"sheet":"数 据","chart":1,"data":"J1:K6"}]});
+    let (out, _) = done(&src, ask.clone());
+    let bad = swap(&out, EX, "$L$", "$K$");
+    assert!(verify::charts(&src, &bad, &req(ask), &open()).is_err());
+}
+
+#[test]
+fn unrelated_spaced_sheet() {
+    let src = create(
+        &[
+            NewSheet {
+                name: "数 据".into(),
+                rows: (0..6)
+                    .map(|i| vec![format!("项{i}"), i.to_string()])
+                    .collect(),
+            },
+            NewSheet {
+                name: "历史".into(),
+                rows: vec![vec!["1".into()]],
+            },
+        ],
+        None,
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    let src = swap(&src, "xl/workbook.xml", "历史", "历史 ");
+    let ask = add("waterfall");
+    done(&src, ask);
+}
+
+#[test]
+fn escaped_shared_cache() {
+    let (one, _) = done(&book(), add("waterfall"));
+    let xml = part(&one, EX).replace("期初", &"&amp;".repeat(220_000));
+    let series = &xml[xml.find("<cx:series ").unwrap()
+        ..xml.find("</cx:series>").unwrap() + "</cx:series>".len()];
+    let many = xml.replace(series, &series.repeat(32));
+    assert!(engine_excel::chart::part::read(&many).is_ok());
+    let too_big = many.replace("&amp;".repeat(220_000).as_str(), &"名".repeat(350_000));
+    assert!(engine_excel::chart::part::read(&too_big).is_err());
+}
+
+#[test]
+fn chart_display_cells() {
+    for (fmt, value, expected) in [
+        (9, "0.125", "12.5%"),
+        (14, "44835", "2022-10-01"),
+        (20, "0.5", "12:00"),
+        (14, "1904", "2026-10-02"),
+        (0, "bool", "TRUE"),
+        (0, "error", "#DIV/0!"),
+        (0, "formula", "42"),
+        (0, "0.125", "0.125"),
+        (167, "1.25", "1.25"),
+        (20, "2", "00:00"),
+        (14, "-3", "-3"),
+    ] {
+        let mut src = book();
+        if value == "1904" {
+            src = swap(
+                &src,
+                "xl/workbook.xml",
+                "<sheets>",
+                r#"<workbookPr date1904="1"/><sheets>"#,
+            );
+        }
+        let sheet = "xl/worksheets/sheet1.xml";
+        let mut xml = part(&src, sheet);
+        for addr in ["B1", "A2"] {
+            let start = xml.find(&format!(r#"<c r="{addr}""#)).unwrap();
+            let end = start + xml[start..].find("</c>").unwrap() + 4;
+            let body = match value {
+                "bool" => r#"t="b"><v>1</v>"#.into(),
+                "error" => r#"t="e"><v>#DIV/0!</v>"#.into(),
+                "formula" => "><f>40+2</f><v>42</v>".into(),
+                "1904" => "><v>44835</v>".into(),
+                _ => format!("><v>{value}</v>"),
+            };
+            xml.replace_range(start..end, &format!(r#"<c r="{addr}" s="0"{body}</c>"#));
+        }
+        let src = with_part(&src, sheet, &xml);
+        let src = swap(
+            &src,
+            "xl/styles.xml",
+            r#"numFmtId="0""#,
+            &format!(r#"numFmtId="{fmt}""#),
+        );
+        let src = if fmt == 167 {
+            swap(
+                &src,
+                "xl/styles.xml",
+                "<fonts ",
+                r#"<numFmts count="1"><numFmt numFmtId="167" formatCode="000.000"/></numFmts><fonts "#,
+            )
+        } else {
+            src
+        };
+        let ask = add("waterfall");
+        let (out, _) = done(&src, ask.clone());
+        let xml = part(&out, EX);
+        assert!(
+            xml.matches(&format!(">{expected}<")).count() >= 2,
+            "{value} {xml}"
+        );
+        let bad = with_part(
+            &out,
+            EX,
+            &xml.replacen(&format!(">{expected}<"), ">wrong<", 1),
+        );
+        assert!(verify::charts(&src, &bad, &req(ask), &open()).is_err());
+    }
+}
+
+/// 旧图的分类引用太大或已经断了：没有单点设置就照样能换数据。
+#[test]
+fn unreadable_old_categories() {
+    let source = native();
+    let plain = part(&source, EX).replace(
+        "<cx:subtotals><cx:idx val=\"4\"/></cx:subtotals>",
+        "<cx:subtotals/>",
+    );
+    let source = with_part(&source, EX, &plain);
+    let wb = part(&source, "xl/workbook.xml");
+    for area in ["'数 据'!$A$1:$XFD$1048576", "'数 据'!#REF!"] {
+        let wb = wb.replace("'数 据'!$A$2:$A$6", area);
+        assert!(wb.contains(area));
+        done(
+            &with_part(&source, "xl/workbook.xml", &wb),
+            json!({"edit": [{"sheet": "数 据", "chart": 1, "data": "A1:B6"}]}),
+        );
+    }
 }

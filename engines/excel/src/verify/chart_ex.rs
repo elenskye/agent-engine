@@ -101,24 +101,37 @@ pub(super) fn tree(xml: &str) -> Option<X> {
     let root = root.filter(|_| stack.is_empty())?;
     // 分类和数值都计入，重复引用同一份数据时每次都要算。
     let mut left = 200_000usize;
-    let mut bytes = 32 * 1024 * 1024usize;
-    for ser in series(&root) {
+    let mut bytes = crate::chart::MAX_CACHE_BYTES;
+    for ser in shown(&root) {
         if let Some(name) = ser.at(&["tx", "txData", "v"]) {
             bytes = bytes.checked_sub(name.text.len())?;
         }
         let Some(data) = data_of(&root, ser) else {
             continue;
         };
-        for dim in data.all("strDim").chain(data.all("numDim")) {
-            for l in dim.all("lvl") {
-                let n: usize = l.num("ptCount")?;
-                if n > 32_000 {
-                    return None;
-                }
-                left = left.checked_sub(n.max(1))?;
-                for pt in l.all("pt") {
-                    bytes = bytes.checked_sub(pt.text.len())?;
-                }
+        let cats = data.all("strDim").find(|x| x.attr("type") == Some("cat"));
+        let nums = data
+            .all("numDim")
+            .find(|x| matches!(x.attr("type"), Some("val" | "size")));
+        for l in cats
+            .into_iter()
+            .flat_map(|d| d.all("lvl"))
+            .chain(nums.and_then(|d| d.get("lvl")))
+        {
+            let n: usize = match l.attr("ptCount") {
+                Some(v) => v.trim().parse().ok()?,
+                None => l
+                    .all("pt")
+                    .filter_map(|p| p.num::<usize>("idx"))
+                    .max()
+                    .map_or(0, |i| i.saturating_add(1)),
+            };
+            if n > 32_000 {
+                return None;
+            }
+            left = left.checked_sub(n.max(1))?;
+            for pt in l.all("pt") {
+                bytes = bytes.checked_sub(pt.text.len())?;
             }
         }
     }
@@ -1142,9 +1155,9 @@ fn strip_dims(d: &mut X) {
 }
 
 /// 下级留空不继承；上级变了就从它下面重新开始。
-pub(super) fn category_keys(lines: impl Iterator<Item = Vec<String>>) -> Vec<String> {
+pub(super) fn category_keys(lines: impl Iterator<Item = Vec<String>>) -> Result<Vec<String>> {
     let mut prior = Vec::<String>::new();
-    let mut bytes = 32 * 1024 * 1024usize;
+    let mut bytes = crate::chart::MAX_CACHE_BYTES;
     let mut keys = vec![];
     for mut line in lines {
         let leaf = line.len().saturating_sub(1);
@@ -1157,17 +1170,17 @@ pub(super) fn category_keys(lines: impl Iterator<Item = Vec<String>>) -> Vec<Str
             }
         }
         let Some(left) = bytes.checked_sub(line.iter().map(|v| v.len() + 1).sum::<usize>()) else {
-            return vec![];
+            return fail();
         };
         bytes = left;
         keys.push(line.join("\0"));
         prior = line;
     }
-    keys
+    Ok(keys)
 }
 
 /// 每个点从上级到下级的名字，第几次出现；没有分类的是空的。
-fn paths(data: &X) -> Option<Vec<String>> {
+fn paths(data: &X) -> Option<Result<Vec<String>>> {
     let c = data.get("strDim")?;
     let mut levels = c.all("lvl").map(points).collect::<Option<Vec<_>>>()?;
     levels.reverse();
@@ -1235,7 +1248,8 @@ fn by_name(s: &mut X, names: &[String], live: &[String]) -> Result<()> {
 }
 
 /// 换了数据：新的每个系列照原来的第几个；原来每个点的分类（Excel 写的图没有缓存，由调用方从格子读）。
-pub(super) struct Renewed {
+pub(super) struct Renewed<'a> {
+    pub names: Option<&'a HashMap<String, String>>,
     pub from: Vec<Option<usize>>,
     pub paths: Option<Vec<String>>,
 }
@@ -1281,7 +1295,7 @@ fn expect_ink(n: &mut X, block: Option<&str>) -> Result<()> {
 }
 
 /// 没点名的一样没动。
-fn kept(before: &X, after: &X, asked: &Asked<'_>, renewed: Option<&Renewed>) -> Result<()> {
+fn kept(before: &X, after: &X, asked: &Asked<'_>, renewed: Option<&Renewed<'_>>) -> Result<()> {
     let mut fixed;
     let before = if before.at(&["chartData", "externalData"]).is_some() {
         fixed = before.clone();
@@ -1366,9 +1380,12 @@ fn kept(before: &X, after: &X, asked: &Asked<'_>, renewed: Option<&Renewed>) -> 
         );
         let (mut x, mut y) = (x.clone(), y.clone());
         if let Some(r) = renewed {
-            let old = r.paths.clone().or_else(|| paths(dx));
+            let old = match &r.paths {
+                Some(p) => Some(p.clone()),
+                None => paths(dx).transpose()?,
+            };
 
-            let new = paths(dy);
+            let new = paths(dy).transpose()?;
             if old.is_none() || new.is_none() {
                 let pinned = |s: &X| {
                     s.get("dataPt").is_some()
@@ -1428,7 +1445,15 @@ fn kept(before: &X, after: &X, asked: &Asked<'_>, renewed: Option<&Renewed>) -> 
     let old_cat = visible(before);
     for (s, t) in old_hidden.into_iter().zip(new_hidden) {
         let (a, b) = (data_of(before, s), data_of(after, t));
-        let formula = |x: &X| x.get("f").map(|f| f.text.clone());
+        let formula = |x: &X| {
+            x.get("f").map(|f| {
+                let raw = f.text.trim();
+                let area = renewed
+                    .and_then(|r| r.names)
+                    .and_then(|names| names.get(&raw.to_lowercase()));
+                super::charts::canon(area.map_or(raw, String::as_str))
+            })
+        };
         if renewed.is_some()
             && let (Some(dx), Some(dy)) = (a, b)
             && let Some(cat) = dx.get("strDim")
@@ -1514,7 +1539,16 @@ pub(crate) fn renewed(
     if subtotals.is_some() {
         granted(&b, &asked, &names(&b))?;
     }
-    kept(&a, &b, &asked, Some(&Renewed { from, paths }))
+    kept(
+        &a,
+        &b,
+        &asked,
+        Some(&Renewed {
+            from,
+            paths,
+            names: None,
+        }),
+    )
 }
 
 /// 名字一样的对上（重名的个数一样时照先后）；两边各剩一个的当改名。
@@ -1558,7 +1592,7 @@ pub(super) fn check(
     before: Option<&str>,
     want_kind: &str,
     asked: &Asked<'_>,
-    data: Option<&Renewed>,
+    data: Option<&Renewed<'_>>,
 ) -> Result<()> {
     let new = tree(after).ok_or(Error::VerifyFailed)?;
     if before.is_none_or(|b| sound(b).is_ok()) {
@@ -1685,10 +1719,10 @@ pub(super) fn cached(xml: &str) -> Result<Vec<Vec<Option<f64>>>> {
 /// 看得见的每个系列缓存的分类，从上级到下级连起来。
 pub(super) fn cached_paths(xml: &str) -> Result<Vec<Option<Vec<String>>>> {
     let root = tree(xml).ok_or(Error::VerifyFailed)?;
-    Ok(shown(&root)
+    shown(&root)
         .into_iter()
-        .map(|s| data_of(&root, s).and_then(paths))
-        .collect())
+        .map(|s| data_of(&root, s).and_then(paths).transpose())
+        .collect()
 }
 
 /// 第一个系列的分类：(引用, 是不是横着数, 有没有缓存)。
@@ -1723,12 +1757,51 @@ fn wrong_level_order() {
       <c:lvl ptCount="2"><c:pt idx="0">C</c:pt><c:pt idx="1">B / C</c:pt></c:lvl>
       <c:lvl ptCount="2"><c:pt idx="0">A / B</c:pt><c:pt idx="1">A</c:pt></c:lvl>
     </c:strDim></c:data>"#;
-    let a = paths(&tree(xml).unwrap()).unwrap();
+    let a = paths(&tree(xml).unwrap()).unwrap().unwrap();
     assert_ne!(a[0], a[1]);
 }
 
 #[test]
 fn carried_cache() {
     let data=tree(r#"<c:data xmlns:c="http://schemas.microsoft.com/office/drawing/2014/chartex"><c:strDim type="cat"><c:lvl ptCount="2"><c:pt idx="1">其他</c:pt></c:lvl><c:lvl ptCount="2"><c:pt idx="0">北</c:pt></c:lvl></c:strDim></c:data>"#).unwrap();
-    assert_eq!(paths(&data).unwrap()[1], "北\0其他");
+    assert_eq!(paths(&data).unwrap().unwrap()[1], "北\0其他");
+}
+
+#[test]
+fn expanded_paths_fail_closed() {
+    let xml = format!(
+        r#"<c:chartSpace xmlns:c="{CX}">
+    <c:chartData><c:data id="0"><c:strDim type="cat">
+        <c:lvl ptCount="2000"><c:pt idx="1">错</c:pt></c:lvl>
+        <c:lvl ptCount="2000"><c:pt idx="0">{}</c:pt></c:lvl>
+    </c:strDim></c:data></c:chartData>
+    <c:chart><c:plotArea><c:plotAreaRegion><c:series><c:dataId val="0"/></c:series></c:plotAreaRegion></c:plotArea></c:chart>
+    </c:chartSpace>"#,
+        "x".repeat(20000)
+    );
+    assert_eq!(
+        cached_paths(&xml.replace("2000\"", "2\"")).unwrap()[0]
+            .as_ref()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(cached_paths(&xml).is_err());
+}
+
+#[test]
+fn decoded_cache_limit() {
+    let series = r#"<c:series><c:dataId val="0"/></c:series>"#;
+    let xml = format!(
+        r#"<c:chartSpace xmlns:c="{CX}">
+        <c:chartData><c:data id="0"><c:strDim type="cat">
+        <c:lvl ptCount="1"><c:pt idx="0">{}</c:pt></c:lvl>
+        </c:strDim></c:data></c:chartData>
+        <c:chart><c:plotArea><c:plotAreaRegion>{}</c:plotAreaRegion></c:plotArea></c:chart>
+        </c:chartSpace>"#,
+        "&amp;".repeat(8192),
+        series.repeat(4096)
+    );
+    assert!(tree(&xml).is_some());
+    assert!(tree(&xml.replace("</c:pt>", "错</c:pt>")).is_none());
 }

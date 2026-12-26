@@ -30,6 +30,9 @@ pub const DEFAULT_ROWS: u32 = 15;
 pub const MAX_POINTS: u32 = 32_000;
 pub const MAX_SERIES: u32 = 255;
 
+/// 新式图表：缓存文字和分类路径分别计展开量。
+pub(crate) const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+
 fn eight() -> u32 {
     DEFAULT_COLS
 }

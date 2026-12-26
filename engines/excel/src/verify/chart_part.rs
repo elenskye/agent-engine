@@ -181,6 +181,7 @@ fn cached(holder: &N) -> std::result::Result<(usize, HashMap<usize, String>), St
 
 struct SheetCells {
     contents: Contents,
+    date1904: bool,
     formatted: Option<HashMap<(u32, u32), crate::value::NumKind>>,
 }
 
@@ -207,6 +208,7 @@ impl Cells<'_> {
                 name.clone(),
                 SheetCells {
                     contents: got,
+                    date1904: self.book.has_1904_epoch(),
                     formatted,
                 },
             );
@@ -216,7 +218,11 @@ impl Cells<'_> {
 }
 
 /// 分类和表头用显示文字，数值缓存仍对底层数字。
-pub(super) fn category_text(cell: &Data, kind: Option<&crate::value::NumKind>) -> String {
+pub(super) fn category_text(
+    cell: &Data,
+    kind: Option<&crate::value::NumKind>,
+    date1904: bool,
+) -> String {
     use crate::value::NumKind;
     let n = match cell {
         Data::Float(x) => *x,
@@ -230,11 +236,10 @@ pub(super) fn category_text(cell: &Data, kind: Option<&crate::value::NumKind>) -
         Some(NumKind::Percent) => {
             format!("{}%", crate::value::number_text((n * 1e8).round() / 1e6))
         }
-        Some(NumKind::Date { time_only }) => crate::Value::Date {
-            serial: n,
-            time_only: *time_only,
+        Some(NumKind::Date { time_only }) => {
+            let serial = if date1904 { n + crate::OFFSET_1904 } else { n };
+            super::req::chart_date(serial, *time_only).unwrap_or_else(|| crate::number_text(serial))
         }
-        .display(),
         _ => crate::value::number_text(n),
     }
 }
@@ -494,7 +499,7 @@ pub(crate) fn old_categories(bytes: &[u8], reference: &str, rows: bool) -> Resul
     } else {
         (width, height)
     };
-    Ok(super::chart_ex::category_keys((0..count).map(|i| {
+    super::chart_ex::category_keys((0..count).map(|i| {
         (0..levels)
             .map(|k| {
                 let at = if rows {
@@ -503,11 +508,15 @@ pub(crate) fn old_categories(bytes: &[u8], reference: &str, rows: bool) -> Resul
                     (area.first_row + i, area.first_col + k)
                 };
                 sheet.contents.get(&at).map_or_else(String::new, |v| {
-                    category_text(&v.0, sheet.formatted.as_ref().and_then(|f| f.get(&at)))
+                    category_text(
+                        &v.0,
+                        sheet.formatted.as_ref().and_then(|f| f.get(&at)),
+                        sheet.date1904,
+                    )
                 })
             })
             .collect()
-    })))
+    }))
 }
 
 fn cells_of(workbook: Option<&[u8]>) -> std::result::Result<Option<Cells<'_>>, String> {
@@ -889,6 +898,29 @@ mod tests {
         };
         let r = edit(bytes, &Open::new("图.xlsx"), &request).unwrap();
         r.bytes.unwrap_or_else(|| panic!("{:?}", r.rejected))
+    }
+
+    #[test]
+    fn embedded_formula_result() {
+        use std::io::{Read, Write};
+        let bytes = book();
+        let mut z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            out.start_file(f.name().unwrap(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+            if f.name().unwrap() == "xl/worksheets/sheet1.xml" {
+                let mut xml = String::new();
+                f.read_to_string(&mut xml).unwrap();
+                out.write_all(xml.replace("<v>1</v>", "<f>40+2</f><v>42</v>").as_bytes())
+                    .unwrap();
+            } else {
+                std::io::copy(&mut f, &mut out).unwrap();
+            }
+        }
+        let bytes = out.finish().unwrap().into_inner();
+        assert_eq!(old_categories(&bytes, "Sheet1!B2", false).unwrap(), ["42"]);
     }
 
     #[test]
