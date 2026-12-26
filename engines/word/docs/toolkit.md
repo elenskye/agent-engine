@@ -9,7 +9,7 @@
 - **只读**：`word_outline`、`word_read`、`word_find`、`word_math`、`word_count`、`word_pages`、`word_readback`（比两份文件）。
 - **交回新字节**（15 个，不改原文件，写回原处还是另存由 App 定）：`word_create`、`word_fill`、`word_edit`、`word_comment`、`word_revise`、`word_compare`、`word_clean`、`word_table`、`word_image`、`word_note`、`word_ref`、`word_math_edit`、`word_style`、`word_format`、`word_update`（`what: []` 不交）。
 
-都不联网、不花钱、没有账本，都在本机跑（`word_pages`、`word_update` 要几秒到几十秒），不用确认。读的三个（`word_read`、`word_outline`、`word_find`）也收 .doc、.rtf、.odt（借系统 `textutil`，只有文字）和 Pages 文稿（借 Pages 导出，约 2 秒、会开关一个 Pages 窗口，第一次要用户允许控制 Pages）；`word_pages`、`word_update` 也收 .doc、.rtf、.odt；别的只收 .docx（.docm、.dotx、.dotm 也行，交回同一种）。调用方要放进 `spawn_blocking`。
+都不花钱、没有账本，不用确认；除 `word_pages`（Word 把文档传给微软的在线服务转 PDF，标成联网，见 `decisions.md`）都不联网。`word_pages`、`word_update` 要几秒到几十秒。读的三个（`word_read`、`word_outline`、`word_find`）也收 .doc、.rtf、.odt（借系统 `textutil`，只有文字）和 Pages 文稿（借 Pages 导出，约 2 秒、会开关一个 Pages 窗口，第一次要用户允许控制 Pages）；`word_pages`、`word_update` 也收 .doc、.rtf、.odt；别的只收 .docx（.docm、.dotx、.dotm 也行，交回同一种）。调用方要放进 `spawn_blocking`。
 
 ## App 要交什么
 

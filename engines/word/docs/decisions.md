@@ -143,6 +143,7 @@
 ## 借本机 Word 和 Pages
 
 - **页图借 Word 导出 PDF 再交 engine-pdf 画**（2026-12-09），不要 PDFium；没装 Word 用快速查看。
+- **导出 PDF 走微软的在线服务，照旧用、写明白**（2026-12-26 站主定）：Word 的脚本存 PDF 照用户上次在「存储为」里选的走，默认是在线（文件里没有 Quartz、时间写 +00:00 就是在线转的），启动参数盖不住这个选项（`FUseOnlineConversionService`）；用户在 Word 里选一次「Best for printing」就改成本机转。连不上时 Word 弹「Can't export file」，按卡在对话框上报。Excel、PowerPoint 是本机转的。
 - **走 core 的槽位**（2026-12-09）：经系统「打开文件」交给 Word，沙盒不弹「授权访问」，不碰用户原路径、不退出 Word。
 - **打开前关掉提示**：Word「全部提示」时带 `updateFields` 的文档一打开就弹框，导不出来，还挡住后面的打开。
 - **`word_update` 只把结果搬回原件**（2026-12-09）：Word 存的文件把样式 id 改成英文、域代码拆开、`_Toc` 书签全部重建，整份交回会改掉用户的东西。
