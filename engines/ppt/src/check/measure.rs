@@ -9,7 +9,7 @@ use std::sync::Arc;
 /// 一磅是多少 EMU。
 pub(super) const POINT: f64 = 12700.0;
 const LINE: f64 = 1.2;
-/// 默认的制表位：一英寸。模型里没有文件自己定的。
+/// 未设制表位时每英寸一个。
 const TAB: f64 = 72.0;
 /// 浮点数加起来的误差。
 const SLACK: f64 = 0.01;
@@ -25,10 +25,16 @@ pub(crate) struct Style<'a> {
 
 /// 一行不折时多宽。
 pub(crate) fn width(text: &str, style: &Style<'_>) -> f64 {
-    wrap(&glyphs(text, style), f64::MAX, f64::MAX, style.size * LINE)
-        .iter()
-        .map(|l| l.width)
-        .sum()
+    wrap(
+        &glyphs(text, style),
+        f64::MAX,
+        f64::MAX,
+        style.size * LINE,
+        None,
+    )
+    .iter()
+    .map(|l| l.width)
+    .sum()
 }
 
 /// 一段字（不含换段）在这么宽里折成几行，至少一行。
@@ -38,6 +44,7 @@ pub(crate) fn lines(text: &str, style: &Style<'_>, available: f64) -> usize {
         available,
         available,
         style.size * LINE,
+        None,
     )
     .len()
 }
@@ -76,7 +83,8 @@ pub(crate) fn flow(body: &TextBody, available: f64, scale: Scale) -> Option<Flow
     }
     let columns = f64::from(body.columns.value.max(1));
     let available = if body.wrap.value {
-        available / columns
+        (available - (columns - 1.0) * body.column_gap.value.max(0) as f64 / POINT).max(0.0)
+            / columns
     } else {
         f64::MAX
     };
@@ -214,7 +222,13 @@ fn paragraph(para: &Para, available: f64, scale: f64) -> Option<Vec<Line>> {
                 * end_size
         };
         let indent = if rows.is_empty() { first } else { margin };
-        let mut part = wrap(segment, available - indent, available - margin, empty);
+        let mut part = wrap(
+            segment,
+            available - indent,
+            available - margin,
+            empty,
+            Some(para),
+        );
         // 空行的宽留着 0。
         let drawn = part.iter_mut().enumerate().filter(|(_, r)| r.width > 0.0);
         for (i, row) in drawn {
@@ -353,7 +367,7 @@ fn breaks_before(glyphs: &[Glyph], i: usize) -> bool {
 }
 
 /// 折行：第一行放得下 `first`，以后每行 `rest`；至少一行，没有字的那行照 `empty` 的字号算高。
-fn wrap(glyphs: &[Glyph], first: f64, rest: f64, empty: f64) -> Vec<Line> {
+fn wrap(glyphs: &[Glyph], first: f64, rest: f64, empty: f64, para: Option<&Para>) -> Vec<Line> {
     if glyphs.is_empty() {
         return vec![Line {
             width: 0.0,
@@ -376,7 +390,44 @@ fn wrap(glyphs: &[Glyph], first: f64, rest: f64, empty: f64) -> Vec<Line> {
                 cut = Some(i);
                 line = seen;
             }
-            let width = if g.c == '\t' { TAB - x % TAB } else { g.width };
+            let width = if g.c == '\t' {
+                let origin = if out.is_empty() { first } else { rest };
+                let offset =
+                    para.map_or(0., |p| p.margin_left.value as f64 / POINT) + rest - origin;
+                let pos = x + offset;
+                let interval = para
+                    .filter(|p| p.default_tab > 0)
+                    .map_or(TAB, |p| p.default_tab as f64 / POINT);
+                if let Some((stop, align)) = para.and_then(|p| {
+                    p.tabs.get(
+                        p.tabs
+                            .partition_point(|t| t.0 as f64 / POINT <= pos + SLACK),
+                    )
+                }) {
+                    let field = &glyphs[i + 1..];
+                    let field_width = if align == "l" {
+                        0.
+                    } else {
+                        field
+                            .iter()
+                            .take_while(|g| {
+                                !matches!(g.c, '\t' | '\n') && !(align == "dec" && g.c == '.')
+                            })
+                            .map(|g| g.width)
+                            .sum::<f64>()
+                    };
+                    let shift = if align == "ctr" {
+                        field_width / 2.
+                    } else {
+                        field_width
+                    };
+                    (*stop as f64 / POINT - pos - shift).max(0.)
+                } else {
+                    interval - pos.rem_euclid(interval)
+                }
+            } else {
+                g.width
+            };
             let space = matches!(g.c, ' ' | '\t');
             if !space && x + width > room && i > start {
                 let next_breaks =
@@ -442,6 +493,20 @@ mod tests {
                 element.name
             );
             total += 1;
+            if name != "grid" && text.columns.value == 1 && text.autofit.value == AutoFit::None {
+                // 用不自动缩字的框抽查体检临界值。行高是 PowerPoint 回报的实测值。
+                let frame = element.frame.as_ref().unwrap().value.height as f64 / POINT;
+                let padding = (text.insets[1].value + text.insets[3].value) as f64 / POINT;
+                if frame > 1.
+                    && height + padding > super::super::TOLERANCE * frame
+                    && height > frame
+                    && tall <= frame
+                {
+                    println!(
+                        "可能误报：{page}/{nth}，估高 {height:.1}，实高 {tall:.1}，框高 {frame:.1}"
+                    );
+                }
+            }
             if got != lines {
                 off.push((got.abs_diff(lines), label));
             } else if (height - tall).abs() > 0.08 * tall {
@@ -482,17 +547,24 @@ mod tests {
         let (mut total, mut off) = (0, vec![]);
         for path in truth {
             let name = path.file_stem().unwrap().to_str().unwrap();
-            let pptx = ["ppt/masters", "ppt/samples/poi", "tmp/default"]
-                .iter()
-                .find_map(|d| std::fs::read(root.join(d).join(format!("{name}.pptx"))).ok())
-                .unwrap_or_else(|| panic!("找不到 {name}.pptx"));
+            let Some(pptx) = [
+                "ppt/masters",
+                "ppt/samples/poi",
+                "tmp/default",
+                "ppt/readback/orig",
+            ]
+            .iter()
+            .find_map(|d| std::fs::read(root.join(d).join(format!("{name}.pptx"))).ok()) else {
+                println!("缺源文稿，跳过这份标尺");
+                continue;
+            };
             let (n, bad) = compare(name, &pptx, &std::fs::read_to_string(&path).unwrap());
             println!("{name}：{n} 个，行数不一样的 {} 个", bad.len());
             total += n;
             off.extend(bad);
         }
         println!("一共 {total} 个，行数不一样的 {off:#?}");
-        assert!(off.len() * 20 <= total);
+        assert!(total > 0 && off.len() * 20 <= total);
     }
 
     const ARIAL: Style<'_> = Style {

@@ -113,7 +113,7 @@ fn one_title_changes_one_part() {
 fn copying_what_was_read_changes_nothing() {
     for (name, bytes) in samples::all() {
         let doc = open(&bytes);
-        if !name.ends_with(".pptx") || doc.deck().strict {
+        if !matches!(name.rsplit('.').next(), Some("pptx" | "pptm")) {
             continue;
         }
         let dir = std::env::temp_dir().join(format!("engine-ppt-copy-{}", std::process::id()));
@@ -624,11 +624,9 @@ fn what_cannot_be_changed_says_why() {
     let (kind, why) = fails(&samples::alternate(), json!([set(1, "3", "p14", "x")]));
     assert_eq!(kind, "refused");
     assert!(why.contains("只保留、不改"), "{why}");
-    for (name, bytes) in [("potx", samples::template()), ("Strict", samples::strict())] {
-        let (kind, why) = fails(&bytes, json!([set(1, "2", "", "x")]));
-        assert_eq!(kind, "not_editable_format");
-        assert!(why.contains(name), "{why}");
-    }
+    let (kind, why) = fails(&samples::template(), json!([set(1, "2", "", "x")]));
+    assert_eq!(kind, "not_editable_format");
+    assert!(why.contains("potx"), "{why}");
 }
 
 #[test]
@@ -1226,4 +1224,188 @@ fn f2_delete_cell_with_explicit_zero_length_mark() {
         Anchor::Lost(_)
     ));
     assert!(made.warnings.iter().any(|w| w.contains("被删格子上的批注")));
+}
+
+#[test]
+fn strict_preserves_dialect() {
+    let input = samples::strict();
+    let made = run(
+        &input,
+        json!([set(1,"3","沉积物观测","新内容"),{"action":"copy_page","page":2,"to":2}]),
+    )
+    .unwrap();
+    assert!(open(&made.bytes).deck().strict);
+    assert_eq!(plain(&made.bytes, 1, "3"), "新内容");
+    assert_eq!(plain(&made.bytes, 3, "3"), "沉积物观测");
+    for (path, bytes) in unpack(&made.bytes) {
+        if path.starts_with("ppt/") && (path.ends_with(".xml") || path.ends_with(".rels")) {
+            assert!(
+                !String::from_utf8(bytes)
+                    .unwrap()
+                    .contains("schemas.openxmlformats.org/officeDocument/2006/relationships"),
+                "{path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn macro_parts_and_signature() {
+    let mut parts = unpack(&samples::report());
+    swap(
+        &mut parts,
+        "[Content_Types].xml",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+        "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
+    );
+    swap(
+        &mut parts,
+        "[Content_Types].xml",
+        "</Types>",
+        r#"<Override PartName="/ppt/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/><Override PartName="/_xmlsignatures/origin.sigs" ContentType="application/vnd.openxmlformats-package.digital-signature-origin"/></Types>"#,
+    );
+    swap(
+        &mut parts,
+        "ppt/_rels/presentation.xml.rels",
+        "</Relationships>",
+        r#"<Relationship Id="vba" Target="vbaProject.bin" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject"/></Relationships>"#,
+    );
+    swap(
+        &mut parts,
+        "_rels/.rels",
+        "</Relationships>",
+        r#"<Relationship Id="sig" Target="_xmlsignatures/origin.sigs" Type="http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin"/></Relationships>"#,
+    );
+    parts.insert("ppt/vbaProject.bin".into(), vec![12, 13]);
+    parts.insert("_xmlsignatures/origin.sigs".into(), vec![]);
+    swap(
+        &mut parts,
+        "ppt/slides/slide4.xml",
+        "/><p:cNvSpPr",
+        r#"><a:hlinkClick r:id="" action="ppaction://macro?name=Module1.Run"/></p:cNvPr><p:cNvSpPr"#,
+    );
+    swap(
+        &mut parts,
+        "[Content_Types].xml",
+        "</Types>",
+        r#"<Override PartName="/ppt/activeX/activeX1.xml" ContentType="application/vnd.ms-office.activeX+xml"/><Override PartName="/ppt/activeX/activeX1.bin" ContentType="application/vnd.ms-office.activeX"/></Types>"#,
+    );
+    swap(
+        &mut parts,
+        "ppt/slides/_rels/slide1.xml.rels",
+        "</Relationships>",
+        r#"<Relationship Id="control" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/control" Target="../activeX/activeX1.xml"/></Relationships>"#,
+    );
+    swap(
+        &mut parts,
+        "ppt/slides/slide1.xml",
+        "</p:spTree>",
+        r#"</p:spTree><p:controls><p:control name="Click" r:id="control"/></p:controls>"#,
+    );
+    parts.insert("ppt/activeX/activeX1.xml".into(),br#"<ax:ocx xmlns:ax="http://schemas.microsoft.com/office/2006/activeX" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="button"/>"#.to_vec());
+    parts.insert("ppt/activeX/activeX1.bin".into(), vec![54, 6]);
+    parts.insert("ppt/activeX/_rels/activeX1.xml.rels".into(),br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="button" Type="http://schemas.microsoft.com/office/2006/relationships/activeXControlBinary" Target="activeX1.bin"/></Relationships>"#.to_vec());
+    swap(
+        &mut parts,
+        "[Content_Types].xml",
+        "</Types>",
+        r#"<Override PartName="/ppt/vbaProjectSignature.bin" ContentType="application/vnd.ms-office.vbaProjectSignature"/><Override PartName="/_xmlsignatures/sig1.xml" ContentType="application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml"/></Types>"#,
+    );
+    parts.insert("ppt/vbaProjectSignature.bin".into(), vec![0, 1, 2, 3]);
+    parts.insert("ppt/_rels/vbaProject.bin.rels".into(),br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="vbaSig" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProjectSignature" Target="vbaProjectSignature.bin"/></Relationships>"#.to_vec());
+    parts.insert("_xmlsignatures/sig1.xml".into(), b"<Signature/>".to_vec());
+    parts.insert("_xmlsignatures/_rels/origin.sigs.rels".into(),br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="signature" Type="http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/signature" Target="sig1.xml"/></Relationships>"#.to_vec());
+    let made = run(&pack(&parts), json!([set(4, "2", "潮滩", "新标题")])).unwrap();
+    let out = unpack(&made.bytes);
+    assert_eq!(
+        out["ppt/activeX/activeX1.bin"],
+        parts["ppt/activeX/activeX1.bin"]
+    );
+    assert_eq!(
+        out["ppt/activeX/activeX1.xml"],
+        parts["ppt/activeX/activeX1.xml"]
+    );
+    assert_eq!(out["ppt/vbaProject.bin"], parts["ppt/vbaProject.bin"]);
+    assert_eq!(
+        out["ppt/vbaProjectSignature.bin"],
+        parts["ppt/vbaProjectSignature.bin"]
+    );
+    assert!(!out.keys().any(|p| p.starts_with("_xmlsignatures/")));
+    let controls = run(&pack(&parts), json!([{"action":"copy_page","page":1}])).unwrap();
+    let copied = unpack(&controls.bytes);
+    assert_eq!(
+        copied["ppt/activeX/activeX1.bin"],
+        parts["ppt/activeX/activeX1.bin"]
+    );
+    assert_eq!(
+        copied["ppt/activeX/activeX2.bin"],
+        parts["ppt/activeX/activeX1.bin"]
+    );
+    assert_eq!(copied["ppt/vbaProject.bin"], parts["ppt/vbaProject.bin"]);
+    let dir = std::env::temp_dir().join(format!("engine-ppt-macro-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test.pptm");
+    std::fs::write(&path, &made.bytes).unwrap();
+    let output =
+        call(json!({"file":path,"name":"new.pptx","edits":[set(4,"2","新标题","校对")]})).unwrap();
+    assert_eq!(output.attachments[0].filename, "new.pptm");
+    assert_eq!(
+        output.attachments[0].mime_type,
+        "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
+    );
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert!(!out.contains_key("_xmlsignatures/origin.sigs"));
+    assert!(made.warnings.join("").contains("签名"));
+    assert_eq!(open(&made.bytes).format().label(), ".pptm");
+    let out = engine_ppt::office::prepared(&made.bytes, &Cancel::new()).unwrap();
+    assert!(!unpack(&out).contains_key("ppt/vbaProject.bin"));
+    let clone = run(&pack(&parts), json!([{"action":"copy_page","page":4}])).unwrap();
+    assert_eq!(
+        unpack(&clone.bytes)["ppt/vbaProject.bin"],
+        parts["ppt/vbaProject.bin"]
+    );
+    assert!(clone.warnings.iter().any(|v| v.contains("宏按钮")));
+    let deleted = run(&pack(&parts), json!([{"action":"delete_page","page":4}])).unwrap();
+    assert!(deleted.warnings.iter().any(|v| v.contains("宏按钮")));
+    assert_eq!(
+        unpack(&deleted.bytes)["ppt/vbaProject.bin"],
+        parts["ppt/vbaProject.bin"]
+    );
+}
+
+#[test]
+#[ignore]
+fn local_dialects() {
+    let root = std::path::Path::new("../../local/ppt");
+    let mut paths = vec![root.join("samples"), root.join("readback/orig")];
+    let mut num = [0, 0];
+    while let Some(path) = paths.pop() {
+        if path.is_dir() {
+            paths.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            continue;
+        }
+        if !path.extension().is_some_and(|s| s == "pptx" || s == "pptm") {
+            continue;
+        }
+        let input = std::fs::read(path).unwrap();
+        let Ok(doc) = Document::open(input.clone(), &Open::default()) else {
+            continue;
+        };
+        if !doc.deck().strict && doc.format() != engine_ppt::Format::Pptm {
+            continue;
+        }
+        let made = run(
+            &input,
+            json!([{"action":"set_notes","page":1,"text":"包内核对"}]),
+        )
+        .unwrap();
+        let after = open(&made.bytes);
+        assert_eq!(doc.format(), after.format());
+        assert_eq!(doc.deck().strict, after.deck().strict);
+        assert_eq!(notes(&made.bytes, 1).as_deref(), Some("包内核对"));
+        num[usize::from(doc.deck().strict)] += 1;
+    }
+    println!("宏文稿 {}，Strict {}", num[0], num[1]);
+    assert!(num.iter().all(|n| *n > 0));
 }

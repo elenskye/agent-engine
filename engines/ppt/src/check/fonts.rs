@@ -178,15 +178,11 @@ mod mac {
         face
     }
 
-    /// grid.pptx 的 PowerPoint 实测行高：这些已经量过的字体在 100% 行距时是
-    /// 1.2 个字号。其余字体用 CoreText 自然行高（包括上伸、下伸和行间距）。
+    /// 100% 行距时一行多高，以字号为 1。PowerPoint 实测（接口报的和画出来的都量过）：
+    /// 自然行高 1.0 到 1.6 的 20 多款一律 1.2，特别高的（Zapfino，3.4）才用字体自己的；分界取在两者中间。
     pub(crate) fn line_height(face: &Face) -> f64 {
-        match face.family() {
-            "Arial" | "Microsoft YaHei" | "Georgia" | "Songti SC" | "Calibri" | "DengXian"
-            | "Helvetica Neue" | "SimHei" | "Times New Roman" | "STSong" | "Cambria"
-            | "Verdana" | "Hiragino Sans GB" => 1.2,
-            _ => face.line_height(),
-        }
+        let natural = face.line_height();
+        if natural > 2.4 { natural } else { 1.2 }
     }
 
     /// 量字用的字体。认不得的 PowerPoint 先换成 Calibri，它没有的字形（中文）再由 [`spare`] 顶上：引号因此是西文的宽。

@@ -23,7 +23,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn fingerprint(&self) -> String {
         format!(
-            "ppt1:{}",
+            "ppt2:{}",
             digest(&serde_json::to_vec(self).expect("规范树可序列化"))
         )
     }
@@ -140,9 +140,9 @@ fn text_body(t: &TextBody) -> Value {
             }
             plain.push_str(&text);
         }
-        paras.push(json!({"text":plain,"runs":runs,"format":effective(json!({"level":p.level,"align":p.align,"margin_left":p.margin_left,"indent":p.indent,"line":p.line,"before":p.before,"after":p.after,"bullet":p.bullet,"end_size":if plain.is_empty(){json!(p.end_size)}else{Value::Null}}))}));
+        paras.push(json!({"text":plain,"runs":runs,"format":effective(json!({"level":p.level,"align":p.align,"margin_left":p.margin_left,"tabs":p.tabs,"default_tab":p.default_tab,"indent":p.indent,"line":p.line,"before":p.before,"after":p.after,"bullet":p.bullet,"end_size":if plain.is_empty(){json!(p.end_size)}else{Value::Null}}))}));
     }
-    json!({"paras":paras,"format":effective(json!({"insets":t.insets,"anchor":t.anchor,"vertical":t.vertical,"wrap":t.wrap,"columns":t.columns,"autofit":t.autofit}))})
+    json!({"paras":paras,"format":effective(json!({"insets":t.insets,"anchor":t.anchor,"vertical":t.vertical,"wrap":t.wrap,"columns":t.columns,"column_gap":t.column_gap,"autofit":t.autofit}))})
 }
 fn plain(t: &Value) -> String {
     t["paras"]
@@ -566,7 +566,33 @@ pub fn snapshot(doc: &Document, cancel: &Cancel) -> Result<Snapshot> {
         n.set("name", json!(m.name));
         n.set("theme",json!({"name":m.theme.name,"colors":m.theme.colors,"major":m.theme.major,"minor":m.theme.minor}));
         n.set("theme_extra", reader.part(&m.theme.part, false)?);
-        let root = reader.pkg.xml(&m.part)?;
+        let mut root = reader.pkg.xml(&m.part)?;
+        // 母版的页脚、日期、页码：另存会把空白的一级边距写成两个零。
+        if let Some(tree) = root
+            .children
+            .iter_mut()
+            .find(|n| n.name == "p:cSld")
+            .and_then(|n| n.children.iter_mut().find(|n| n.name == "p:spTree"))
+        {
+            for shape in tree.children.iter_mut().filter(|n| n.name == "p:sp") {
+                if !shape
+                    .path(&["p:nvSpPr", "p:nvPr", "p:ph"])
+                    .is_some_and(|ph| matches!(ph.attr("type"), Some("ftr" | "dt" | "sldNum")))
+                {
+                    continue;
+                }
+                if let Some(levels) = shape
+                    .children
+                    .iter_mut()
+                    .find(|n| n.name == "p:txBody")
+                    .and_then(|n| n.children.iter_mut().find(|n| n.name == "a:lstStyle"))
+                {
+                    levels
+                        .children
+                        .retain(|n| !n.exact("a:lvl1pPr", &[("marL", "0"), ("indent", "0")], 0));
+                }
+            }
+        }
         let map = crate::model::color::mapping(&Default::default(), &root);
         n.set(
             "background",

@@ -99,6 +99,30 @@ pub(super) fn apply(s: &mut Session, edits: &[(usize, &Edit)]) {
         let now = step.page.map(|page| (page + 1, number(Who::Old(page))));
         let now = now.filter(|(was, now)| was != now);
         let now = now.map_or(String::new(), |(_, now)| format!("，现在是第 {now} 页"));
+        if let Some(page) = step.page
+            && matches!(step.spec.action, Action::CopyPage | Action::DeletePage)
+            && source.format() == crate::Format::Pptm
+        {
+            match s.package.xml(&deck.pages[page].part) {
+                Ok(xml)
+                    if xml.descendants().any(|n| {
+                        n.attr("action")
+                            .is_some_and(|v| v.to_ascii_lowercase().starts_with("ppaction://macro"))
+                            || n.name == "p:control"
+                    }) =>
+                {
+                    let effect = if step.spec.action == Action::CopyPage {
+                        "复制的按钮仍指向原宏，VBA 事件代码沿用原工程"
+                    } else {
+                        "删页会删掉按钮，VBA 模块仍保留"
+                    };
+                    s.warnings
+                        .push(format!("第 {} 页有宏按钮或控件，{effect}。", page + 1));
+                }
+                Err(e) => return s.refuse(edit, e.into()),
+                _ => {}
+            }
+        }
         let done = match (step.spec.action, step.page) {
             (Action::HidePage, Some(page)) => hide(s, edit, page, true, &now).map_err(one),
             (Action::ShowPage, Some(page)) => hide(s, edit, page, false, &now).map_err(one),

@@ -115,6 +115,9 @@ pub fn create(
         ));
     }
     let mut package = Package::open(template.into(), limits)?;
+    if matches!(source.format(), Format::Pptm | Format::Potm | Format::Ppsm) {
+        strip_macros(&mut package, cancel)?;
+    }
     let root = package.rels("")?;
     let root = root
         .into_iter()
@@ -157,6 +160,7 @@ pub fn create(
     let first = first_number(&presentation);
     let mut pages = Vec::new();
     let mut warnings = Vec::new();
+
     let mut footers = BTreeSet::new();
     for (i, page) in spec.pages.iter().enumerate() {
         cancel.check()?;
@@ -199,7 +203,7 @@ pub fn create(
     warnings.append(&mut media.notes);
     warnings.extend(about_footers(&footers));
     if matches!(source.format(), Format::Pptm | Format::Potm | Format::Ppsm) {
-        warnings.push("模板里的宏没有带进成品。".into());
+        warnings.push("生成 .pptx，模板的宏和签名不带入。".into());
     }
 
     let seed = Seed::new(source.fingerprint_source()).with(&spec.name);
@@ -469,6 +473,44 @@ impl<'a> Media<'a> {
             .insert(part.clone(), MediaFile { sha, new: true });
         Ok(part)
     }
+}
+
+/// 从模板可能保留的版式、母版也不能把 VBA 或控件带到新文稿。
+fn strip_macros(package: &mut Package, cancel: &Cancel) -> crate::Result<()> {
+    // 先断入口，再看仍有引用的部件，避免再读已经移除的二进制控件。
+    let mut owners = vec![String::new()];
+    let mut seen = BTreeSet::new();
+    while let Some(owner) = owners.pop() {
+        cancel.check()?;
+        let mut links = package.rels(&owner)?;
+        let old = links.len();
+        links.retain(|r| {
+            !matches!(
+                r.kind(),
+                "vbaProject" | "vbaData" | "control" | "activeXControlBinary"
+            ) && !r.ty.ends_with("/digital-signature/origin")
+        });
+        for part in links.iter().filter_map(|r| r.part.as_ref()) {
+            if seen.insert(part.clone()) {
+                owners.push(part.clone());
+            }
+        }
+        if owner.ends_with(".xml") && owner.starts_with("ppt/") {
+            let data = package.bytes(&owner)?;
+            let xml = crate::xml::decode(&data)?;
+            if let Some(clean) = strip(&xml, |n| {
+                n.has_tag_name((P, "controls"))
+                    || n.attribute("action")
+                        .is_some_and(|a| a.to_ascii_lowercase().starts_with("ppaction://macro"))
+            }) {
+                package.rewrite(&owner, clean.into_bytes());
+            }
+        }
+        if old != links.len() {
+            package.set_rels(&owner, links);
+        }
+    }
+    Ok(())
 }
 
 /// 写齐所有部件；交回改过链接的版式、母版。

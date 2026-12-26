@@ -412,6 +412,9 @@ pub struct TextBody {
     pub vertical: Sourced<String>,
     pub wrap: Sourced<bool>,
     pub columns: Sourced<u32>,
+    /// 栏间距，EMU。
+    #[serde(skip)]
+    pub column_gap: Sourced<i64>,
     pub autofit: Sourced<AutoFit>,
 }
 
@@ -431,6 +434,11 @@ pub enum AutoFit {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Para {
+    /// 自定制表位（EMU、对齐）和默认步长。
+    #[serde(skip)]
+    pub tabs: Vec<(i64, String)>,
+    #[serde(skip)]
+    pub default_tab: i64,
     /// 第几级，从 0 起。
     pub level: u8,
     pub spans: Vec<Span>,

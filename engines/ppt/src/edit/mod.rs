@@ -17,6 +17,7 @@ mod readback;
 pub(crate) mod retext;
 mod revise;
 mod session;
+pub(crate) mod strict;
 mod table;
 mod text;
 

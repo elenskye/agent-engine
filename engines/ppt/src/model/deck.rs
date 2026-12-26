@@ -147,8 +147,51 @@ fn load_master(
     }))
 }
 
+/// 逐个属性核对，任一级有自定义值都保留整组。
+pub(crate) fn office_defaults(style: &El) -> bool {
+    if !style.exact("p:defaultTextStyle", &[], 10) {
+        return false;
+    }
+    let d = &style.children[0];
+    if !d.exact("a:defPPr", &[], 1) || !d.children[0].exact("a:defRPr", &[("lang", "en-US")], 0) {
+        return false;
+    }
+    style.children[1..].iter().enumerate().all(|(i, level)| {
+        if !level.exact(
+            &format!("a:lvl{}pPr", i + 1),
+            &[
+                ("marL", &(457200 * i).to_string()),
+                ("algn", "l"),
+                ("defTabSz", "914400"),
+                ("rtl", "0"),
+                ("eaLnBrk", "1"),
+                ("latinLnBrk", "0"),
+                ("hangingPunct", "1"),
+            ],
+            1,
+        ) {
+            return false;
+        }
+        let run = &level.children[0];
+        run.exact("a:defRPr", &[("sz", "1800"), ("kern", "1200")], 4)
+            && run.children[0].exact("a:solidFill", &[], 1)
+            && run.children[0].children[0].exact("a:schemeClr", &[("val", "tx1")], 0)
+            && run.children[1].exact("a:latin", &[("typeface", "+mn-lt")], 0)
+            && run.children[2].exact("a:ea", &[("typeface", "+mn-ea")], 0)
+            && run.children[3].exact("a:cs", &[("typeface", "+mn-cs")], 0)
+    })
+}
 pub(crate) fn read(pkg: &mut Package, main: &str, cancel: Option<&Cancel>) -> Result<Deck> {
-    let presentation = pkg.xml(main)?;
+    let mut presentation = pkg.xml(main)?;
+    // PowerPoint 给空样式补全九级。求值和读回必须同时折掉这组默认项。
+    if let Some(style) = presentation
+        .children
+        .iter_mut()
+        .find(|n| n.name == "p:defaultTextStyle")
+        && office_defaults(style)
+    {
+        style.children.clear();
+    }
     if presentation.name != "p:presentation" {
         return Err(Error::Damaged("主部件不是演示文稿".into()));
     }

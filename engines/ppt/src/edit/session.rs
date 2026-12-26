@@ -33,6 +33,7 @@ use std::{
 /// 改好的文件和说明。
 #[derive(Debug, Clone)]
 pub struct Edited {
+    pub format: Format,
     pub bytes: Vec<u8>,
     pub items: Vec<EditItem>,
     /// 动到的页的体检。
@@ -143,21 +144,30 @@ impl Session {
         };
         let source = Document::open(bytes.clone(), &options).map_err(|e| match e {
             Error::OldFormat(_) | Error::NotPptx => {
-                Refused::one("not_editable_format", format!("只能改 .pptx：{e}。"))
+                Refused::one("not_editable_format", format!("只能改 .pptx、.pptm：{e}。"))
             }
             e => e.into(),
         })?;
         let format = source.format();
-        if format != Format::Pptx || source.deck().strict {
-            let what = if source.deck().strict {
-                "Strict Open XML".into()
-            } else {
-                format.label().to_owned()
-            };
-            let why = format!("只能改普通的 .pptx，这份是 {what}。");
-            return Err(Refused::one("not_editable_format", why));
+        if !matches!(format, Format::Pptx | Format::Pptm) {
+            return Err(Refused::one(
+                "not_editable_format",
+                format!("只能改 .pptx、.pptm，这份是 {}。", format.label()),
+            ));
         }
         let mut package = Package::open(bytes.clone(), limits)?;
+        package.strict = source.deck().strict;
+        let mut warnings = vec![];
+        if format == Format::Pptm {
+            warnings.push("保留 VBA 工程及其签名，不执行宏。页内控件随所在页处理。".into());
+        }
+        let mut root = package.rels("")?;
+        let count = root.len();
+        root.retain(|r| !r.ty.ends_with("/digital-signature/origin"));
+        if root.len() != count {
+            package.set_rels("", root);
+            warnings.push("修改会使文档签名失效，已移除原签名，请重新签署。".into());
+        }
         let main = package
             .rels("")?
             .into_iter()
@@ -172,7 +182,7 @@ impl Session {
             pages: (0..count).map(Origin::Kept).collect(),
             relisted: false,
             items: vec![],
-            warnings: vec![],
+            warnings,
             bytes,
             limits,
             cancel: cancel.clone(),
@@ -692,6 +702,7 @@ impl Session {
             }
         }
         verify::same_parts(&self.bytes, &bytes, &changed).map_err(failed)?;
+        verify::dialect(&bytes, &changed, self.source.deck().strict).map_err(failed)?;
         if !self.object_pictures.is_empty() {
             verify::pictures(&bytes, &self.object_pictures).map_err(failed)?;
         }
@@ -714,6 +725,8 @@ impl Session {
         let made = Document::open(bytes.clone(), &options).map_err(|e| failed(e.to_string()))?;
         if !self.object_xml.is_empty() {
             let mut package = Package::open(bytes.clone().into(), self.limits)?;
+            // 位置、样式、表格的补丁核对器和写前按同一方言定位，实际输出命名空间另由 verify 核对。
+            package.strict = made.deck().strict;
             for (part, checks) in self.object_xml {
                 let text = String::from_utf8(package.bytes(&part)?)
                     .map_err(|_| failed("XML 编码不对".into()))?;
@@ -772,6 +785,7 @@ impl Session {
         let mut items = self.items;
         items.sort_by_key(|item| item.index);
         Ok(Edited {
+            format: self.source.format(),
             bytes,
             items,
             checks,

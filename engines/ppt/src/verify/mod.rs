@@ -131,6 +131,46 @@ fn parse(text: &str) -> Result<Document<'_>, ()> {
     Ok(doc)
 }
 
+/// 另读写过的 XML，拒绝 Strict 中混入常规命名空间，以及残留的文档签名入口。
+pub(crate) fn dialect(
+    bytes: &[u8],
+    changed: &BTreeSet<String>,
+    strict: bool,
+) -> Result<(), String> {
+    let bad = |_| "无法核对改写后的命名空间".to_owned();
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(bad)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|_| "无法读取部件")?;
+        let part = entry.name().map_err(|_| "无法读取部件名")?.into_owned();
+        if part != "_rels/.rels"
+            && !(strict
+                && changed.contains(&part)
+                && (part.ends_with(".xml") || part.ends_with(".rels")))
+        {
+            continue;
+        }
+        let mut data = vec![];
+        entry.read_to_end(&mut data).map_err(|_| "无法读取部件")?;
+        let text = decode(&data).map_err(|_| "无法解码 XML")?;
+        let xml = parse(&text).map_err(|_| "无法核对 XML")?;
+        for n in xml.descendants().filter(|n| n.is_element()) {
+            let ty = n.attribute("Type").unwrap_or_default();
+            if part == "_rels/.rels" && ty.ends_with("/digital-signature/origin") {
+                return Err("文档签名入口仍存在".into());
+            }
+            if strict
+                && (matches!(
+                    n.tag_name().namespace(),
+                    Some(P | A | "http://schemas.openxmlformats.org/drawingml/2006/chart")
+                ) || n.attributes().any(|a| a.namespace() == Some(R))
+                    || n.has_tag_name((REL_NS, "Relationship")) && ty.starts_with(R))
+            {
+                return Err(format!("{part} 混入常规 Open XML 命名空间"));
+            }
+        }
+    }
+    Ok(())
+}
 /// 除了 `changed` 里的，两个包的条目一样多、压缩着的字节也一样。
 pub(crate) fn same_parts(
     before: &[u8],

@@ -308,11 +308,6 @@ fn prefixes_and_rejections() {
     assert_eq!(read(made.bytes).deck().pages[8].elements.len(), 5);
     for (source, edits, kind) in [
         (
-            engine_ppt::samples::strict(),
-            json!([{"action":"add","page":1,"object":{"box":[5,5,10,10],"text":"X"}}]),
-            "not_editable_format",
-        ),
-        (
             report(),
             json!([{"action":"edit","page":8,"id":"3","expect":"沉积物记录","object":{"fill":"none"}}]),
             "bad_args",
@@ -1524,4 +1519,20 @@ fn unrelated_edit_warns_about_existing_package_problem() {
         "{:?}",
         made.warnings
     );
+}
+
+#[test]
+fn strict_add() {
+    let made = run(
+        &engine_ppt::samples::strict(),
+        json!([{"action":"add","page":1,"object":{"box":[5,5,10,10],"text":"X"}}]),
+    )
+    .unwrap();
+    assert!(read(made.bytes).deck().strict);
+}
+
+#[test]
+fn strict_existing_shape() {
+    let changed=run(&engine_ppt::samples::strict(),json!([{"action":"edit","page":1,"id":"3","expect":"沉积物观测","object":{"shape":"ellipse","fill":"accent1","outline":"#112233"}}])).unwrap();
+    assert!(read(changed.bytes).deck().strict);
 }

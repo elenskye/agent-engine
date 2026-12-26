@@ -2,14 +2,14 @@
   "name": "ppt_edit",
   "title": "改页和文字",
   "summary": "改演示文稿的文字、备注，增删、调序、复制页，换版式",
-  "description": "改 .pptx 的页和已有的文字：加页、删页、挪页、复制页、换版式、隐藏，换一段字、一个格子、一句原话，改备注。站主调过的格式原样留着，交回新文件。表格增减行、图片、形状用 ppt_object，图表用 ppt_chart。",
-  "details": "换字只动不同的那几个字，前后的粗体、颜色、链接留着；新加的字跟前一个字的格式，写了 ** 的加粗；‹页码›、‹日期› 和公式照 ppt_read 原样留着。批注跟着它选中的字走。没动的页的部件逐字节不变。复制页时备注、图表和内嵌工作簿各复制一份，批注不带。删页、挪页时节和自定义放映跟着改；别的页里有跳到被删页的链接时拒绝并说是哪几页。.potx 当模板用，不在这里改。改字号、颜色、位置用 ppt_object 的 edit。",
+  "description": "改 .pptx、.pptm 的页和已有的文字：加页、删页、挪页、复制页、换版式、隐藏，换一段字、一个格子、一句原话，改备注。站主调过的格式原样留着，交回新文件。表格增减行、图片、形状用 ppt_object，图表用 ppt_chart。",
+  "details": "Strict 原格式交回。宏保留不执行，文档签名移除。换字只动不同的那几个字，前后的粗体、颜色、链接留着；新加的字跟前一个字的格式，写了 ** 的加粗；‹页码›、‹日期› 和公式照 ppt_read 原样留着。批注跟着它选中的字走。没动的页的部件逐字节不变。复制页时备注、图表和内嵌工作簿各复制一份，批注不带。删页、挪页时节和自定义放映跟着改；别的页里有跳到被删页的链接时拒绝并说是哪几页。.potx 当模板用，不在这里改。改字号、颜色、位置用 ppt_object 的 edit。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
-        "description": ".pptx 的路径"
+        "description": ".pptx 或 .pptm 路径"
       },
       "edits": {
         "type": "array",
@@ -101,7 +101,7 @@
       "name": {
         "type": "string",
         "description": "交回的文件名",
-        "details": "不带目录；没写 .pptx 会补上，不写就用原来的名字。"
+        "details": "不带目录，扩展名随原稿；不写沿用原名。"
       },
       "check_only": {
         "type": "boolean",
@@ -221,8 +221,8 @@
   "errors": [
     {
       "kind": "not_editable_format",
-      "message": "只能改 .pptx。",
-      "hint": ".ppt、.key 请用户在 PowerPoint 或 Keynote 里另存成 .pptx 再改；Strict Open XML 的也要另存一次。",
+      "message": "能改 .pptx、.pptm（含 Strict）。",
+      "hint": ".ppt、.key 请用户在 PowerPoint 或 Keynote 里另存成 .pptx 再改。",
       "retry": false
     },
     {

@@ -2,14 +2,14 @@
   "name": "ppt_object",
   "title": "改页里的元素",
   "summary": "在演示文稿里加、改、换、删表格、图片、形状",
-  "description": "在 .pptx 里加、改、换、删表格、图片、形状、文本框，或改其他元素的位置、名字、层叠、替代文字。只改字用 ppt_edit。",
-  "details": "object 和 ppt_create 的 objects 同结构。expect 对名字或开头的字。组合里的编号写成「6/4」。图表、SmartArt、嵌入对象、音视频只能改位置、名字、层叠、替代文字或删除。edit 的 picture.alt 也能改其他元素的替代文字。 replace 省略位置时沿用原局部框（含组合内）。无关的编辑遇到原有、未增多的包缺陷时提醒。",
+  "description": "在 .pptx、.pptm 里加、改、换、删表格、图片、形状、文本框，或改其他元素的位置、名字、层叠、替代文字。只改字用 ppt_edit。",
+  "details": "Strict 原格式交回。宏保留不执行，文档签名移除。object 和 ppt_create 的 objects 同结构。expect 对名字或开头的字。组合里的编号写成「6/4」。图表、SmartArt、嵌入对象、音视频只能改位置、名字、层叠、替代文字或删除。edit 的 picture.alt 也能改其他元素的替代文字。 replace 省略位置时沿用原局部框（含组合内）。无关的编辑遇到原有、未增多的包缺陷时提醒。",
   "params": {
     "type": "object",
     "properties": {
       "file": {
         "type": "string",
-        "description": ".pptx 的路径"
+        "description": ".pptx 或 .pptm 路径"
       },
       "edits": {
         "type": "array",
@@ -214,7 +214,7 @@
       "name": {
         "type": "string",
         "description": "交回的文件名",
-        "details": "不带目录；没写 .pptx 会补上。"
+        "details": "不带目录，扩展名随原稿；不写沿用原名。"
       },
       "check_only": {
         "type": "boolean",
@@ -315,8 +315,8 @@
   "errors": [
     {
       "kind": "not_editable_format",
-      "message": "只能改 .pptx。",
-      "hint": ".ppt、.key 请用户在 PowerPoint 或 Keynote 里另存成 .pptx 再改；Strict Open XML 的也要另存一次。",
+      "message": "能改 .pptx、.pptm（含 Strict）。",
+      "hint": ".ppt、.key 请用户在 PowerPoint 或 Keynote 里另存成 .pptx 再改。",
       "retry": false
     },
     {

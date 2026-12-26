@@ -52,6 +52,8 @@ fn props(size: u32, color: &str) -> CharProps {
 /// 一行一段，没有内边距。
 fn body(text: &str, size: u32) -> TextBody {
     let para = |line: &str| Para {
+        tabs: vec![],
+        default_tab: 914400,
         level: 0,
         spans: vec![Span {
             what: SpanKind::Text,
@@ -74,6 +76,7 @@ fn body(text: &str, size: u32) -> TextBody {
         anchor: at("t".into()),
         vertical: at("horz".into()),
         wrap: at(true),
+        column_gap: at(0),
         columns: at(1),
         autofit: at(AutoFit::None),
     }
@@ -740,20 +743,23 @@ fn preset_shape_text_rectangle() {
     );
 }
 
+/// 四行 20 磅正好 96 磅：Avenir Next 自然行高 1.37，PowerPoint 照样按 1.2 排，放得下；
+/// Zapfino（3.4）用自己的，放不下。
 #[cfg(target_os = "macos")]
 #[test]
-fn natural_font_line_height() {
-    // Avenir Next 实际字体的自然行高约为字号的 1.366 倍。
-    // 手札体在未下载它的 macOS 上会替换成别的字体，不能用替身验证手札体。
-    let mut e = text(2, "abcd\nefgh\nijkl\nmnop", 20, [50, 50, 200, 96]);
-    for para in &mut e.text.as_mut().unwrap().paras {
-        para.spans[0].props.latin.value.name = "Avenir Next".into();
+fn line_height_ignores_the_font_unless_it_is_huge() {
+    for (font, overflow) in [("Avenir Next", false), ("Zapfino", true)] {
+        let mut e = text(2, "abcd\nefgh\nijkl\nmnop", 20, [50, 50, 200, 96]);
+        for para in &mut e.text.as_mut().unwrap().paras {
+            para.spans[0].props.latin.value.name = font.into();
+        }
+        let found = all(&deck(vec![vec![e]]));
+        assert_eq!(
+            found.iter().any(|f| f.kind == FindingKind::Overflow),
+            overflow,
+            "{font} {found:?}"
+        );
     }
-    let found = all(&deck(vec![vec![e]]));
-    assert!(
-        found.iter().any(|f| f.kind == FindingKind::Overflow),
-        "{found:?}"
-    );
 }
 
 fn run(
@@ -908,4 +914,59 @@ fn page_and_layout_background_visibility() {
     assert_eq!(contrast(&deck), [(2, "2".into()), (2, "3".into())]);
     deck.masters[at.master].layouts[at.layout].show_master_shapes = false;
     assert_eq!(contrast(&deck), [(2, "3".into())]);
+}
+
+#[test]
+fn column_gap_and_tab_stop() {
+    let mut e = text(2, &zh(40), 20, [50, 50, 200, 96]);
+    let t = e.text.as_mut().unwrap();
+    t.columns = at(2);
+    t.column_gap = at(70 * 12700);
+    one(vec![e], FindingKind::Overflow);
+    let mut e = text(2, "A\tB", 16, [50, 50, 85, 60]);
+    let t = e.text.as_mut().unwrap();
+
+    t.paras[0].tabs = vec![(90 * 12700, "l".into())];
+    t.wrap = at(false);
+    assert!(
+        kinds(vec![e])
+            .iter()
+            .any(|(_, k)| *k == FindingKind::Overflow)
+    );
+}
+
+#[test]
+#[ignore]
+fn local_collection() {
+    let mut paths = vec![std::path::PathBuf::from("../../local/ppt")];
+    let mut count = 0;
+    let mut skipped = 0;
+    let mut kinds = std::collections::BTreeMap::new();
+    while let Some(path) = paths.pop() {
+        if path.is_dir() {
+            paths.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            continue;
+        }
+        if !path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "pptx" | "pptm" | "potx" | "potm" | "ppsx" | "ppsm"
+            )
+        }) {
+            continue;
+        }
+        let Ok(doc) = Document::open(std::fs::read(&path).unwrap(), &Open::default()) else {
+            skipped += 1;
+            continue;
+        };
+        count += 1;
+        for finding in all(doc.deck()) {
+            *kinds.entry(format!("{:?}", finding.kind)).or_insert(0usize) += 1;
+            if finding.kind == FindingKind::Overflow {
+                println!("{count}/{} {}", finding.page, finding.detail);
+            }
+        }
+    }
+    println!("文稿 {count}，打不开 {skipped}，{kinds:?}");
+    assert!(count > 0);
 }

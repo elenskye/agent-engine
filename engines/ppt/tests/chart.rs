@@ -656,10 +656,8 @@ fn rejects_bad_fields_and_unsupported_targets() {
         .find(|(n, _)| *n == "strict.pptx")
         .unwrap()
         .1;
-    assert_eq!(
-        run(&strict, json!([add("column", 1)])).unwrap_err().kind,
-        "not_editable_format"
-    );
+    let made = run(&strict, json!([add("column", 1)])).unwrap();
+    assert!(read(&made.bytes).deck().strict);
 }
 
 #[test]

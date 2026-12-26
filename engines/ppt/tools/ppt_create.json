@@ -14,7 +14,7 @@
       },
       "template": {
         "type": "string",
-        "description": "模板的路径；不写用自带的默认模板"
+        "description": "模板路径；.pptm、.potm 不带入宏；不写用默认模板"
       },
       "pages": {
         "type": "array",
@@ -375,7 +375,7 @@
     {
       "kind": "not_pptx",
       "message": "模板不是能读的演示文稿。",
-      "hint": "template 认 .pptx、.potx、.pptm、.ppsx；不写用自带的默认模板。",
+      "hint": "template 认 .pptx、.potx、.pptm、.potm、.ppsx；不写用自带的默认模板。",
       "retry": false
     },
     {

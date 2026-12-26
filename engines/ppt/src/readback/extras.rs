@@ -475,8 +475,23 @@ impl<'a> Reader<'a> {
     }
     /// 原始 XML 中保留的部分。`residual` 时扣去已经求值的属性。
     pub fn node(&mut self, el: &El, parent: &str, rels: &[Rel], residual: bool) -> Result<Value> {
+        self.node_in(el, parent, rels, residual, "")
+    }
+    fn node_in(
+        &mut self,
+        el: &El,
+        parent: &str,
+        rels: &[Rel],
+        residual: bool,
+        plot: &str,
+    ) -> Result<Value> {
         self.cancel.check()?;
         let name = el.name.as_str();
+        if name == "p:defaultTextStyle"
+            && (el.exact(name, &[], 0) || crate::model::deck::office_defaults(el))
+        {
+            return Ok(Value::Null);
+        }
         let residual = residual && name != "p:defaultTextStyle";
         let local = name
             .rsplit('}')
@@ -719,6 +734,13 @@ impl<'a> Reader<'a> {
             {
                 continue;
             }
+            if name == "a:tblStyleLst"
+                && k == "def"
+                && val == crate::build::TABLE_STYLE
+                && el.children.is_empty()
+            {
+                continue;
+            }
             if name == "p:ph"
                 && matches!(
                     (k, val.as_str()),
@@ -848,6 +870,30 @@ impl<'a> Reader<'a> {
                 continue;
             }
             if name == "c:catAx"
+                && el.child("c:delete").is_some_and(|n| n.flag("val"))
+                && child.name == "c:spPr"
+                && faint_axis(child)
+            {
+                continue;
+            }
+            if name == "c:dLbls"
+                && silent_label(
+                    child,
+                    matches!(
+                        plot,
+                        "c:barChart"
+                            | "c:lineChart"
+                            | "c:scatterChart"
+                            | "c:areaChart"
+                            | "c:radarChart"
+                            | "c:bubbleChart"
+                            | "c:stockChart"
+                    ),
+                )
+            {
+                continue;
+            }
+            if name == "c:catAx"
                 && child.name == "c:axPos"
                 && el.child("c:delete").is_some_and(|n| n.flag("val"))
             {
@@ -877,7 +923,8 @@ impl<'a> Reader<'a> {
             let covered = residual
                 && !(self.element_kind == "notes"
                     && (name == "p:bg" || name == "p:sp" && child.name != "p:txBody"));
-            let mut val = self.node(child, name, rels, covered)?;
+            let chart = if name == "c:ser" { parent } else { name };
+            let mut val = self.node_in(child, name, rels, covered, chart)?;
             self.numeric_cache = numeric_cache;
             if residual && name == "a:p" && child.name == "a14:m" {
                 char_offset += child
@@ -1119,6 +1166,60 @@ fn chart_bool<'a>(name: &str, value: &'a str) -> &'a str {
         value
     }
 }
+fn faint_axis(el: &El) -> bool {
+    if !el.exact("c:spPr", &[], 1) {
+        return false;
+    }
+    let line = &el.children[0];
+    if !line.exact("a:ln", &[("w", "9525"), ("cap", "flat")], 2)
+        || !line.children[1].exact("a:round", &[], 0)
+    {
+        return false;
+    }
+    let fill = &line.children[0];
+    if !fill.exact("a:solidFill", &[], 1) {
+        return false;
+    }
+    let color = &fill.children[0];
+    color.exact("a:schemeClr", &[("val", "tx1")], 3)
+        && color.children[0].exact("a:lumMod", &[("val", "50000")], 0)
+        && color.children[1].exact("a:lumOff", &[("val", "50000")], 0)
+        && color.children[2].exact("a:alpha", &[("val", "60000")], 0)
+}
+/// PowerPoint 存盘时给数据标签补的默认项：全空的框、引导线（饼图、圆环图默认有，别的没有）和它的扩展。
+fn silent_label(el: &El, non_pie: bool) -> bool {
+    if el.name == "c:spPr" {
+        let [fill, line, rest @ ..] = &el.children[..] else {
+            return false;
+        };
+        return el.exact("c:spPr", &[], el.children.len())
+            && fill.exact("a:noFill", &[], 0)
+            && line.exact("a:ln", &[], 1)
+            && line.children[0].exact("a:noFill", &[], 0)
+            && match rest {
+                [] => true,
+                [effects] => effects.exact("a:effectLst", &[], 0),
+                _ => false,
+            };
+    }
+    let leaders = [("val", if non_pie { "0" } else { "1" })];
+    if el.exact("c:showLeaderLines", &leaders, 0) {
+        return true;
+    }
+    if !el.exact("c:extLst", &[], 1) {
+        return false;
+    }
+    let ext = &el.children[0];
+    let uri = [("uri", "{CE6537A1-D6FC-4f65-9D91-7224C49458BB}")];
+    ext.exact("c:ext", &uri, 0)
+        || ext.exact("c:ext", &uri, 1)
+            && ext.children[0].exact(
+                "{http://schemas.microsoft.com/office/drawing/2012/chart}showLeaderLines",
+                &leaders,
+                0,
+            )
+}
+
 fn chart_default(parent: &str, child: &El) -> bool {
     let name = child.name.as_str();
     let v = child.attr("val").map(|v| chart_bool(name, v));

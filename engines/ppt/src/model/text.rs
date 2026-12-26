@@ -433,7 +433,25 @@ pub(crate) fn body_cancel(
                 ..
             } = paragraph_style(&chain, eval(None));
             ctx.reserve(align.value.len() + bullet_bytes(&bullet.value))?;
+            let mut tabs = Vec::new();
+            for (pr, _) in &chain {
+                if let Some(list) = pr.child("a:tabLst") {
+                    ctx.reserve(list.children.len() * size_of::<(i64, String)>())?;
+                    for tab in list.kids("a:tab") {
+                        if let Some(pos) = tab.val("pos") {
+                            tabs.push((pos, tab.attr("algn").unwrap_or("l").into()));
+                        }
+                    }
+                    tabs.sort_by_key(|t| t.0);
+                    break;
+                }
+            }
             Ok(Para {
+                tabs,
+                default_tab: chain
+                    .iter()
+                    .find_map(|(e, _)| e.val("defTabSz"))
+                    .unwrap_or(914400),
                 level,
                 spans,
                 align,
@@ -463,6 +481,7 @@ pub(crate) fn body_cancel(
         anchor: get(&bodies, |e| str_attr(e, "anchor"), "t".into()),
         vertical: get(&bodies, |e| str_attr(e, "vert"), "horz".into()),
         wrap: get(&bodies, |e| e.attr("wrap").map(|v| v != "none"), true),
+        column_gap: get(&bodies, |e| e.val("spcCol"), 0),
         columns: get(&bodies, |e| e.val("numCol"), 1),
         autofit: get(
             &bodies,

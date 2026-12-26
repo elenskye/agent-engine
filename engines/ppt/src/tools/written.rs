@@ -43,8 +43,13 @@ impl Written {
         } else {
             data["bytes"] = json!(self.bytes.len());
             attachments.push(Attachment {
-                filename: self.name,
-                mime_type: MIME.into(),
+                filename: self.name.clone(),
+                mime_type: if self.name.ends_with(".pptm") {
+                    "application/vnd.ms-powerpoint.presentation.macroEnabled.12"
+                } else {
+                    MIME
+                }
+                .into(),
                 content: AttachmentContent::Bytes(self.bytes),
             });
         }
@@ -60,7 +65,11 @@ impl Written {
 /// 改已有文稿的三件工具交回的：开头，逐条（`line` 写），页码变了的说一句，再接提醒和体检。
 pub(super) fn edited(args: &Value, made: Edited, line: fn(&EditItem) -> String) -> Output {
     let given = args["name"].as_str().filter(|n| !n.trim().is_empty());
-    let name = file_name(given.or(args["file"].as_str()).unwrap_or_default());
+    let mut name = file_name(given.or(args["file"].as_str()).unwrap_or_default());
+    if made.format == crate::Format::Pptm {
+        name.pop();
+        name.push('m');
+    }
     let check_only = args["check_only"].as_bool().unwrap_or(false);
     let total = made.pages_total;
     let count = made.items.len();
@@ -124,7 +133,7 @@ pub(super) fn file_name(given: &str) -> String {
     let base = given.rsplit(['/', '\\']).next().unwrap_or_default().trim();
     let stem = match base.rsplit_once('.') {
         Some((stem, ext))
-            if ["pptx", "potx", "pptm", "ppt"]
+            if ["pptx", "potx", "pptm", "potm", "ppt"]
                 .iter()
                 .any(|e| ext.eq_ignore_ascii_case(e)) =>
         {

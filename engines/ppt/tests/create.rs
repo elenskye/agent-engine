@@ -1465,3 +1465,43 @@ fn p1_presprops_external_relationship_without_xml_changes() {
             .is_some_and(|b| String::from_utf8_lossy(b).contains("External"))
     );
 }
+
+#[test]
+fn macro_template_controls() {
+    let mut parts = unpack(&samples::report());
+    change(
+        &mut parts,
+        "[Content_Types].xml",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+        "application/vnd.ms-powerpoint.template.macroEnabled.main+xml",
+    );
+    let master = "ppt/slideMasters/slideMaster1.xml";
+    change(
+        &mut parts,
+        master,
+        "</p:spTree>",
+        r#"</p:spTree><p:controls><p:control name="Click" r:id="rControl"/></p:controls>"#,
+    );
+    change(
+        &mut parts,
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+        "</Relationships>",
+        r#"<Relationship Id="rControl" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/control" Target="../activeX/activeX1.xml"/></Relationships>"#,
+    );
+    change(
+        &mut parts,
+        "[Content_Types].xml",
+        "</Types>",
+        r#"<Override PartName="/ppt/activeX/activeX1.xml" ContentType="application/vnd.ms-office.activeX+xml"/></Types>"#,
+    );
+    parts.insert("ppt/activeX/activeX1.xml".into(), b"<control/>".to_vec());
+    let (made, doc) = make(&pack(&parts), json!([{"layout":"M1/L3"}]));
+    assert_eq!(doc.format().label(), ".pptx");
+    let parts = unpack(&made.bytes);
+    assert!(!parts.contains_key("ppt/activeX/activeX1.xml"));
+    assert!(
+        !std::str::from_utf8(&parts[master])
+            .unwrap()
+            .contains("p:controls")
+    );
+}

@@ -243,6 +243,14 @@ pub(crate) fn read(
     } else {
         None
     };
+    // Excel 的图表读取器按普通命名空间找轴、图例和缓存。
+    let bytes = bytes.and_then(|b| {
+        if root.strict {
+            crate::edit::strict::namespaces(b, false).ok()
+        } else {
+            Some(b)
+        }
+    });
     let xml = bytes.as_deref().and_then(|b| crate::xml::decode(b).ok());
     if let Some(xml) = xml.as_deref()
         && let Ok(info) = engine_excel::chart::part::read(xml)

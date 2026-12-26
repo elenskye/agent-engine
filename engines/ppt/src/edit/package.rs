@@ -55,6 +55,8 @@ pub(crate) struct Package {
     /// 重写过的关系，按所属的部件。
     rels: BTreeMap<String, Vec<Rel>>,
     /// 源包的内容类型，用到才读。
+    /// Strict 只映射补丁器碰到的 XML。二进制和原样拷贝不走这条路。
+    pub(super) strict: bool,
     types: Option<crate::xml::El>,
 }
 
@@ -66,6 +68,7 @@ impl Package {
             written: BTreeMap::new(),
             patched: BTreeMap::new(),
             rels: BTreeMap::new(),
+            strict: false,
             types: None,
         })
     }
@@ -76,7 +79,12 @@ impl Package {
 
     /// 源包里的字节。
     pub fn bytes(&mut self, part: &str) -> Result<Vec<u8>> {
-        self.source.part(part)
+        let bytes = self.source.part(part)?;
+        if self.strict && part.ends_with(".xml") {
+            super::strict::namespaces(bytes, false)
+        } else {
+            Ok(bytes)
+        }
     }
 
     /// 源包里一张图的字节（上限比 XML 部件的大）。
@@ -229,7 +237,11 @@ impl Package {
             }
         }
         for part in parts {
-            let bytes = self.written.remove(&part).map(|(_, bytes)| bytes);
+            let bytes = self
+                .written
+                .remove(&part)
+                .map(|(_, b)| b)
+                .or_else(|| self.patched.remove(&part));
             entries.insert(part, bytes);
         }
         let entries = std::iter::once((TYPES.to_owned(), types)).chain(entries);
@@ -273,6 +285,14 @@ impl Package {
                 .into_iter()
                 .map(|(part, (_, bytes))| (part, bytes)),
         );
+        if self.strict {
+            for (part, data) in &mut edited {
+                if part.ends_with(".xml") || part.ends_with(".rels") {
+                    cancel.check()?;
+                    *data = super::strict::namespaces(std::mem::take(data), true)?;
+                }
+            }
+        }
         let mut changed: BTreeSet<String> = gone.clone();
         changed.extend(edited.keys().cloned());
         // 留下的照原来的先后，新加的放后面。

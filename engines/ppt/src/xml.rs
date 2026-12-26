@@ -215,6 +215,16 @@ pub(crate) struct El {
     pub strict: bool,
 }
 impl El {
+    /// PowerPoint 补的默认项要逐项相同。多一个属性、子节点或未识别的兼容分支都算改过。
+    pub fn exact(&self, name: &str, attrs: &[(&str, &str)], kids: usize) -> bool {
+        self.name == name
+            && self.attrs.len() == attrs.len()
+            && attrs.iter().all(|(k, v)| self.attr(k) == Some(*v))
+            && self.children.len() == kids
+            && self.text.trim().is_empty()
+            && !self.alternate
+    }
+
     pub fn attr(&self, key: &str) -> Option<&str> {
         self.attrs.get(key).map(String::as_str)
     }

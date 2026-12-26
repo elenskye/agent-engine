@@ -1,6 +1,6 @@
 # engines/ppt（engine-ppt）
 
-演示文稿引擎：读、找、看模板、照模板生成、改页和文字、改元素和图表、借本机 PowerPoint 出页图、体检、读回站主改过什么。.pptx 可改；.potx 当模板；.pptm、.ppt、.key、Strict Open XML 只读。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
+演示文稿引擎：读、找、看模板、照模板生成、改页和文字、改元素和图表、借本机 PowerPoint 出页图、体检、读回站主改过什么。.pptx（含 Strict）、.pptm 可改；.potx、.potm 可当模板；.ppt、.key 只读。根上的 `CLAUDE.md` 照样守，这里只写本引擎自己的。
 
 设计见 `docs/design.md`，为什么这样选见 `docs/decisions.md`，调用方怎么接见 `docs/toolkit.md`，工具清单 `tools/*.json`。
 

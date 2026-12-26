@@ -2,7 +2,7 @@
 
 骨架（清单、调用、上下文、覆盖、开关）见 `core/docs/design.md`；参数、结果、出错以 `tools/*.json` 为准，出错按清单的种类和建议处理。`engine_ppt::tools::toolkit()` 给默认工具包，`toolkit_with(Limits)` 可指定文件、部件等大小上限。
 
-九件全部本机、免费、不问、按需加载。`ppt_create`、`ppt_edit`、`ppt_object`、`ppt_chart` 交回一个 .pptx 附件，不动原文件和模板；其余只读。
+九件全部本机、免费、不问、按需加载。`ppt_create`、`ppt_edit`、`ppt_object`、`ppt_chart` 交回附件（新建 .pptx，编辑沿用 .pptx 或 .pptm），不动原文件和模板；其余只读。
 
 ## 读和找
 
@@ -31,7 +31,7 @@
 ## 读回
 
 - 收 `original`（交稿时的原样副本）、`file`（修改稿）。剩余配对或共享边展开超限报 `too_large`（拆分文稿再读回）。
-- **判断留底和当前稿是否相同只调 `readback::same_content`**，不自己比指纹。
+- **判断留底和当前稿是否相同只调 `readback::same_content`**，不自己比指纹。见到旧前缀 `ppt1:` 要拿原稿重算 `ppt2:`。
 - `counts` 是各节的总条数，`sections` 是本次列出的条目，`next` 是各未读完节的游标。调用方按（`data.fingerprints` 里的两份 SHA、节）记录连续已读到的偏移，只从当前应续的游标推进，重复请求不得重复计数。续读只返回指定节，其他节先前的游标仍有效；文件变化时废弃全部进度。全部节读完且 `incomplete` 为空才算读回完毕。
 - `unmatched`、`uncovered` 是要阅读并向站主核实的节；源字节不同时即使指纹相同也可能出现这些条目。
 - 每条 `before/after` 只含变动值，多叶按路径列出，新增、删除对象交阅读摘要，不能代替逐条阅读。字符范围、层叠邻居和统一候选见 `design.md` §6。

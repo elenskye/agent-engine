@@ -2609,7 +2609,7 @@ fn hidden_background_graphics_readback() {
         assert!(
             readback::fingerprint(&hidden, &cancel)
                 .unwrap()
-                .starts_with("ppt1:")
+                .starts_with("ppt2:")
         );
     }
 }
