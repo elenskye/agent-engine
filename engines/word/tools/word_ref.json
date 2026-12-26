@@ -9,12 +9,12 @@
     "properties": {
       "file": {
         "type": "string",
-        "description": "要改的 .docx 的路径"
+        "description": ".docx 路径"
       },
       "ops": {
         "type": "array",
         "maxItems": 100,
-        "description": "要做的几处，每项一种 op",
+        "description": "每项一种 op",
         "items": {
           "type": "object",
           "properties": {
@@ -141,11 +141,11 @@
                 "math": {
                   "type": "integer",
                   "minimum": 1,
-                  "description": "word_math 的公式序号；默认含括号，show:number 只引数字，编号可用 seq"
+                  "description": "word_math 的公式序号"
                 },
                 "caption": {
                   "type": "string",
-                  "description": "题注号或段号字符串",
+                  "description": "题注号或段号",
                   "details": "如「图 3」「表 2-1」或题注段号"
                 },
                 "bookmark": {
@@ -173,7 +173,7 @@
                   "minimum": 1
                 }
               },
-              "details": "to.math 指向公式编号，show:number 去括号"
+              "details": "to.math 指 word_math 列的公式，默认含括号，show:number 只引数字，编号可用 seq"
             },
             "show": {
               "type": "string",
@@ -229,12 +229,12 @@
       },
       "name": {
         "type": "string",
-        "description": "新文件的名字，不给和原文件同名"
+        "description": "新文件名，默认同原文件"
       },
       "check_only": {
         "type": "boolean",
         "default": false,
-        "description": "只预览：照样生成并核对，不交文件"
+        "description": "只预览，不交文件"
       }
     },
     "required": [
