@@ -99,6 +99,12 @@ fn every_kind_is_created_and_reads_back() {
         }
         let xml = std::str::from_utf8(&parts["ppt/charts/chartEx1.xml"]).unwrap();
         assert!(xml.contains("cx:externalData"));
+        // 写了字号的字都写了颜色，不然 PowerPoint 画成红的。
+        for tag in xml.split('<').filter(|t| t.contains(" sz=\"")) {
+            assert!(!tag.ends_with("/>"), "{kind}: {tag}");
+        }
+        let block = matches!(kind, "sunburst" | "treemap" | "funnel");
+        assert_eq!(xml.contains("FFFFFF"), block, "{kind}");
         engine_excel::verify::chart_part(xml, Some(&parts[c.workbook.as_ref().unwrap()])).unwrap();
         let problems = engine_ppt::verify::package(&made.bytes).unwrap();
         assert!(problems.is_empty(), "{kind}: {problems:?}");

@@ -905,6 +905,38 @@ fn granted(root: &X, asked: &Asked<'_>, names: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// 字的属性里写明了颜色。
+fn inked(x: &X) -> bool {
+    x.get("a:solidFill").is_some_and(|f| f.kids.len() == 1)
+}
+
+/// 新写的标签：压在色块上的几种写明颜色（跟着样式部件是深灰字，看不清）。
+fn labels_readable(s: &X) -> bool {
+    let on_block = matches!(s.attr("layoutId"), Some("sunburst" | "treemap" | "funnel"));
+    let Some(d) = s.get("dataLabels").filter(|_| on_block) else {
+        return true;
+    };
+    d.at(&["txPr", "a:p"]).is_some_and(|p| {
+        p.at(&["a:pPr", "a:defRPr"]).is_some_and(inked) && p.get("a:endParaRPr").is_some_and(inked)
+    })
+}
+
+/// 新建的图：写了字号的字都写了颜色（只写字号，PowerPoint 画成红的）；标签看得清；树状图的大类名也压在块上。
+fn readable(root: &X) -> Result<()> {
+    for tag in ["a:defRPr", "a:rPr", "a:endParaRPr"] {
+        let mut all = vec![];
+        root.every(tag, &mut all);
+        need(all.iter().all(|r| r.attr("sz").is_none() || inked(r)))?;
+    }
+    let all = shown(root);
+    need(all.iter().all(|s| labels_readable(s)))?;
+    need(all.iter().all(|s| {
+        s.attr("layoutId") != Some("treemap")
+            || s.at(&["layoutPr", "parentLabelLayout"])
+                .is_some_and(|l| l.attr("val") == Some("overlapping"))
+    }))
+}
+
 // ---------- 没点名的没动 ----------
 
 /// 去掉点名要改的几样；两边都这样去一遍，剩下的要一模一样。`lone` 是只有一边有的（整个是这次加上、去掉的）。
@@ -1181,6 +1213,7 @@ fn kept(before: &X, after: &X, asked: &Asked<'_>, renewed: Option<&Renewed>) -> 
         let Some(o) = o else { continue };
         let (x, y) = (*sa.get(*o).ok_or(Error::VerifyFailed)?, sb[k]);
         let one = x.get("dataLabels").is_some() != y.get("dataLabels").is_some();
+        need(!one || labels_readable(y))?;
         let (dx, dy) = (data_of(before, x), data_of(after, y));
         let (dx, dy) = (
             dx.ok_or(Error::VerifyFailed)?,
@@ -1331,6 +1364,7 @@ pub(super) fn check(
         None => {
             let names: Vec<String> = shown(&new).iter().map(|s| name_of(s)).collect();
             granted(&new, &unnamed(asked, &names)?, &names)?;
+            readable(&new)?;
             // 没要标题就不能有。
             let title = asked.title.map(str::trim).filter(|t| !t.is_empty());
             need(title.is_some() || new.at(&["chart", "title"]).is_none())

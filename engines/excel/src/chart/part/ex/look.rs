@@ -139,15 +139,66 @@ fn paras(ap: &str, text: &str, ppr: &str, rpr: &str) -> String {
         .collect()
 }
 
+/// 字的颜色。
+#[derive(Debug, Clone, Copy)]
+enum Ink {
+    /// 图上的字：主题的文字色调浅，和样式部件一样。
+    Body,
+    /// 压在深色块上。
+    White,
+    /// 压在浅色块上。
+    Dark,
+}
+
+impl Ink {
+    fn fill(self, ap: &str) -> String {
+        let color = match self {
+            Ink::Body => format!(
+                "<{ap}schemeClr val=\"tx1\"><{ap}lumMod val=\"65000\"/><{ap}lumOff val=\"35000\"/></{ap}schemeClr>"
+            ),
+            Ink::White => format!("<{ap}srgbClr val=\"FFFFFF\"/>"),
+            Ink::Dark => format!("<{ap}srgbClr val=\"404040\"/>"),
+        };
+        format!("<{ap}solidFill>{color}</{ap}solidFill>")
+    }
+
+    /// 标签压在这个系列的色块上用什么颜色：系列写死了浅色的用深字，别的用白字。
+    fn on(s: &El) -> Ink {
+        let light = s
+            .path(&["spPr", "solidFill", "srgbClr"])
+            .and_then(|c| u32::from_str_radix(c.attr("val")?.trim(), 16).ok())
+            .is_some_and(|c| {
+                let part = |by: u32| (c >> by) & 0xff;
+                part(16) * 299 + part(8) * 587 + part(0) * 114 > 170_000
+            });
+        if light { Ink::Dark } else { Ink::White }
+    }
+}
+
+/// 一种字的属性：写了字号就要连颜色一起写，不然 PowerPoint 把字画成红的。
+fn font(ap: &str, tag: &str, size: Option<u32>, ink: Option<Ink>) -> String {
+    let sz = size.map_or(String::new(), |s| format!(" sz=\"{s}\""));
+    match ink {
+        Some(i) => format!(
+            "<{ap}{tag}{sz}>{}</{ap}{}>",
+            i.fill(ap),
+            &tag[..tag.find(' ').unwrap_or(tag.len())]
+        ),
+        None => format!("<{ap}{tag}{sz}/>"),
+    }
+}
+
 /// 新标题的 `cx:tx`（和 `cx:txPr`）。
 fn new_title(cp: &str, (ap, ns): (&str, &str), text: &str, host: Host) -> String {
-    let sz = host
-        .size
-        .map_or(String::new(), |s| format!(" sz=\"{}\"", s + TITLE_UP));
-    let ppr = format!("<{ap}pPr algn=\"ctr\" rtl=\"0\"><{ap}defRPr{sz}/></{ap}pPr>");
+    let size = host.size.map(|s| s + TITLE_UP);
+    let ink = size.map(|_| Ink::Body);
+    let ppr = format!(
+        "<{ap}pPr algn=\"ctr\" rtl=\"0\">{}</{ap}pPr>",
+        font(ap, "defRPr", size, ink)
+    );
     let body = format!(
         "<{ap}bodyPr {BODY}/><{ap}lstStyle/>{}",
-        paras(ap, text, &ppr, &format!("<{ap}rPr lang=\"zh-CN\"{sz}/>"))
+        paras(ap, text, &ppr, &font(ap, "rPr lang=\"zh-CN\"", size, ink))
     );
     if host.rich {
         format!("<{cp}tx><{cp}rich{ns}>{body}</{cp}rich></{cp}tx>")
@@ -229,10 +280,25 @@ pub(crate) fn titled(xml: &str, text: &str, host: Host) -> Plain<String> {
     })
 }
 
-fn small_text(cp: &str, ap: &str, ns: &str, size: u32) -> String {
+/// 坐标轴、图例、标签的字。
+fn small_text(cp: &str, (ap, ns): (&str, &str), size: Option<u32>, ink: Ink) -> String {
     format!(
-        "<{cp}txPr{ns}><{ap}bodyPr {BODY}/><{ap}lstStyle/><{ap}p><{ap}pPr><{ap}defRPr sz=\"{size}\"/></{ap}pPr><{ap}endParaRPr lang=\"zh-CN\" sz=\"{size}\"/></{ap}p></{cp}txPr>"
+        "<{cp}txPr{ns}><{ap}bodyPr {BODY}/><{ap}lstStyle/><{ap}p><{ap}pPr>{}</{ap}pPr>{}</{ap}p></{cp}txPr>",
+        font(ap, "defRPr", size, Some(ink)),
+        font(ap, "endParaRPr lang=\"zh-CN\"", size, Some(ink))
     )
+}
+
+/// 新标签的字：压在色块上的几种一定写颜色；别的只在字号写死时写，不然跟着样式部件。
+fn label_text(kind: &str, s: &El, ns: (&str, &str), host: Host) -> String {
+    let ink = if super::hierarchy(kind) || kind == "funnel" {
+        Ink::on(s)
+    } else if host.size.is_some() {
+        Ink::Body
+    } else {
+        return String::new();
+    };
+    small_text(s.prefix(), ns, host.size, ink)
 }
 
 pub(crate) fn legend(xml: &str, code: Option<&str>, host: Host) -> Plain<String> {
@@ -250,7 +316,10 @@ pub(crate) fn legend(xml: &str, code: Option<&str>, host: Host) -> Plain<String>
                 let open = format!("<{cp}legend pos=\"{c}\" align=\"ctr\" overlay=\"0\"");
                 let new = match host.size {
                     None => format!("{open}/>"),
-                    Some(s) => format!("{open}>{}</{cp}legend>", small_text(cp, &ap, &ns, s)),
+                    Some(s) => format!(
+                        "{open}>{}</{cp}legend>",
+                        small_text(cp, (&ap, &ns), Some(s), Ink::Body)
+                    ),
                 };
                 set(p, chart, xml, "legend", CHART_ORDER, &new);
             }
@@ -415,7 +484,8 @@ fn boxed(xml: &str, at: usize, b: &BoxLook) -> Plain<String> {
     })
 }
 
-fn labelled(xml: &str, at: usize, kind: &str, tag: &Tag) -> Plain<String> {
+fn labelled(xml: &str, at: usize, kind: &str, tag: &Tag, host: Host) -> Plain<String> {
+    let (ap, ns) = drawing(&parse(xml).ok_or_else(|| bad(LABEL))?);
     if tag.show.as_ref().is_some_and(Vec::is_empty) {
         return on_series(xml, at, |s, p| {
             set(p, s, xml, "dataLabels", SERIES_ORDER, "");
@@ -448,8 +518,9 @@ fn labelled(xml: &str, at: usize, kind: &str, tag: &Tag) -> Plain<String> {
                 .filter(|x| !x.is_empty())
                 .map_or(String::new(), |x| format!(" pos=\"{x}\""));
             let new = format!(
-                "<{cp}dataLabels{pos}>{}{}</{cp}dataLabels>",
+                "<{cp}dataLabels{pos}>{}{}{}</{cp}dataLabels>",
                 num_fmt(cp, tag.fmt.as_deref().unwrap_or("")),
+                label_text(kind, s, (&ap, &ns), host),
                 see(cp, tag.show.as_ref().unwrap_or(&usual))
             );
             set(p, s, xml, "dataLabels", SERIES_ORDER, &new);
@@ -582,7 +653,7 @@ pub(crate) fn applied(
         }
     }
     for (k, tag) in &plan.labels {
-        out = labelled(&out, spots[*k], kind, tag)?;
+        out = labelled(&out, spots[*k], kind, tag, host)?;
     }
     let first = spots.first().copied().unwrap_or(0);
     if let Some(all) = &plan.subtotals {
@@ -594,33 +665,43 @@ pub(crate) fn applied(
     Ok(out)
 }
 
-/// 新图的字号写死（PowerPoint 里样式部件的字号太小），底子透明，跟着页的背景走。
-pub(crate) fn sized(xml: &str, size: u32) -> Plain<String> {
+/// 新图的字：压在色块上的标签写明颜色。PowerPoint 里样式部件的字号太小，字号（连颜色）写死，底子透明，跟着页的背景走。
+pub(crate) fn dressed(xml: &str, kind: &str, host: Host) -> Plain<String> {
     patched(xml, |root, p| {
         let (ap, ns) = drawing(root);
+        let ns = (ap.as_str(), ns.as_str());
         let cp = root.prefix();
-        let text = small_text(cp, &ap, &ns, size);
-        let holders = axes(root)
-            .into_iter()
-            .map(|a| (a, AXIS_ORDER))
-            .chain(
-                root.path(&["chart", "legend"])
-                    .into_iter()
-                    .map(|l| (l, LEGEND_ORDER)),
-            )
-            .chain(
-                sers(root)
-                    .into_iter()
-                    .filter_map(|s| Some((s.child("dataLabels")?, LABELS_ORDER))),
-            );
+        for s in sers(root) {
+            if let Some(d) = s.child("dataLabels").filter(|d| d.child("txPr").is_none()) {
+                set(
+                    p,
+                    d,
+                    xml,
+                    "txPr",
+                    LABELS_ORDER,
+                    &label_text(kind, s, ns, host),
+                );
+            }
+        }
+        if host.size.is_none() {
+            return Ok(());
+        }
+        let text = small_text(cp, ns, host.size, Ink::Body);
+        let holders = axes(root).into_iter().map(|a| (a, AXIS_ORDER)).chain(
+            root.path(&["chart", "legend"])
+                .into_iter()
+                .map(|l| (l, LEGEND_ORDER)),
+        );
         for (e, order) in holders {
             if e.child("txPr").is_none() {
                 set(p, e, xml, "txPr", order, &text);
             }
         }
         if root.child("spPr").is_none() {
-            let sp =
-                format!("<{cp}spPr{ns}><{ap}noFill/><{ap}ln><{ap}noFill/></{ap}ln></{cp}spPr>");
+            let sp = format!(
+                "<{cp}spPr{}><{ap}noFill/><{ap}ln><{ap}noFill/></{ap}ln></{cp}spPr>",
+                ns.1
+            );
             set(p, root, xml, "spPr", SPACE_ORDER, &sp);
         }
         Ok(())

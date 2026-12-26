@@ -113,10 +113,11 @@ pub(crate) fn series_xml(
         ),
         "funnel" => ("funnel", see(1, 0, ""), String::new()),
         "sunburst" => ("sunburst", see(0, 1, " pos=\"ctr\""), String::new()),
+        // 大类名也压在色块上（Excel 新建时的写法）：写成横幅的话，它在块外面，和标签同色就看不见。
         "treemap" => (
             "treemap",
             see(0, 1, " pos=\"inEnd\""),
-            format!("<{cp}layoutPr><{cp}parentLabelLayout val=\"banner\"/></{cp}layoutPr>"),
+            format!("<{cp}layoutPr><{cp}parentLabelLayout val=\"overlapping\"/></{cp}layoutPr>"),
         ),
         "box_whisker" => (
             "boxWhisker",

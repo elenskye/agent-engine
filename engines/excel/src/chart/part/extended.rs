@@ -79,7 +79,7 @@ pub(super) fn create(
     let base = build::chart_xml(kind, &feed);
     let spots: Vec<usize> = (0..data.names.len()).collect();
     let xml = look::applied(&base, kind, &spots, &plan, host, true)?;
-    let xml = look::sized(&xml, style.size)?;
+    let xml = look::dressed(&xml, kind, host)?;
     let workbook = sheet::new_workbook(data, None, &[], false, cancel)?;
     checked(None, &xml, Some(&workbook), cancel)?;
     verify::chart_ex::created(&xml, kind, &asked(look))?;

@@ -350,6 +350,7 @@ pub(super) fn create(kind: &str, feed: &Feed, w: &Wish<'_>) -> Plain<Drawn> {
         look::Host::default(),
         false,
     )?;
+    let xml = look::dressed(&xml, kind, look::Host::default())?;
     Ok(Drawn {
         what: told(&plan, &look, &names),
         warnings: renamed_note(&plan, false),

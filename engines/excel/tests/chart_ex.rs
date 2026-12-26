@@ -250,6 +250,32 @@ fn looks_are_written_and_changed_one_at_a_time() {
     assert!(part(&b, EX).contains("quartileMethod=\"inclusive\""));
 }
 
+/// 标签压在色块上的几种写明颜色：深块白字，系列写死浅色的深字；后来才加的标签一样。
+#[test]
+fn labels_on_blocks_say_their_color() {
+    let source = book();
+    let white = "<a:defRPr><a:solidFill><a:srgbClr val=\"FFFFFF\"/></a:solidFill></a:defRPr>";
+    for kind in ["sunburst", "treemap", "funnel"] {
+        let (one, _) = done(&source, add(kind));
+        assert!(part(&one, EX).contains(white), "{kind}");
+        let at = |labels: Value| json!({"edit": [{"sheet": "数 据", "chart": 1, "data_labels": labels}]});
+        let (two, _) = done(&one, at(json!({"show": []})));
+        assert!(!part(&two, EX).contains("dataLabels"), "{kind}");
+        let (three, _) = done(&two, at(json!({"show": ["category"]})));
+        assert!(part(&three, EX).contains(white), "{kind}");
+    }
+    let (light, _) = done(
+        &source,
+        json!({"add": [{"sheet": "数 据", "type": "funnel", "data": "A1:B6",
+            "series": [{"index": 1, "color": "#FFE699"}]}]}),
+    );
+    let xml = part(&light, EX);
+    assert!(xml.contains("404040") && !xml.contains("FFFFFF"));
+    // 别的几种跟着样式部件。
+    let (w, _) = done(&source, add("waterfall"));
+    assert!(!part(&w, EX).contains("solidFill"));
+}
+
 #[test]
 fn wrong_requests_are_refused_with_a_reason() {
     let source = book();
@@ -451,6 +477,9 @@ fn verifier_catches_broken_output() {
             "layoutId=\"funnel\"",
         ),
         ("box_whisker", EX, "\"exclusive\"", "\"other\""),
+        ("funnel", EX, "<a:srgbClr val=\"FFFFFF\"/>", ""),
+        ("sunburst", EX, "<a:endParaRPr", "<a:x"),
+        ("treemap", EX, "\"overlapping\"", "\"banner\""),
         (
             "box_whisker",
             EX,
