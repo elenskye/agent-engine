@@ -419,6 +419,9 @@ pub(super) fn render_as(
         if truncated && !shape.section {
             let mut n = args.clone();
             n["offset"] = json!(end);
+            if shape.focus.is_some() {
+                n["focus"] = json!("");
+            }
             next = Some(stamp.bind(n));
             text.push_str("\n续取时把 next 整个并入原参数。");
         }

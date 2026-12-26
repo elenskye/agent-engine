@@ -158,7 +158,11 @@ pub(crate) fn send_paid(
     let mut ok = false;
     transport
         .send_with_head(req, cancel, &mut |head| ok = head.status == 200)
-        .map_err(|err| if ok { Error::BadReply } else { err })
+        .map_err(|err| match (ok, err) {
+            (true, Error::Cancelled) => Error::PaidCancelled,
+            (true, _) => Error::BadReply,
+            (_, e) => e,
+        })
 }
 
 /// 发请求的那一层。全部同步；实现要 `Send + Sync`，App 可以在线程间共用一份。

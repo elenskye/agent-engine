@@ -568,14 +568,23 @@ fn fence(s: &str) -> String {
 }
 
 fn txt_read(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Output, ToolError> {
-    let span = span(args)?;
+    let (span, resume) = if args.get("stamp").is_some()
+        && let Some(cues) = args["cues"].as_str().filter(|s| !s.is_empty())
+        && args["time"].as_str().is_some_and(|s| !s.is_empty())
+    {
+        let mut args = args.clone();
+        args["cues"] = json!("");
+        (span(&args)?, Some(Span::cues(cues).map_err(tool_error)?))
+    } else {
+        (span(args)?, None)
+    };
     let (doc, bytes) = load_bytes(args, ctx)?;
     let stamp = engine_core::cursor::Stamp::new(args, &bytes)?;
     let max_chars = args["max_chars"]
         .as_u64()
         .unwrap_or(crate::READ_CHARS as u64) as usize;
     let e = doc
-        .read_span(span.as_ref(), max_chars)
+        .read_span(span.as_ref(), max_chars, resume.as_ref())
         .map_err(tool_error)?;
     ctx.cancel.check()?;
     let mut head = vec![doc.format.label().to_string()];
@@ -601,7 +610,20 @@ fn txt_read(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
         fence(&e.text)
     );
     let position = e.next.as_ref().map(|n| json!(n));
-    let next = position.as_ref().map(|n| stamp.bind(n.clone()));
+    let next = position.clone().map(|mut n| {
+        if n.get("lines").is_some() && args.get("section").is_some() {
+            n["section"] = json!("");
+        }
+        if n.get("cues").is_some()
+            && let Some(time) = args.get("time")
+        {
+            n["time"] = time.clone();
+        }
+        if (n.get("from").is_some() || n.get("lines").is_some()) && n.get("column").is_none() {
+            n["column"] = json!(1);
+        }
+        stamp.bind(n)
+    });
     if let Some(n) = &next {
         text += &format!(
             "\n（没读完，这次读了 {} 字。接着读：txt_read 加参数 {n}）",

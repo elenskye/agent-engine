@@ -88,7 +88,7 @@ pub mod testing {
 
     impl DocumentExt for Document {
         fn read(&self, span: Option<&Span>, max_chars: usize) -> Result<Excerpt, Error> {
-            self.read_span(span, max_chars)
+            self.read_span(span, max_chars, None)
         }
         fn select(&self, span: &Span) -> Result<Range<usize>, Error> {
             self.select_span(span)

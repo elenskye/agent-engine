@@ -160,7 +160,7 @@ pub struct Compared {
     pub revisions: usize,
     pub format_revisions: usize,
     pub warnings: Vec<String>,
-    /// 正文和表格的字一样（开格式修订时仍可能有文件）
+    /// 正文和表格的字一样，未写成修订的差异也算。
     pub same: bool,
     /// 核对要的（`verify` 用）
     #[serde(skip)]
@@ -348,7 +348,7 @@ fn compare(
     let pieces = field_pieces(&ntree);
     let mut bare: HashSet<usize> = HashSet::new();
     // 多半一遍就好；有域被拆进不同修订的，把它的结构留在外面再写（每遍 `bare` 只多不少，到头就停）
-    let (mut cx, pkg) = loop {
+    let (mut cx, pkg, same) = loop {
         cancel.check()?;
         let mut cx = Cx {
             paired_props: HashMap::new(),
@@ -375,6 +375,7 @@ fn compare(
             patches: Vec::new(),
             seq: 10,
             edits: BTreeMap::new(),
+            last_pair: None,
             marked: HashSet::new(),
             items: Vec::new(),
             dropped: BTreeSet::new(),
@@ -386,23 +387,25 @@ fn compare(
             cancel,
         };
         cx.container(ob, nb)?;
+        // 正文及表格未能标成修订的差异也要算，页眉页脚等另列。
+        let same = cx.items.iter().all(|(_, _, it)| it.kind == Kind::Format);
         cx.stories(&oread, &nread);
         if cx.marks == 0 || !write_file {
-            break (cx, None);
+            break (cx, None, same);
         }
         cx.finish();
         let out_xml = patch::splice(&nsrc, std::mem::take(&mut cx.patches));
         let mut pkg = npkg.clone();
         pkg.set(&nmain, out_xml.clone().into_bytes());
         if pieces.is_empty() {
-            break (cx, Some(pkg));
+            break (cx, Some(pkg), same);
         }
         let scan = revisions::scan(&pkg, &nmain)?;
         let split = split_fields(&out_xml, &scan, &nmain)?;
         let before = bare.len();
         bare.extend(split.iter().filter_map(|k| pieces.get(*k)));
         if bare.len() == before {
-            break (cx, Some(pkg));
+            break (cx, Some(pkg), same);
         }
     };
 
@@ -420,7 +423,6 @@ fn compare(
             Kind::Unmarked => counts.unmarked += 1,
         }
     }
-    let same = counts.changed + counts.added + counts.deleted == 0;
     let mut said = Said {
         paired_props: cx.paired_props,
         track: opts.track_formats,
@@ -1112,13 +1114,16 @@ fn row_key(tr: Node) -> String {
 
 // ---------- 写 ----------
 
+type Property = (String, String);
+
 /// 一段要改的段落属性和段首
 struct ParaEdit {
     range: (usize, usize),
     open: (usize, usize),
     ppr: Option<(usize, usize)>,
-    kids: Vec<(String, String)>,
-    mark_kids: Vec<(String, String)>,
+    kids: Vec<Property>,
+    mark_kids: Vec<Property>,
+
     /// 段落标记的修订（`<w:ins …/>`、`<w:del …/>`）
     mark: Option<String>,
     /// 放在段落属性后面的（整段换写时旧稿的字）
@@ -1213,6 +1218,8 @@ struct Cx<'s> {
     patches: Vec<Patch>,
     seq: usize,
     edits: BTreeMap<usize, ParaEdit>,
+    // 新段、旧段的字节起点。末尾加段时可能借前一个段落标记。
+    last_pair: Option<(usize, usize, Vec<Property>)>,
     /// 段落标记标过修订的段
     marked: HashSet<usize>,
     /// （位置，先后，一处）
@@ -1305,6 +1312,7 @@ impl<'s> Cx<'s> {
                 ppr: a.ppr,
                 kids: a.ppr_kids.clone(),
                 mark_kids: a.mark.clone(),
+
                 mark: None,
                 front: String::new(),
                 self_closing: a.open.1 == a.range.1
@@ -1371,48 +1379,39 @@ impl<'s> Cx<'s> {
             .collect()
     }
 
-    /// 旧稿一段里第 lo..hi 个字和它们的格式
-    fn old_chars(
+    /// 按旧稿 run 合并，不能给每个字复制整份属性。
+    fn del_xml(
         &mut self,
         a: &Analyzed,
-        lo: usize,
-        hi: usize,
+        indices: impl Iterator<Item = usize>,
         fallback: &str,
-    ) -> Vec<(char, String)> {
-        (lo..hi)
-            .map(|k| {
-                let run = a.runs.get(a.run_of(k));
-                let rpr = run.map_or_else(
-                    || fallback.to_string(),
-                    |r| {
-                        if self.track {
-                            let attrs = self.old_properties(&r.rpr);
-                            if attrs.is_empty() {
-                                String::new()
-                            } else {
-                                format!("<{0}:rPr>{attrs}</{0}:rPr>", self.w)
-                            }
-                        } else {
-                            self.rpr_of(&r.rpr)
-                        }
-                    },
-                );
-                (a.plain[k], rpr)
-            })
-            .collect()
-    }
-
-    /// 删掉的字写成 `w:del`（空的交空串）
-    fn del_xml(&mut self, chars: &[(char, String)]) -> String {
-        if chars.is_empty() {
+    ) -> String {
+        let mut indices = indices.peekable();
+        if indices.peek().is_none() {
             return String::new();
         }
         let w = self.w.clone();
         let mut out = format!("<{w}:del {}>", self.attrs());
-        let mut i = 0;
-        while i < chars.len() {
-            let rpr = &chars[i].1;
-            let n = chars[i..].iter().take_while(|c| &c.1 == rpr).count();
+        while let Some(&k) = indices.peek() {
+            let ri = a.run_of(k);
+            let run = a.runs.get(ri);
+            #[cfg(all(test, feature = "samples"))]
+            RUN_COPIES.with(|n| n.set(n.get() + 1));
+            let rpr = run.map_or_else(
+                || fallback.to_string(),
+                |r| {
+                    if self.track {
+                        let attrs = self.old_properties(&r.rpr);
+                        if attrs.is_empty() {
+                            String::new()
+                        } else {
+                            format!("<{0}:rPr>{attrs}</{0}:rPr>", self.w)
+                        }
+                    } else {
+                        self.rpr_of(&r.rpr)
+                    }
+                },
+            );
             out.push_str(&format!("<{w}:r>{rpr}"));
             let mut t = String::new();
             let flush = |out: &mut String, t: &mut String| {
@@ -1424,7 +1423,8 @@ impl<'s> Cx<'s> {
                     t.clear();
                 }
             };
-            for (c, _) in &chars[i..i + n] {
+            while let Some(j) = indices.next_if(|j| a.run_of(*j) == ri) {
+                let c = &a.plain[j];
                 match c {
                     '\t' => {
                         flush(&mut out, &mut t);
@@ -1439,7 +1439,6 @@ impl<'s> Cx<'s> {
             }
             flush(&mut out, &mut t);
             out.push_str(&format!("</{w}:r>"));
-            i += n;
         }
         out.push_str(&format!("</{w}:del>"));
         out
@@ -1493,8 +1492,7 @@ impl<'s> Cx<'s> {
             ));
         }
         let ppr = props(&w, "pPr", kids, PPR_ORDER);
-        let chars = self.old_chars(a, info.chars.0, info.chars.1, "");
-        (ppr, self.del_xml(&chars))
+        (ppr, self.del_xml(a, info.chars.0..info.chars.1, ""))
     }
 
     /// 几段删除放在 `p` 里域的开头后面（`at`）：第一段接着开头写，`p` 剩下的另起一段
@@ -2052,6 +2050,31 @@ impl<'s> Cx<'s> {
                 .iter()
                 .any(|(p, _)| has_sect(*p) && !(ends_field && *p == last))
             && prev_p(first).is_some_and(|p| self.mark(p, true));
+        if self.track
+            && borrow_previous
+            && let Some(prev) = prev_p(first)
+        {
+            // 拒绝插入时合并段落，保留最后一个标记上的属性。
+            let (old, ordinal) = if let Some((_, old_pos, attrs)) = self
+                .last_pair
+                .take()
+                .filter(|(pos, _, _)| *pos == prev.range().start)
+            {
+                (attrs, self.oord.get(&old_pos).copied())
+            } else {
+                let old = self.edits[&prev.range().start]
+                    .kids
+                    .iter()
+                    .filter(|(k, _)| !matches!(k.as_str(), "rPr" | "sectPr" | "pPrChange"))
+                    .cloned()
+                    .collect();
+                (old, None)
+            };
+            let change = self.format_change("pPr", &old, ordinal);
+            self.pedit(last, &run.last().unwrap().1.a)
+                .kids
+                .push(("pPrChange".into(), change));
+        }
         for (k, (p, info)) in run.iter().enumerate() {
             let has_follower = k + 1 < run.len() || last_has_follower;
             let (para, container, label) = self.place(*p);
@@ -2426,7 +2449,11 @@ impl<'s> Cx<'s> {
             }
         };
         if self.formats > initial {
-            note = Some(format!("另写了 {} 处格式修订", self.formats - initial));
+            let text = note.get_or_insert_with(String::new);
+            if !text.is_empty() {
+                text.push('；');
+            }
+            text.push_str(&format!("另写了 {} 处格式修订", self.formats - initial));
         }
         let (para, container, label) = self.place(nn);
         self.item(
@@ -2473,13 +2500,13 @@ impl<'s> Cx<'s> {
                 let change = self.format_change("pPr", &old, self.oord.get(&oi.a.range.0).copied());
                 self.pedit(nn, a).kids.push(("pPrChange".into(), change));
             }
+            self.last_pair = Some((a.range.0, oi.a.range.0, old));
         }
     }
 
     fn whole(&mut self, nn: Node, oi: &PInfo, ni: &PInfo) {
         self.paragraph_format(nn, oi, ni);
-        let chars = self.old_chars(&oi.a, oi.chars.0, oi.chars.1, "");
-        let x = self.del_xml(&chars);
+        let x = self.del_xml(&oi.a, oi.chars.0..oi.chars.1, "");
         self.front(nn, &ni.a, x);
         self.wrap_runs(nn, true, ni.bytes);
     }
@@ -2596,16 +2623,14 @@ impl<'s> Cx<'s> {
                 touched.insert(a.run_of(*k));
             }
         }
-        // 域和超链接内不能挪动 run；整段 run 同一种原格式时只改 rPr。
-        let mut nested = BTreeMap::new();
+        // 只改格式时在原容器里拆 run，保留域、超链接和原来的字序。
         for (k, prev) in previous.iter().enumerate() {
-            if let Some(old) = prev {
+            if prev.is_some() {
                 let ri = a.run_of(k);
-                if usable(k) {
-                    touched.insert(ri);
-                } else {
-                    nested.insert(ri, *old);
+                if ri == NO_RUN {
+                    return Err("找不到文字格式所在的 run".into());
                 }
+                touched.insert(ri);
             }
         }
         let mut rnodes: HashMap<usize, Node> = HashMap::new();
@@ -2618,22 +2643,6 @@ impl<'s> Cx<'s> {
             rnodes.insert(*ri, node);
         }
 
-        for (ri, old) in nested {
-            let run = &a.runs[ri];
-            let Some(r) = nn
-                .descendants()
-                .find(|d| patch::is(d, "r") && d.range().start == run.range.0)
-            else {
-                continue;
-            };
-            let change = self.format_change("rPr", &oi.a.runs[old].rpr, None);
-            let mut kids = run.rpr.clone();
-            kids.push(("rPrChange".into(), change));
-            let pos = patch::start_tag_end(src, r);
-            let range =
-                patch::child(r, "rPr").map_or((pos, pos), |p| (p.range().start, p.range().end));
-            self.patch(range, props(&self.w, "rPr", kids, RPR_ORDER));
-        }
         self.paragraph_format(nn, oi, ni);
         // 都行：写
         let fallback = |k: Option<usize>| -> String { k.map_or("", |k| a.rpr_at(k)).to_string() };
@@ -2649,12 +2658,11 @@ impl<'s> Cx<'s> {
             } else {
                 fallback(near)
             };
-            let mut chars = Vec::new();
-            for i in list {
+            let indices = list.into_iter().flat_map(|i| {
                 let t = &oi.toks[i];
-                chars.extend(self.old_chars(&oi.a, t.lo, t.hi, &fb));
-            }
-            let x = self.del_xml(&chars);
+                t.lo..t.hi
+            });
+            let x = self.del_xml(&oi.a, indices, &fb);
             match at {
                 At::Before(k) => before.entry(k).or_default().push_str(&x),
                 At::After(k) => after.entry(k).or_default().push_str(&x),
@@ -2707,7 +2715,10 @@ impl<'s> Cx<'s> {
                 }
             }
             let mut xml = String::new();
-            let mut open = Some(&src[run.range.0..patch::start_tag_end(src, rnode)]);
+            let head = &src[run.range.0..patch::start_tag_end(src, rnode)];
+            // 域内的 run 可能就地声明了命名空间，拆出的每段仍要能解析。
+            let mut open = Some(head);
+            let repeat_head = head.contains("xmlns");
             let body = |pcs: Vec<Pc>| -> String {
                 pcs.into_iter()
                     .map(|pc| match pc {
@@ -2721,6 +2732,7 @@ impl<'s> Cx<'s> {
                     G::Keep(fmt, pcs) => {
                         let o = open
                             .take()
+                            .or(repeat_head.then_some(head))
                             .map_or_else(|| format!("<{w}:r>"), str::to_string);
                         let rpr = if let Some(i) = fmt {
                             let change = self.format_change("rPr", &oi.a.runs[i].rpr, None);
@@ -3048,4 +3060,19 @@ mod tests {
         ));
         assert!(!prefixes_ok(r#"<w14:textOutline w14:w="9"/>"#, "w"));
     }
+}
+
+#[cfg(all(test, feature = "samples"))]
+thread_local! { static RUN_COPIES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)}; }
+#[cfg(all(test, feature = "samples"))]
+#[test]
+fn shared_run() {
+    use crate::samples::{compare_doc as doc, compare_table as table};
+    let make = |t: String| Document::open(&doc(&(t + "<w:p/>"), &[]).write().unwrap()).unwrap();
+    let old = make(
+        table(&[&["A"], &[&"字".repeat(500)]]).replace("<w:r>", r#"<w:r><w:rPr><w:b/></w:rPr>"#),
+    );
+    RUN_COPIES.set(0);
+    run(&old, &make(table(&[&["A"]])), &Options::now("test")).unwrap();
+    assert_eq!(RUN_COPIES.get(), 1);
 }

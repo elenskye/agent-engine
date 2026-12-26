@@ -1257,6 +1257,7 @@ fn grid_exceptions_and_row_check() {
         ));
         let out = run(&old, &new);
         assert_eq!(kinds(&out), [Kind::Unmarked]);
+        assert!(!out.same);
     }
     let old = bytes(&doc(&t, &[]));
     let out = both(&old, &new);
@@ -1364,4 +1365,117 @@ fn old_paragraph_style_and_run_split() {
         .filter_map(|t| t.text())
         .collect();
     assert_eq!(bold, "乙");
+}
+
+#[test]
+fn borrowed_mark() {
+    let old = bytes(&doc(&para(r#"<w:jc w:val="center"/>"#, &r("A")), &[]));
+    let new = bytes(&doc(
+        &(para(r#"<w:jc w:val="center"/>"#, &r("A")) + &para(r#"<w:jc w:val="right"/>"#, &r("B"))),
+        &[],
+    ));
+    let n = Document::open(&new).unwrap();
+    let out = compare::run(
+        &Document::open(&old).unwrap(),
+        &n,
+        &Options {
+            track_formats: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    let mut bad = n.package().clone();
+    bad.set(
+        "word/document.xml",
+        {
+            let mut xml = document_xml(&out.bytes);
+            let pos = xml.rfind("center").unwrap();
+            xml.replace_range(pos..pos + 6, "left");
+            xml
+        }
+        .into_bytes(),
+    );
+    assert!(compare::verify(&n, &out, &bytes(&bad)).is_err());
+    assert!(document_xml(&decide(&out.bytes, Action::Reject)).contains("center"));
+    let changed = bytes(&doc(&para(r#"<w:jc w:val="both"/>"#, &r("A")), &[]));
+    let out = compare::run(
+        &Document::open(&changed).unwrap(),
+        &n,
+        &Options {
+            track_formats: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert!(document_xml(&decide(&out.bytes, Action::Reject)).contains("both"));
+}
+#[test]
+fn row_boundary() {
+    let make = |t: String| bytes(&doc(&(t + &table(&[&["C"]])), &[]));
+    let old = make(table(&[&["A"], &["B"]]));
+    let new = make(table(&[&["A"]]));
+    let out = run(&old, &new);
+    let n = Document::open(&new).unwrap();
+    let mut bad = n.package().clone();
+    let mut xml = document_xml(&out.bytes);
+    bad.set(
+        "word/document.xml",
+        xml.replacen("</w:tcPr>", r#"<w:gridSpan w:val="2"/></w:tcPr>"#, 1)
+            .into_bytes(),
+    );
+    assert!(compare::verify(&n, &out, &bytes(&bad)).is_err());
+    let pos = xml.find("<w:trPr>").unwrap();
+    let start = xml[..pos].rfind("<w:tr>").unwrap();
+    let end = pos + xml[pos..].find("</w:tr>").unwrap() + 7;
+    let row = xml[start..end].to_owned();
+    xml.replace_range(start..end, "");
+    xml.insert_str(xml.rfind("<w:tr>").unwrap(), &row);
+    bad.set("word/document.xml", xml.into_bytes());
+    assert!(compare::verify(&n, &out, &bytes(&bad)).is_err());
+}
+#[test]
+fn nested_formats() {
+    let make = |s: &str| {
+        Document::open(&bytes(&doc(
+            &para(
+                "",
+                &format!(r#"<w:fldSimple w:instr=" PAGE ">{s}</w:fldSimple>"#),
+            ),
+            &[],
+        )))
+        .unwrap()
+    };
+    let old = make("<w:r><w:rPr><w:b/></w:rPr><w:t>甲</w:t></w:r><w:r><w:t>乙</w:t></w:r>");
+    for raw in [
+        r("甲乙"),
+        r("甲乙").replace("<w:r>", r#"<w:r xmlns:local="urn:example">"#),
+    ] {
+        let out = compare::run(
+            &old,
+            &make(&raw),
+            &Options {
+                track_formats: true,
+                ..opts()
+            },
+        )
+        .unwrap();
+        assert!(document_xml(&decide(&out.bytes, Action::Reject)).contains("<w:b"));
+    }
+}
+
+#[test]
+fn equation_note() {
+    let make = |x: &str| {
+        Document::open(&bytes(&doc(&para(&format!(r#"<w:jc w:val="{x}"/>"#),&format!(r#"{}<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>{x}</m:t></m:r></m:oMath>"#,r("前"))),&[]))).unwrap()
+    };
+    let out = compare::run(
+        &make("left"),
+        &make("right"),
+        &Options {
+            track_formats: true,
+            ..opts()
+        },
+    )
+    .unwrap();
+    assert!(out.items[0].note.as_ref().unwrap().contains("公式"));
 }

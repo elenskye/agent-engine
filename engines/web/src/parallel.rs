@@ -41,7 +41,7 @@ pub(crate) fn search(
             true,
         )
         .inspect_err(|e| {
-            if *e == Error::BadReply {
+            if matches!(e, Error::BadReply | Error::PaidCancelled) {
                 on_usage(None);
             }
         })?;
@@ -97,7 +97,7 @@ pub(crate) fn extract(
             true,
         )
         .inspect_err(|e| {
-            if *e == Error::BadReply {
+            if matches!(e, Error::BadReply | Error::PaidCancelled) {
                 record(urls.len() as f64, true);
             }
         })?;

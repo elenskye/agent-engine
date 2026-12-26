@@ -417,10 +417,12 @@ impl Document {
     }
 
     /// 读一段：`span` 为空就从头读；最多 `max_chars` 字，截在单元边上（一个单元就超了的，截在行边上）。
+    // 按时间筛选的字幕可能乱序，续取时仍要在余下的条号范围内逐条检查时间。
     pub(crate) fn read_span(
         &self,
         span: Option<&Span>,
         max_chars: usize,
+        resume: Option<&Span>,
     ) -> Result<Excerpt, Error> {
         let max_chars = max_chars.max(1);
         if self.format == crate::Format::Epub {
@@ -429,7 +431,7 @@ impl Document {
         if self.within_front_matter(span) {
             return Ok(self.read_front_matter(span, max_chars));
         }
-        let range = match span {
+        let range = match resume.or(span) {
             Some(s) => self.select_span(s)?,
             None => 0..self.units.len(),
         };
@@ -482,7 +484,7 @@ impl Document {
             }
             let n = text.chars().count();
             if chars > 0 && chars + n > max_chars {
-                next = self.continuation(span, i, None);
+                next = self.continuation(resume.or(span), i, None);
                 break;
             }
             let (text, loc, cut) = if n > max_chars {
@@ -499,7 +501,7 @@ impl Document {
             chars += text.chars().count();
             end = i + 1;
             if let Some(line) = cut {
-                next = self.continuation(span, i, Some(line));
+                next = self.continuation(resume.or(span), i, Some(line));
                 break;
             }
         }
@@ -934,7 +936,7 @@ mod tests {
     fn read_text_by_lines() {
         let d = doc("a.txt", "一\n二\n三\n\n四\n五\n");
         let e = d
-            .read_span(Some(&Span::lines("2-5").unwrap()), READ_CHARS)
+            .read_span(Some(&Span::lines("2-5").unwrap()), READ_CHARS, None)
             .unwrap();
         assert_eq!(e.text, "〔第 2–3 行〕\n二\n三\n\n〔第 5 行〕\n四");
         assert_eq!((e.units.clone(), e.next.clone()), (0..2, None));
@@ -962,10 +964,10 @@ mod tests {
             .map(|i| format!("第{i}段，十个字左右。\n\n"))
             .collect();
         let d = doc("a.txt", &text);
-        let e = d.read_span(None, 25).unwrap();
+        let e = d.read_span(None, 25, None).unwrap();
         assert_eq!(e.units, 0..2);
         assert_eq!(e.next, Some(Span::Lines { first: 5, last: 20 }));
-        let e2 = d.read_span(e.next.as_ref(), 25).unwrap();
+        let e2 = d.read_span(e.next.as_ref(), 25, None).unwrap();
         assert_eq!(e2.units, 2..4);
         assert!(e2.text.starts_with("〔第 5 行〕\n第3段"));
         // 一个单元就超过上限：截在行边上
@@ -979,7 +981,7 @@ mod tests {
                     .join("\n")
             ),
         );
-        let e = big.read_span(None, 7).unwrap();
+        let e = big.read_span(None, 7, None).unwrap();
         assert_eq!(e.text, "〔第 1–2 行〕\n第1行\n第2行");
         assert_eq!(e.next, Some(Span::Lines { first: 3, last: 6 }));
     }
@@ -995,7 +997,7 @@ mod tests {
         let mut span = None;
         let mut rounds = 0;
         loop {
-            let e = d.read_span(span.as_ref(), 2500).unwrap();
+            let e = d.read_span(span.as_ref(), 2500, None).unwrap();
             for piece in e.text.split("\n\n") {
                 got.push_str(piece.split_once('\n').unwrap().1);
             }
@@ -1015,6 +1017,7 @@ mod tests {
                     last: 1,
                 }),
                 READ_CHARS,
+                None,
             )
             .unwrap();
         assert!(e.text.starts_with("〔第 1 行，第 5 字起〕\n写的是"));
@@ -1035,17 +1038,19 @@ mod tests {
             d.select_span(&Span::section("三")).unwrap_err().to_string(),
             "没有这一段：没有标题「三」。"
         );
-        let e = d.read_span(Some(&Span::section("一")), READ_CHARS).unwrap();
+        let e = d
+            .read_span(Some(&Span::section("一")), READ_CHARS, None)
+            .unwrap();
         assert_eq!(
             e.text,
             "〔第 1 行〕\n# 一\n\n〔第 3 行〕\n甲\n\n〔第 5 行〕\n## 子\n\n〔第 7 行〕\n乙"
         );
         // 从一节中间开始读，先写标题路径
         let e = d
-            .read_span(Some(&Span::lines("7-11").unwrap()), READ_CHARS)
+            .read_span(Some(&Span::lines("7-11").unwrap()), READ_CHARS, None)
             .unwrap();
         assert!(e.text.starts_with("〔一 › 子〕\n\n〔第 7 行〕\n乙"));
-        let e = d.read_span(Some(&Span::section("一")), 2).unwrap();
+        let e = d.read_span(Some(&Span::section("一")), 2, None).unwrap();
         assert_eq!(e.next, Some(Span::Lines { first: 3, last: 7 }));
         assert_eq!(
             doc("a.txt", "x")
@@ -1063,7 +1068,11 @@ mod tests {
             "1\n00:00:01,000 --> 00:00:02,000\n一\n\n2\n00:09:00,000 --> 00:09:01,000\n乱序\n\n3\n00:00:03,000 --> 00:00:04,000\n三\n",
         );
         let e = d
-            .read_span(Some(&Span::time("00:00:00-00:00:05").unwrap()), READ_CHARS)
+            .read_span(
+                Some(&Span::time("00:00:00-00:00:05").unwrap()),
+                READ_CHARS,
+                None,
+            )
             .unwrap();
         assert_eq!(
             e.text,
@@ -1078,7 +1087,7 @@ mod tests {
             "1\n00:00:01,000 --> 00:00:02,000\n一\n\n2\n00:00:03,000 --> 00:00:04,000\n二\n\n3\n00:00:05,000 --> 00:00:06,000\n三\n",
         );
         let e = d
-            .read_span(Some(&Span::cues("2-3").unwrap()), READ_CHARS)
+            .read_span(Some(&Span::cues("2-3").unwrap()), READ_CHARS, None)
             .unwrap();
         assert_eq!(
             e.text,
@@ -1101,7 +1110,7 @@ mod tests {
                 .kind(),
             "bad_range"
         );
-        let e = d.read_span(None, 1).unwrap();
+        let e = d.read_span(None, 1, None).unwrap();
         assert_eq!(e.next, Some(Span::Cues { first: 2, last: 3 }));
         assert_eq!(
             d.select_span(&Span::lines("1").unwrap())

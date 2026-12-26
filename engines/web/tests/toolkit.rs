@@ -387,3 +387,31 @@ fn counting_only_does_not_talk_about_a_list() {
     assert_eq!(out.data["truncated"], true);
     assert!(!out.text.contains("只列了"), "{}", out.text);
 }
+
+#[test]
+fn missed_focus() {
+    let host = LocalHost::default();
+    let cancel = Cancel::new();
+    let mut args =
+        json!({"file":"tests/fixtures/html/en-blog.html","focus":"量子计算","max_chars":500});
+    let full = tools::call(
+        "web_extract",
+        &json!({"file":args["file"],"max_chars":100000}),
+        &host.ctx(&cancel),
+    )
+    .unwrap();
+    let mut text = String::new();
+    for i in 0..100 {
+        let out = tools::call("web_extract", &args, &host.ctx(&cancel)).unwrap();
+        text.push_str(out.data["markdown"].as_str().unwrap());
+        let Some(next) = out.next else {
+            assert!(i >= 2);
+            assert_eq!(text, full.data["markdown"]);
+            return;
+        };
+        args.as_object_mut()
+            .unwrap()
+            .extend(next.as_object().unwrap().clone());
+    }
+    panic!();
+}

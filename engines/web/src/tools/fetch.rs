@@ -723,7 +723,7 @@ fn paid_pages(
             let reply = client
                 .extract(&urls, depth(args), ctx.cancel)
                 .inspect_err(|e| {
-                    if *e == Error::BadReply {
+                    if matches!(e, Error::BadReply | Error::PaidCancelled) {
                         record(quoted, true);
                     }
                 })
@@ -765,7 +765,12 @@ fn paid_pages(
                         record(1.0, false);
                         replies.push(Ok(page));
                     }
-                    Err(Error::Cancelled) => return Err(ToolError::of("cancelled")),
+                    Err(e @ (Error::Cancelled | Error::PaidCancelled)) => {
+                        if e == Error::PaidCancelled {
+                            record(1.0, true);
+                        }
+                        return Err(ToolError::of("cancelled"));
+                    }
                     Err(Error::NoArticle) => replies.push(Err(none())),
                     Err(e) => {
                         if e == Error::BadReply {

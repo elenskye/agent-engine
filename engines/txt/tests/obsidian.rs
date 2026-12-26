@@ -368,6 +368,14 @@ fn epub(metadata: &str, manifest: &str, guide: &str, files: &[(&str, &[u8])]) ->
          <manifest><item id=\"c\" href=\"c.xhtml\" media-type=\"application/xhtml+xml\"/>{manifest}</manifest>\
          <spine><itemref idref=\"c\"/></spine>{guide}</package>"
     );
+    let opf = if guide == "repeat-spine" {
+        opf.replace(
+            "</spine>",
+            &format!("{}</spine>", "<itemref idref='long'/>".repeat(100)),
+        )
+    } else {
+        opf
+    };
     let container =
         "<container><rootfiles><rootfile full-path=\"OEBPS/b.opf\"/></rootfiles></container>";
     let mut all: Vec<(&str, &[u8])> = vec![
@@ -517,19 +525,23 @@ fn front_budget() {
         "budget.md",
         format!("---\ntitle: {}\nb: c\n---\n", "中".repeat(393)).as_bytes(),
     );
-    let first = call(
-        "txt_read",
-        json!({"file":path,"lines":"2-3","max_chars":200}),
-    )
-    .unwrap();
-    assert_eq!(first.data["next"]["column"], 201);
-    let second = call(
-        "txt_read",
-        json!({"file":path,"lines":"2-3","column":201,"max_chars":200}),
-    )
-    .unwrap();
+    let mut args = json!({"file":path,"lines":"2-3","max_chars":200});
+    let first = call("txt_read", args.clone()).unwrap();
+    let next = first.next.unwrap();
+    assert_eq!(next["column"], 201);
+    args.as_object_mut()
+        .unwrap()
+        .extend(next.as_object().unwrap().clone());
+    let second = call("txt_read", args.clone()).unwrap();
     assert!(second.text.contains(&"中".repeat(200)));
-    assert_eq!(second.data["next"]["lines"], "3");
+    let next = second.next.unwrap();
+    assert_eq!(next["lines"], "3");
+    args.as_object_mut()
+        .unwrap()
+        .extend(next.as_object().unwrap().clone());
+    let third = call("txt_read", args).unwrap();
+    assert!(third.next.is_none());
+    assert!(third.text.contains("b: c"));
 }
 
 #[test]
@@ -545,4 +557,73 @@ fn large_guide() {
         ..Options::default()
     };
     assert!(engine_txt::epub_cover(&book, &opts).unwrap().is_none());
+}
+
+#[test]
+fn spine_budget() {
+    let b = epub(
+        "",
+        &format!("<item id='long' href='{}.html'/>", "z".repeat(512)),
+        "repeat-spine",
+        &[],
+    );
+    assert!(matches!(
+        engine_txt::from_bytes(
+            &b,
+            Some("x.epub"),
+            &Options {
+                max_bytes: 8192,
+                ..Default::default()
+            }
+        ),
+        Err(engine_txt::Error::TooLarge { .. })
+    ));
+}
+#[test]
+fn merge_ranges() {
+    for (name, body, range) in [
+        (
+            "long.md",
+            format!("# 标题\n{}\n尾巴\n# 下一节", "甲".repeat(670)),
+            json!({"section":"标题"}),
+        ),
+        (
+            "long.srt",
+            (1..=5)
+                .map(|i| {
+                    format!(
+                        "{i}\n00:00:0{i},000 --> 00:00:0{},000\n{}\n\n",
+                        i + 1,
+                        "甲".repeat(170)
+                    )
+                })
+                .collect::<String>()
+                .replace(
+                    "00:00:04,000 --> 00:00:05,000",
+                    "00:09:04,000 --> 00:09:05,000",
+                ),
+            json!({"time":"00:00:01-00:00:06"}),
+        ),
+    ] {
+        let mut args = json!({"file":file(name,body.as_bytes()),"max_chars":200});
+        args.as_object_mut()
+            .unwrap()
+            .extend(range.as_object().unwrap().clone());
+        let mut whole = args.clone();
+        whole["max_chars"] = json!(5000);
+        let full = call("txt_read", whole).unwrap();
+        let mut count = 0;
+        let mut rounds = 0;
+        for _ in 0..8 {
+            rounds += 1;
+            let o = call("txt_read", args.clone()).unwrap();
+            count += o.text.matches('甲').count();
+            let Some(n) = o.next else { break };
+            args.as_object_mut()
+                .unwrap()
+                .extend(n.as_object().unwrap().clone());
+        }
+        assert!(rounds >= 3);
+        assert_eq!(count, full.text.matches('甲').count());
+    }
 }

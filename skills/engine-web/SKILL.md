@@ -5,7 +5,7 @@ description: 读网页、在网页里找原话、读存在本机的 HTML、查�
 
 # 网页：engine 的 web_* 工具
 
-续取把顶层 `next` 整个并入原参数，遇到 `stale_cursor` 去掉续取参数从头读。
+续取把顶层 `next` 整个并入原参数，保留空的 `focus`。遇到 `stale_cursor` 去掉续取参数从头读。
 
 ## 有哪些
 

@@ -469,6 +469,7 @@ impl<'o, A: Archive> Reader<'o, A> {
             }
         }
         let spine_el = package.child("spine");
+        let mut path_bytes = 0;
         let spine: Vec<String> = spine_el
             .map(|s| {
                 s.elements()
@@ -480,9 +481,19 @@ impl<'o, A: Archive> Reader<'o, A> {
                             || i.href.ends_with("html")
                             || i.href.ends_with(".htm")
                     })
-                    .map(|i| i.href.clone())
-                    .collect()
+                    .map(|i| {
+                        self.opts.cancel.check()?;
+                        path_bytes += i.href.len() as u64;
+                        if path_bytes > self.opts.max_bytes {
+                            return Err(Error::TooLarge {
+                                limit: self.opts.max_bytes,
+                            });
+                        }
+                        Ok(i.href.clone())
+                    })
+                    .collect::<Result<Vec<_>, Error>>()
             })
+            .transpose()?
             .unwrap_or_default();
         if spine.is_empty() {
             return Err(Error::Damaged);

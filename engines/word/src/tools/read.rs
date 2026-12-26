@@ -28,29 +28,8 @@ fn load(args: &Value, ctx: &Ctx<'_>) -> Result<(Opened, engine_core::cursor::Sta
                 return Err(e);
             };
             // Pages 每次导出的包会带新时间。按原包内的文件内容认版本。
-            use sha2::{Digest, Sha256};
-            let mut dirs = vec![path.clone()];
-            let mut files = vec![];
-            while let Some(dir) = dirs.pop() {
-                ctx.cancel.check()?;
-                for entry in std::fs::read_dir(dir).map_err(|_| ToolError::of("file"))? {
-                    let entry = entry.map_err(|_| ToolError::of("file"))?;
-                    let ty = entry.file_type().map_err(|_| ToolError::of("file"))?;
-                    if ty.is_dir() {
-                        dirs.push(entry.path());
-                    } else if ty.is_file() {
-                        files.push(entry.path());
-                    }
-                }
-            }
-            files.sort();
-            let mut digest = Sha256::new();
-            for item in files {
-                ctx.cancel.check()?;
-                let bytes = std::fs::read(item).map_err(|_| ToolError::of("file"))?;
-                digest.update(Sha256::digest(bytes));
-            }
-            let stamp = engine_core::cursor::Stamp::new(args, &digest.finalize())?;
+            let digest = pages_digest(&path, ctx.cancel, 1 << 30)?;
+            let stamp = engine_core::cursor::Stamp::new(args, &digest)?;
             (
                 legacy::open_at(&path, ctx.cancel).map_err(tool_error)?,
                 stamp,
@@ -569,4 +548,76 @@ pub(super) fn word_find(
         data,
         ..Output::default()
     })
+}
+
+/// 按排序后的相对位置逐文件算 SHA256，再合并各摘要，兼容已有的 Pages 续取标记。
+fn pages_digest(
+    path: &std::path::Path,
+    cancel: &engine_core::Cancel,
+    mut left: u64,
+) -> Result<[u8; 32], ToolError> {
+    use sha2::{Digest, Sha256};
+    let mut entries = 0;
+    let mut dirs = vec![path.to_owned()];
+    let mut files = vec![];
+    while let Some(dir) = dirs.pop() {
+        cancel.check()?;
+        for entry in std::fs::read_dir(dir).map_err(|_| ToolError::of("file"))? {
+            cancel.check()?;
+            entries += 1;
+            if entries > 100_000 {
+                return Err(ToolError::of("too_large"));
+            }
+            let entry = entry.map_err(|_| ToolError::of("file"))?;
+            let ty = entry.file_type().map_err(|_| ToolError::of("file"))?;
+            if ty.is_dir() {
+                dirs.push(entry.path());
+            } else if ty.is_file() {
+                files.push(entry.path());
+            }
+        }
+    }
+    files.sort();
+    let mut digest = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    for item in files {
+        cancel.check()?;
+        let mut file = std::fs::File::open(item).map_err(|_| ToolError::of("file"))?;
+        let mut part = Sha256::new();
+        loop {
+            cancel.check()?;
+            let n = std::io::Read::read(&mut file, &mut buf).map_err(|_| ToolError::of("file"))?;
+            if n == 0 {
+                break;
+            }
+            left = left
+                .checked_sub(n as u64)
+                .ok_or_else(|| ToolError::of("too_large"))?;
+            part.update(&buf[..n]);
+        }
+        digest.update(part.finalize());
+    }
+    Ok(digest.finalize().into())
+}
+#[test]
+fn pages_budget() {
+    let dir = std::env::temp_dir().join(format!("engine-pages-{}.pages", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("media"), [0; 1025]).unwrap();
+    let cancel = engine_core::Cancel::new();
+    let e = pages_digest(&dir, &cancel, 1024).unwrap_err();
+    let bytes = std::fs::read(dir.join("media")).unwrap();
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        &pages_digest(&dir, &cancel, 1025).unwrap()[..],
+        &Sha256::digest(Sha256::digest(bytes))[..]
+    );
+    cancel.cancel();
+    assert_eq!(
+        pages_digest(&dir, &cancel, 1025).unwrap_err().kind,
+        "cancelled"
+    );
+    std::fs::remove_file(dir.join("media")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert_eq!(e.kind, "too_large");
 }

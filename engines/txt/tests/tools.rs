@@ -219,16 +219,6 @@ fn command_line() {
 
 const EN: &str = "samples/out/wealth-en-epub3.epub";
 
-/// 把 next 并进参数里
-fn with_next(mut args: Value, next: &Value) -> Value {
-    let obj = args.as_object_mut().unwrap();
-    for k in ["from", "column"] {
-        obj.remove(k);
-    }
-    obj.extend(next.as_object().unwrap().clone());
-    args
-}
-
 #[test]
 fn epub_reads_go_on_with_next_as_args() {
     for range in [
@@ -240,6 +230,9 @@ fn epub_reads_go_on_with_next_as_args() {
         args.as_object_mut()
             .unwrap()
             .extend(range.as_object().unwrap().clone());
+        let mut whole = args.clone();
+        whole["max_chars"] = json!(100000);
+        let full = call("txt_read", whole).unwrap();
         let mut rounds = 0;
         let mut chars = 0;
         loop {
@@ -258,10 +251,13 @@ fn epub_reads_go_on_with_next_as_args() {
                 out.text
                     .contains(&format!("接着读：txt_read 加参数 {next}"))
             );
-            args = with_next(args, &next);
+            args.as_object_mut()
+                .unwrap()
+                .extend(next.as_object().unwrap().clone());
             assert!(rounds < 500);
         }
-        assert!(rounds > 1 && chars > 0, "{range}");
+        assert!(rounds >= 3, "{range}");
+        assert_eq!(chars, full.data["chars"].as_u64().unwrap(), "{range}");
     }
 }
 

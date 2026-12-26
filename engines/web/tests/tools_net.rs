@@ -449,6 +449,20 @@ fn fetch_hands_back_non_pages_as_attachments_and_pages_through_long_ones() {
     assert_eq!(next["offset"], first.data["end"]);
     let second = tk.call("web_fetch", &next, &ctx).unwrap();
     assert_eq!(second.data["offset"], first.data["end"]);
+    let mut args = json!({"url":ARTICLE,"max_chars":500,"focus":"量子计算"});
+    let full = tk
+        .call("web_fetch", &json!({"url":ARTICLE,"max_chars":90000}), &ctx)
+        .unwrap();
+    let mut body = String::new();
+    for _ in 0..100 {
+        let part = tk.call("web_fetch", &args, &ctx).unwrap();
+        body.push_str(part.data["markdown"].as_str().unwrap());
+        let Some(n) = part.next else { break };
+        args.as_object_mut()
+            .unwrap()
+            .extend(n.as_object().unwrap().clone());
+    }
+    assert_eq!(body, full.data["markdown"]);
     let e = tk
         .call(
             "web_fetch",
@@ -763,4 +777,56 @@ fn app_article_hands_back_the_whole_article_and_the_original() {
             .iter()
             .any(|b| b["text"].as_str().unwrap().contains("1,280"))
     );
+}
+#[test]
+fn paid_cancel() {
+    use engine_web::{
+        Error,
+        transport::{Request, Transport},
+    };
+    use std::net::IpAddr;
+    struct Interrupted;
+    impl Transport for Interrupted {
+        fn resolve(&self, _: &str, _: u16) -> Result<Vec<IpAddr>, Error> {
+            unreachable!()
+        }
+        fn send(&self, _: &Request, _: &Cancel) -> Result<Response, Error> {
+            unreachable!()
+        }
+        fn send_with_head(
+            &self,
+            _: &Request,
+            c: &Cancel,
+            head: &mut dyn FnMut(&Response),
+        ) -> Result<Response, Error> {
+            head(&Response::new(200));
+            c.cancel();
+            Err(Error::Cancelled)
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("engine-web-interrupted-{}", std::process::id()));
+    let web = Web {
+        ledger: engine_web::engine_core::spend::Ledger::At(dir.clone()),
+        ..Web::new(Arc::new(Interrupted))
+    };
+    let book = web.book();
+    let host = LocalHost { yes: true };
+    let cancel = Cancel::new();
+    let mut prices = Prices::new();
+    prices.set("tavily", "credit", 0.01);
+    let ctx = Ctx {
+        prices: &prices,
+        ..with_keys(&host, &cancel, &KEY)
+    };
+    let err = tools::toolkit_with(web)
+        .call("web_tavily", &json!({"query":"q"}), &ctx)
+        .unwrap_err();
+    assert_eq!(err.kind, "cancelled");
+    let usage = err.usage.unwrap();
+    assert!(usage.estimated);
+    assert_eq!(usage.units, 1.0);
+    let entries = book.entries(std::time::UNIX_EPOCH);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].units, usage.units);
+    std::fs::remove_dir_all(dir).unwrap();
 }

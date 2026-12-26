@@ -67,6 +67,8 @@ pub enum Error {
     Service,
     /// 服务收了请求、回了 200，内容却残缺读不出来：多半已经收费，照报价估着记账。
     BadReply,
+    /// 收到成功响应头后取消，按报价记一次。
+    PaidCancelled,
     /// 已停止。
     Cancelled,
     /// 模型要取的网址没在对话里出现过（App 给了 `SeenUrls` 时，工具层交）。
@@ -125,7 +127,7 @@ impl Error {
             Self::Quota | Self::OpenAlexDailyBudget => "quota",
             Self::RateLimited => "rate_limited",
             Self::Service | Self::BadReply => "service",
-            Self::Cancelled => "cancelled",
+            Self::Cancelled | Self::PaidCancelled => "cancelled",
             Self::NotSeen { .. } => "url_not_seen",
             Self::Blocked { .. } => "url_blocked",
             Self::RobotsDisallowed { .. } | Self::RobotsUnreachable { .. } => "robots_disallowed",
@@ -185,7 +187,7 @@ impl fmt::Display for Error {
             Self::RateLimited => f.write_str("搜索服务限流了，等一会儿再试。"),
             Self::Service => f.write_str("搜索服务出错了。"),
             Self::BadReply => f.write_str("服务回的内容残缺，读不出来。"),
-            Self::Cancelled => f.write_str("已停止。"),
+            Self::Cancelled | Self::PaidCancelled => f.write_str("已停止。"),
             Self::NotSeen { url } => {
                 write!(f, "这个网址没在对话里出现过，没有去取（{url}）。")
             }

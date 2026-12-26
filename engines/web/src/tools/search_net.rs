@@ -290,7 +290,7 @@ fn search_once(
             let result = deepseek::search(&client, request, ctx.cancel);
             match &result {
                 Ok((_, true)) => record(1.0, false),
-                Err(crate::Error::BadReply) => record(1.0, true),
+                Err(crate::Error::BadReply | crate::Error::PaidCancelled) => record(1.0, true),
                 _ => {}
             }
             result

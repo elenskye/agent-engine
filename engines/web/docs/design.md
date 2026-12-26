@@ -140,6 +140,9 @@
 - 实际费用按 `X-RateLimit-Cost-USD` 记，正文中断也保留已收到的费用；200 且缺费用头按报价估。
 - `page × per_page ≤ 10000`（[OpenAlex 分页说明](https://help.openalex.org/api/paging/)）；到上限省略 `next_page`、`next` 并说明。
 
+按成功请求计费的服务收到 200 后读正文时取消，按报价记一次，交 cancelled。
+
 ## 续取
 
 本地网页按原件、在线网页按合并后的正文绑定 offset。OpenAlex 的 page 查动态结果，不绑定。 续取约定见 `../../../core/docs/design.md`。
+focus 未命中时按全文续读，next 用空字符串清除 focus。

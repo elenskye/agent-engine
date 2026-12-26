@@ -139,7 +139,8 @@ pub(super) fn web_tavily(
 
 /// Tavily 没成：回复残缺读不出来的多半收了费，照报价记。
 fn failed(web: &Web, e: Error, quote: Option<&Quote>, ctx: &Ctx<'_>) -> ToolError {
-    let used = (e == Error::BadReply).then(|| usage(web, None, quote, ctx));
+    let used =
+        matches!(e, Error::BadReply | Error::PaidCancelled).then(|| usage(web, None, quote, ctx));
     tool_error(e).with_usage(used)
 }
 

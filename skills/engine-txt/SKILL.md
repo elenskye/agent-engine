@@ -5,7 +5,7 @@ description: 读、找、改文字文件时用本机命令 `engine` 的 txt_* �
 
 # 文字文件：engine 的 txt_* 工具
 
-续取把顶层 `next` 整个并入原参数，遇到 `stale_cursor` 去掉续取参数从头读。
+续读时用顶层 next 覆盖原参数中的同名项，保留空字符串和从 1 开始的列号。按时间读字幕时，续取可能同时带 `time` 和 `cues`。遇到 `stale_cursor` 去掉续取参数从头读。
 
 ## 有哪些
 

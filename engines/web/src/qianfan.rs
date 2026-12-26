@@ -43,7 +43,10 @@ pub(crate) fn search(
         |_, body| body_error(body),
         false,
     );
-    if matches!(response, Ok(_) | Err(Error::BadReply)) {
+    if matches!(
+        response,
+        Ok(_) | Err(Error::BadReply | Error::PaidCancelled)
+    ) {
         on_billed();
     }
     let response = response?;

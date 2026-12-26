@@ -404,7 +404,7 @@ pub(crate) fn check(
         let (actual, seen) = projection(&result, accept, false, claim);
         if rows != actual {
             return Err(format!(
-                "{}后表格行数或每格文字不对（{} 行，应为 {} 行）",
+                "{}后表格归属、行列、跨列或每格文字不对（{} 行，应为 {} 行）",
                 if accept { "接受" } else { "拒绝" },
                 actual.len(),
                 rows.len()
@@ -473,7 +473,9 @@ pub(crate) fn check(
 }
 
 // 按可见行、格和字读；同一段拆成几个 run 不影响结果。段落标记被并掉时，属性取后一段。
-type Grid = Vec<Vec<String>>;
+// 表序、外层单元格、各格的跨度和内容。
+type Cell = (u32, String);
+type Grid = Vec<(usize, Option<(usize, usize)>, Vec<Cell>)>;
 type Faces = Vec<(char, std::sync::Arc<str>)>;
 
 fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Faces) {
@@ -485,7 +487,8 @@ fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Fac
             .flat_map(|p| p.children())
             .any(|d| (is(&d, "ins") || is(&d, "del")) && !vr::shown(d, accept))
     };
-    let mut grid = Vec::new();
+    let mut grid: Grid = Vec::new();
+    let mut tables = HashMap::new();
     let mut faces = Vec::new();
     let mut ord = 0;
 
@@ -529,6 +532,7 @@ fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Fac
     };
     let mut cell_index = HashMap::new();
     let mut para_start = None;
+
     let mut ppr = HashMap::new();
     let paired: HashSet<_> = claim.paired_props.values().copied().collect();
     for node in tree.descendants().filter(|n| is(n, "p") || is(n, "tr")) {
@@ -542,12 +546,23 @@ fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Fac
             }) {
                 continue;
             }
+            let table = node.ancestors().find(|a| is(a, "tbl")).map(|t| t.id());
+            let next = tables.len();
+            let number = *tables.entry(table).or_insert(next);
+            let parent = node
+                .ancestors()
+                .find(|a| is(a, "tc"))
+                .and_then(|c| cell_index.get(&c.id()).copied());
             let mut cells = Vec::new();
             for c in node.children().filter(|c| is(c, "tc")) {
                 cell_index.insert(c.id(), (grid.len(), cells.len()));
-                cells.push(String::new());
+                let span = child(c, "tcPr")
+                    .and_then(|pr| child(pr, "gridSpan"))
+                    .and_then(|v| v.attribute((NS_W, "val")))
+                    .map_or(1, |v| v.parse().unwrap_or(0));
+                cells.push((span, String::new()));
             }
-            grid.push(cells);
+            grid.push((number, parent, cells));
             continue;
         }
         let i = ord;
@@ -585,7 +600,7 @@ fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Fac
                     _ => continue,
                 };
                 if let Some((row, col)) = cell {
-                    grid[row][col].push_str(text);
+                    grid[row].2[col].1.push_str(text);
                 }
                 if claim.track {
                     let id = face.get_or_insert_with(|| std::sync::Arc::<str>::from(sig(r, "rPr")));
@@ -612,7 +627,7 @@ fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Fac
         let mut attrs = Vec::new();
         if old {
             for (id, num) in claim.paired_props {
-                if let Some(key) = ppr.remove(num) {
+                if let Some(key) = ppr.get(num).cloned() {
                     attrs.push((*id, key));
                 }
             }
@@ -624,7 +639,16 @@ fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Fac
                     && claim.paired_props.contains_key(&id)
                     && let Some(p) = pr.ancestors().find(|x| is(x, "p"))
                 {
-                    attrs.push((id, sig(p, "pPr")));
+                    // 拒绝借出的段落标记后，属性来自合并链的末段。
+                    let mut effective = p;
+                    while child(effective, "pPr")
+                        .and_then(|pr| child(pr, "rPr"))
+                        .is_some_and(|r| child(r, "ins").is_some())
+                        && let Some(next) = vr::merge_target(effective)
+                    {
+                        effective = next;
+                    }
+                    attrs.push((id, sig(effective, "pPr")));
                 }
             }
         }

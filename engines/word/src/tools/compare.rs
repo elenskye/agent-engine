@@ -111,7 +111,7 @@ pub(crate) fn word_compare(
     let (olabel, nlabel) = (file_label(&old_file), file_label(&new_file));
     let mut text = if !after.is_null() {
         format!("继续取改动清单（共 {total} 处）。")
-    } else if out.same && out.bytes.is_empty() {
+    } else if out.same && c.unmarked == 0 && out.bytes.is_empty() {
         format!("「{olabel}」和「{nlabel}」正文和表格里的字一样，没有要写的修订，没出新文件。")
     } else {
         let tail = if check_only {

@@ -509,7 +509,9 @@ fn compare_tells_about_unmarked_items_on_the_first_page() {
     let mut page = first;
     let mut seen = 0;
     while page.data["truncated"] == true {
-        args["after"] = page.data["next"].clone();
+        args.as_object_mut()
+            .unwrap()
+            .extend(page.next.as_ref().unwrap().as_object().unwrap().clone());
         page = call("word_compare", args.clone()).unwrap();
         let here = on_page(&page);
         seen += here;
@@ -548,7 +550,9 @@ fn compare_paginates_and_binds_both_files() {
             assert!(page.next.is_none());
             break;
         }
-        args["after"] = page.data["next"].clone();
+        args.as_object_mut()
+            .unwrap()
+            .extend(page.next.as_ref().unwrap().as_object().unwrap().clone());
         page = call("word_compare", args.clone()).unwrap();
         assert!(page.attachments.is_empty());
         assert!(page.data.get("bytes").is_none());
