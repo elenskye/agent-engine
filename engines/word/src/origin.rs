@@ -17,7 +17,8 @@
 
 use serde_json::Value;
 
-use crate::read::{Container, HeaderKind, Reading};
+use crate::focus::place_of;
+use crate::read::{Container, HeaderKind, Para, Reading};
 use crate::{
     Document,
     preview::{Item, Share},
@@ -38,6 +39,8 @@ pub(crate) enum Place {
     Cell(usize, usize, bool),
     /// 在第 p 段后面加段（0 是最前面），自己不改 p
     After(usize),
+    /// 正文以外的一组里的位置：里面写的段号是那一组自己的（脚注 2 的第 1 段），别的和正文的几种一样
+    In(String, Box<Place>),
     /// 对照里的一组（`footnote 3`、`comment 7` 这类，见 `preview::group_of`）
     Group(String),
     /// 在正文第 `at` 段加的批注、脚注尾注（新的一组，组名事先不知道）：认它的字，加的段的字是 `text` 的一行才算
@@ -102,6 +105,11 @@ pub(crate) struct Spot {
     /// 加的段：夹在改之前的第 lo 段之后、第 hi 段（中间删掉的最后一段）之前或替掉了其中的段；
     /// 配成「改了」的段：它所在没对上的一截（只给 [`Place::After`] 用）
     pub range: Option<(usize, usize)>,
+    /// 在自己那一组里的旧段号（加的段没有）；[`Spot::range`] 在自己那一组里的样子
+    pub own: Option<usize>,
+    pub own_range: Option<(usize, usize)>,
+    /// 批在脚注、尾注里的批注：批在哪一组的第几段
+    pub anchor: Option<(String, usize)>,
     /// 加的批注回的是哪一条（组名）
     pub parent: Option<String>,
     /// 加的段的字（去掉头尾空白）
@@ -114,7 +122,11 @@ impl Place {
     /// 先按哪一层对：0 点名一组的、认字的；1 一串回复；2 按正文的段、整份
     fn tier(&self) -> u8 {
         match self {
-            Place::Group(_) | Place::New { .. } | Place::Reply { .. } | Place::Header { .. } => 0,
+            Place::Group(_)
+            | Place::In(..)
+            | Place::New { .. }
+            | Place::Reply { .. }
+            | Place::Header { .. } => 0,
             Place::Thread(_) => 1,
             _ => 2,
         }
@@ -147,6 +159,20 @@ impl Place {
             }
             Place::After(p) => s.range.is_some_and(|(lo, hi)| lo <= *p && *p <= hi),
             Place::Group(g) => &s.group == g,
+            Place::In(g, place) => {
+                if let Place::New { at, text } = &**place {
+                    return s.added
+                        && s.parent.is_none()
+                        && s.anchor.as_ref().is_some_and(|(a, p)| a == g && p == at)
+                        && line_of(text, &s.text);
+                }
+                &s.group == g
+                    && place.hits(&Spot {
+                        body: s.own,
+                        range: s.own_range,
+                        ..s.clone()
+                    })
+            }
             Place::New { at, text } => {
                 s.added
                     && s.parent.is_none()
@@ -267,7 +293,7 @@ pub(crate) fn attribute(items: &mut [Item], origins: &[Origin], skip: &[usize]) 
 
 /// 只动了看不见的地方的项（换图、加删书签、只改链接地址这类，对照里一条都没分到）：补一条 `changed`，段是它点着的
 /// 第一段（改之前的），`before` = `after` = 那段的字，`note` 照 [`Origin::note`]；按文档顺序插进去。
-/// 没做的项、整次一项的工具、只点着脚注批注页眉的项不补
+/// 没做的项、整次一项的工具、只点着整条脚注批注的项不补
 pub(crate) fn unseen(
     items: &mut Vec<Item>,
     origins: &[Origin],
@@ -282,36 +308,35 @@ pub(crate) fn unseen(
                 || it.shared.iter().any(|s| s.op == o.op && s.index == o.index)
         })
     };
-    let body = |r: &'_ Reading, n: usize| -> Option<usize> {
-        r.paras.iter().position(|x| {
-            x.para == n
-                && !x.copy
-                && matches!(
-                    x.container,
-                    Container::Body | Container::Table { .. } | Container::TextBox
-                )
-        })
+    fn first(place: &Place) -> Option<(&str, usize)> {
+        match place {
+            Place::Body(a, _) | Place::Existing(a, _) | Place::Cell(a, _, _) => Some(("body", *a)),
+            Place::After(p) if *p > 0 => Some(("body", *p)),
+            Place::In(g, inner) => first(inner).map(|(_, p)| (g.as_str(), p)),
+            _ => None,
+        }
+    }
+    let find = |r: &'_ Reading, group: &str, n: usize| -> Option<Para> {
+        everywhere(r)
+            .find(|x| x.para == n && !x.copy && crate::preview::group_of(&x.container) == group)
+            .cloned()
     };
     for o in origins {
         if skip.contains(&o.key) || o.places.contains(&Place::All) || has(items, o) {
             continue;
         }
-        let Some(p) = o.places.iter().find_map(|pl| match pl {
-            Place::Body(a, _) | Place::Existing(a, _) | Place::Cell(a, _, _) => Some(*a),
-            Place::After(p) if *p > 0 => Some(*p),
-            _ => None,
-        }) else {
+        let Some((group, p)) = o.places.iter().find_map(first) else {
             continue;
         };
-        let Some(was) = body(old, p).map(|i| &old.paras[i]) else {
+        let Some(was) = find(old, group, p) else {
             continue;
         };
         // 新文件里的段号：前面加了几段、删了几段
         let mut at = p as i64;
-        for it in items.iter().filter(|it| it.spot.group == "body") {
+        for it in items.iter().filter(|it| it.spot.group == group) {
             match it.kind {
                 Kind::Added => {
-                    if it.spot.range.is_some_and(|(lo, _)| lo < p) {
+                    if it.spot.own_range.is_some_and(|(lo, _)| lo < p) {
                         at += 1;
                     }
                 }
@@ -325,10 +350,9 @@ pub(crate) fn unseen(
         }
         let now = usize::try_from(at)
             .ok()
-            .and_then(|n| body(new, n))
-            .map(|i| &new.paras[i])
+            .and_then(|n| find(new, group, n))
             .filter(|n| n.text == was.text);
-        let shown = now.unwrap_or(was);
+        let shown = now.as_ref().unwrap_or(&was);
         let text = crate::preview::clip(&was.text, crate::preview::MAX_CHARS);
         let item = Item {
             op: o.op.clone(),
@@ -348,20 +372,32 @@ pub(crate) fn unseen(
                 o.note.clone()
             },
             spot: Spot {
-                group: "body".into(),
-                body: Some(p),
+                group: group.into(),
+                body: if group == "body" { Some(p) } else { was.at },
+                own: Some(p),
                 ..Spot::default()
             },
         };
-        // 按文档顺序：插在改之前排在它后面的第一条前面
-        let later = |it: &Item| {
-            it.spot.group != "body"
-                || match it.kind {
-                    Kind::Added => it.spot.range.is_some_and(|(lo, _)| lo >= p),
-                    _ => it.old_para.is_some_and(|q| q > p),
-                }
+        // 按文档顺序：插在改之前排在它后面的第一条前面；别的组排在正文后面、批注前面
+        let after = |it: &Item| match it.kind {
+            Kind::Added => it.spot.own_range.is_some_and(|(lo, _)| lo >= p),
+            _ => it.old_para.is_some_and(|q| q > p),
         };
-        let pos = items.iter().position(later).unwrap_or(items.len());
+        let mine = |it: &Item| it.spot.group == group;
+        let pos = items
+            .iter()
+            .position(|it| mine(it) && after(it))
+            .or_else(|| items.iter().rposition(mine).map(|k| k + 1))
+            .or_else(|| {
+                items.iter().position(|it| {
+                    if group == "body" {
+                        it.spot.group != "body"
+                    } else {
+                        it.spot.group.starts_with("comment ")
+                    }
+                })
+            })
+            .unwrap_or(items.len());
         items.insert(pos, item);
     }
 }
@@ -373,42 +409,93 @@ pub(crate) fn para(para: usize) -> Place {
     Place::Body(para, para)
 }
 
-/// 「表格 N」里满足条件（第几行、第几格）的格子的段：（第一段，最后一段）；格子里套的表格夹在中间，也算
-fn cells(r: &Reading, t: usize, keep: impl Fn(usize, usize) -> bool) -> Option<(usize, usize)> {
-    let list = r
-        .paras
+/// 每一段：正文、脚注尾注、页眉页脚、批注
+fn everywhere(r: &Reading) -> impl Iterator<Item = &Para> {
+    r.paras
         .iter()
-        .filter(|p| !p.copy)
-        .filter_map(|p| match p.container {
-            Container::Table { table, row, col } if table == t && keep(row, col) => Some(p.para),
-            _ => None,
-        });
-    list.fold(None, |acc, p| match acc {
-        None => Some((p, p)),
-        Some((a, b)) => Some((a.min(p), b.max(p))),
-    })
+        .chain(&r.notes)
+        .chain(&r.headers)
+        .chain(&r.comments)
+}
+
+/// 组里的一处；正文就是它自己
+fn within(group: &str, place: Place) -> Place {
+    if group == "body" {
+        place
+    } else {
+        Place::In(group.to_string(), Box::new(place))
+    }
+}
+
+/// 写了 `in` 的一处在对照的哪一组；找不到按正文
+fn group(doc: &Document, r: &Reading, at: &crate::place::Place, para: usize) -> String {
+    let find = || {
+        let main = doc.main_part();
+        let src = doc.package().get_str(main).ok()?;
+        let tree = crate::outline::parse(&src).ok()?;
+        let rels = crate::patch::Rels::of(doc, main);
+        let f = crate::place::resolve(at, para, r, &tree, main, &rels).ok()?;
+        Some(crate::preview::group_of(&f.info.container))
+    };
+    if at.place == crate::edit::In::Body {
+        return "body".into();
+    }
+    find().unwrap_or_else(|| "body".into())
+}
+
+/// 段落在哪个表格的哪一格（正文的写在容器里，别的写在 `cell` 里）
+fn cell_of(p: &Para) -> Option<(usize, usize, usize)> {
+    match p.container {
+        Container::Table { table, row, col } => Some((table, row, col)),
+        _ => p.cell.map(|c| (c.table, c.row, c.col)),
+    }
+}
+
+/// 「表格 N」里满足条件（第几行、第几格）的格子的段：（组，第一段，最后一段）；格子里套的表格夹在中间，也算
+fn cells(
+    r: &Reading,
+    t: usize,
+    keep: impl Fn(usize, usize) -> bool,
+) -> Option<(String, usize, usize)> {
+    let mut out: Option<(String, usize, usize)> = None;
+    for p in everywhere(r).filter(|p| !p.copy) {
+        let Some((table, row, col)) = cell_of(p) else {
+            continue;
+        };
+        if table != t || !keep(row, col) {
+            continue;
+        }
+        let g = crate::preview::group_of(&p.container);
+        out = match out {
+            None => Some((g, p.para, p.para)),
+            Some((had, a, b)) if had == g => Some((had, a.min(p.para), b.max(p.para))),
+            had => had,
+        };
+    }
+    out
 }
 
 /// 「表格 N」：整张表的段和它的表题（紧挨在上面的一段；`above`：没有表题也带上上面一段）
 pub(crate) fn table(r: &Reading, t: usize, above: bool) -> Vec<Place> {
-    let titled = r
-        .tables
-        .iter()
-        .find(|x| x.index == t)
-        .is_some_and(|x| above || crate::tools::table_caption(r, x).is_some());
-    match cells(r, t, |_, _| true) {
-        Some((a, b)) => vec![Place::Body(a - usize::from(titled && a > 1), b)],
-        None => Vec::new(),
-    }
+    let Some((g, a, b)) = cells(r, t, |_, _| true) else {
+        return Vec::new();
+    };
+    let titled = above
+        || crate::tools::caption_above(
+            everywhere(r).filter(|p| crate::preview::group_of(&p.container) == g),
+            a,
+        )
+        .is_some();
+    let a = a - usize::from(titled && a > 1);
+    vec![within(&g, Place::Body(a, b))]
 }
 
 /// 插在第 `para` 段后面的新表格：`para` 在表格里时放在那张（最外层）表格后面
-pub(crate) fn after_para_or_table(r: &Reading, para: usize) -> Vec<Place> {
+pub(crate) fn after_para_or_table(r: &Reading, group: &str, para: usize) -> Vec<Place> {
     let in_table = |n: usize| {
-        r.paras
-            .iter()
-            .find(|p| p.para == n && !p.copy)
-            .is_some_and(|p| matches!(p.container, Container::Table { .. }))
+        everywhere(r)
+            .find(|p| p.para == n && !p.copy && crate::preview::group_of(&p.container) == group)
+            .is_some_and(|p| cell_of(p).is_some())
     };
     let mut end = para;
     if in_table(para) {
@@ -416,15 +503,25 @@ pub(crate) fn after_para_or_table(r: &Reading, para: usize) -> Vec<Place> {
             end += 1;
         }
     }
-    vec![Place::After(end)]
+    vec![within(group, Place::After(end))]
 }
 
 /// 「批注 N」在改之前的文档里的组和批在正文的哪一段
-fn comment_at(r: &Reading, n: usize) -> Option<(i64, Option<usize>)> {
+fn comment_at(r: &Reading, n: usize) -> Option<(i64, Option<Place>)> {
     let head = format!("批注 {n}");
     let p = r.comments.iter().find(|p| p.label == head)?;
     match p.container {
-        Container::Comment { id } => Some((id, p.at)),
+        Container::Comment { id } => {
+            let at = match (&p.at, &p.anchor) {
+                (Some(at), _) => Some(Place::Existing(*at, *at)),
+                (None, Some(a)) => Some(within(
+                    &crate::preview::group_of(&a.container),
+                    Place::Existing(a.para, a.para),
+                )),
+                _ => None,
+            };
+            Some((id, at))
+        }
         _ => None,
     }
 }
@@ -445,9 +542,7 @@ pub(crate) fn comment(r: &Reading, n: usize, replies: bool, anchor: bool) -> Vec
             out.push(Place::Group(format!("comment {id}")));
         }
     }
-    if let (true, Some(at)) = (anchor, at) {
-        out.push(Place::Existing(at, at));
-    }
+    out.extend(at.filter(|_| anchor));
     out
 }
 
@@ -478,9 +573,7 @@ fn reply(r: &Reading, n: usize, text: &str) -> Vec<Place> {
             out.push(Place::Thread(root));
         }
     }
-    if let Some((_, Some(at))) = comment_at(r, n) {
-        out.push(Place::Existing(at, at));
-    }
+    out.extend(comment_at(r, n).and_then(|c| c.1));
     out
 }
 
@@ -530,18 +623,16 @@ pub(crate) fn revision(r: &Reading, n: usize) -> Vec<Place> {
         .collect()
 }
 
-/// 在第 `at` 段加一条批注、脚注：那一段，和新的那条（认字）
-fn added(at: Option<usize>, text: Option<&str>) -> Vec<Place> {
+/// 在 `group` 的第 `at` 段加一条批注、脚注：那一段，和新的那条（认字）
+fn added(group: &str, at: Option<usize>, text: Option<&str>) -> Vec<Place> {
     let Some(at) = at else {
         return Vec::new();
     };
-    vec![
-        para(at),
-        Place::New {
-            at,
-            text: text.unwrap_or_default().to_string(),
-        },
-    ]
+    let new = Place::New {
+        at,
+        text: text.unwrap_or_default().to_string(),
+    };
+    vec![within(group, para(at)), within(group, new)]
 }
 
 /// 正文段号的几段：`[(from, to)]`
@@ -564,29 +655,24 @@ pub(crate) fn image(doc: &Document, r: &Reading, n: usize, caption: bool) -> Vec
     let Some(i) = image_info(doc, r, n) else {
         return Vec::new();
     };
-    match &i.container {
-        Container::Body | Container::Table { .. } | Container::TextBox => {
-            let next = r.paras.get(i.para).filter(|p| {
-                caption
-                    && p.container == i.container
-                    && crate::images::caption_text(p).is_some()
-                    && !p.has.iter().any(|h| h == "图片")
-            });
-            vec![Place::Existing(
-                i.para,
-                i.para + usize::from(next.is_some()),
-            )]
-        }
-        Container::Header { kind, .. } => vec![Place::Header {
-            footer: false,
-            kind: *kind,
-        }],
-        Container::Footer { kind, .. } => vec![Place::Header {
-            footer: true,
-            kind: *kind,
-        }],
-        c => vec![Place::Group(crate::preview::group_of(c))],
+    if matches!(i.container, Container::Comment { .. }) {
+        return vec![Place::Group(crate::preview::group_of(&i.container))];
     }
+    let g = crate::preview::group_of(&i.container);
+    let here = |n: usize| {
+        everywhere(r).find(|p| p.para == n && crate::preview::group_of(&p.container) == g)
+    };
+    let cell = |p: &Para| (p.container.clone(), p.cell);
+    let next = here(i.para + 1).filter(|p| {
+        caption
+            && here(i.para).is_some_and(|h| cell(h) == cell(p))
+            && crate::images::caption_text(p).is_some()
+            && !p.has.iter().any(|h| h == "图片")
+    });
+    vec![within(
+        &g,
+        Place::Existing(i.para, i.para + usize::from(next.is_some())),
+    )]
 }
 
 fn image_info(doc: &Document, r: &Reading, n: usize) -> Option<crate::images::Image> {
@@ -595,33 +681,33 @@ fn image_info(doc: &Document, r: &Reading, n: usize) -> Option<crate::images::Im
 }
 
 /// 「超链接 N」在哪一段
-pub(crate) fn link(doc: &Document, n: usize) -> Vec<Place> {
-    let Ok(src) = doc.package().get_str(doc.main_part()) else {
-        return Vec::new();
-    };
-    crate::refs::walk::plain(&src)
-        .ok()
-        .and_then(|w| {
-            w.numbered_links()
-                .get(n.wrapping_sub(1))
-                .map(|l| para(l.para))
-        })
-        .into_iter()
-        .collect()
+pub(crate) fn link(doc: &Document, r: &Reading, n: usize) -> Vec<Place> {
+    seek(doc, r, |st| st.nth(crate::focus::What::Link, n))
 }
 
-/// 书签在哪几段
-pub(crate) fn bookmark(doc: &Document, name: &str) -> Vec<Place> {
-    let name = name.trim();
-    crate::fields::bookmarks(doc)
+/// 书签在哪一段
+pub(crate) fn bookmark(doc: &Document, r: &Reading, name: &str) -> Vec<Place> {
+    seek(doc, r, |st| st.mark_at(name.trim()).map(|x| x.0))
+}
+
+fn seek(
+    doc: &Document,
+    r: &Reading,
+    f: impl Fn(&crate::focus::Stories) -> Option<crate::focus::At>,
+) -> Vec<Place> {
+    let texts = crate::focus::Texts::of(doc);
+    let Some(at) = crate::focus::Stories::with(doc, &texts, r.clone())
         .ok()
-        .and_then(|l| {
-            l.into_iter()
-                .find(|b| b.name.eq_ignore_ascii_case(name))
-                .and_then(|b| b.para)
-                .map(|p| vec![para(p)])
-        })
-        .unwrap_or_default()
+        .and_then(|st| f(&st))
+    else {
+        return Vec::new();
+    };
+    let g = at
+        .spot
+        .container
+        .as_ref()
+        .map_or("body".into(), crate::preview::group_of);
+    vec![within(&g, para(at.para))]
 }
 
 // ---------- 各写工具：请求的每一项 ----------
@@ -690,9 +776,12 @@ pub(crate) fn edits(list: &[crate::edit::Edit]) -> Resolve<'_> {
 /// 标已解决只是那一条；删批注连回复和批在的段
 pub(crate) fn comments(list: &[crate::comments::CommentOp]) -> Resolve<'_> {
     use crate::comments::OpKind;
-    each(list, |o, _, r| {
+    each(list, |o, doc, r| {
         let places = match o.op {
-            OpKind::Add => added(o.para, o.text.as_deref()),
+            OpKind::Add => {
+                let g = group(doc, r, &place_of!(o), o.para.unwrap_or(0));
+                added(&g, o.para, o.text.as_deref())
+            }
             OpKind::Reply => o
                 .comment
                 .map(|n| reply(r, n, o.text.as_deref().unwrap_or_default()))
@@ -725,23 +814,27 @@ pub(crate) fn maths(list: &[crate::math::edit::MathOp]) -> Resolve<'_> {
 /// `word_table`：改格子是那几格的段，加行是加在哪一行后面，删行是那几行，加删列、删整张表是整张表
 pub(crate) fn tables(list: &[crate::table_edit::TableOp]) -> Resolve<'_> {
     use crate::table_edit::TableOp;
-    each(list, |o, _, r| {
+    each(list, |o, doc, r| {
         let places = match o {
-            TableOp::Create { para, .. } => after_para_or_table(r, *para),
+            TableOp::Create { para, .. } => {
+                after_para_or_table(r, &group(doc, r, &o.place(), *para), *para)
+            }
             TableOp::InsertRows {
                 table: t, after, ..
             } => {
                 let at = if *after == 0 {
-                    cells(r, *t, |_, _| true).map(|(a, _)| a - 1)
+                    cells(r, *t, |_, _| true).map(|(g, a, _)| (g, a - 1))
                 } else {
-                    cells(r, *t, |row, _| row == *after).map(|(_, b)| b)
+                    cells(r, *t, |row, _| row == *after).map(|(g, _, b)| (g, b))
                 };
-                at.map(Place::After).into_iter().collect()
+                at.map(|(g, p)| within(&g, Place::After(p)))
+                    .into_iter()
+                    .collect()
             }
             TableOp::DeleteRows { table: t, rows, .. } => rows
                 .iter()
                 .filter_map(|x| cells(r, *t, |row, _| row == *x))
-                .map(|(a, b)| Place::Existing(a, b))
+                .map(|(g, a, b)| within(&g, Place::Existing(a, b)))
                 .collect(),
             TableOp::SetCells {
                 table: t,
@@ -750,17 +843,16 @@ pub(crate) fn tables(list: &[crate::table_edit::TableOp]) -> Resolve<'_> {
             } => list
                 .iter()
                 .filter_map(|c| {
-                    let (a, b) = cells(r, *t, |row, col| row == c.row && col == c.col)?;
-                    let had = r
-                        .paras
-                        .iter()
+                    let (g, a, b) = cells(r, *t, |row, col| row == c.row && col == c.col)?;
+                    let had = everywhere(r)
                         .filter(|p| {
                             !p.copy
-                                && matches!(p.container, Container::Table { table, row, col }
-                                    if table == *t && row == c.row && col == c.col)
+                                && cell_of(p) == Some((*t, c.row, c.col))
+                                && crate::preview::group_of(&p.container) == g
                         })
                         .count();
-                    Some(Place::Cell(a, b, c.text.split('\n').count() > had))
+                    let grow = c.text.split('\n').count() > had;
+                    Some(within(&g, Place::Cell(a, b, grow)))
                 })
                 .collect(),
             TableOp::InsertColumns { table: t, .. } | TableOp::DeleteColumns { table: t, .. } => {
@@ -778,7 +870,11 @@ pub(crate) fn images(list: &[crate::images::ImageOp]) -> Resolve<'_> {
     each_noted(list, |o, doc, r| {
         let kind = o.op.unwrap_or(OpKind::Delete);
         let places = match (kind, o.index) {
-            (OpKind::Insert, _) => o.para.map(para).into_iter().collect(),
+            (OpKind::Insert, _) => o
+                .para
+                .map(|p| within(&group(doc, r, &place_of!(o), p), para(p)))
+                .into_iter()
+                .collect(),
             (OpKind::Replace, Some(n)) => image(doc, r, n, false),
             (OpKind::Delete, Some(n)) => image(doc, r, n, o.with_caption != Some(false)),
             _ => Vec::new(),
@@ -800,7 +896,7 @@ pub(crate) fn notes(list: &[crate::notes::NoteOp]) -> Resolve<'_> {
         let kind = o.op.unwrap_or(OpKind::Add);
         let end = o.kind == Some(NoteKind::Endnote);
         let places = match kind {
-            OpKind::Add => added(o.para, o.text.as_deref()),
+            OpKind::Add => added("body", o.para, o.text.as_deref()),
             OpKind::Edit => o.note.map(|n| note(r, end, n, false)).unwrap_or_default(),
             OpKind::Delete => o.note.map(|n| note(r, end, n, true)).unwrap_or_default(),
         };
@@ -816,31 +912,38 @@ pub(crate) fn refs(list: &[crate::refs::RefOp]) -> Resolve<'_> {
         let places = match kind {
             OpKind::Caption => {
                 let at = match (o.table, o.image) {
-                    (Some(t), _) => cells(r, t, |_, _| true).map(|(a, b)| {
+                    (Some(t), _) => cells(r, t, |_, _| true).map(|(g, a, b)| {
                         match o.position.unwrap_or(Position::Above) {
-                            Position::Above => a - 1,
-                            Position::Below => b,
+                            Position::Above => (g, a - 1),
+                            Position::Below => (g, b),
                         }
                     }),
-                    (None, Some(n)) => {
-                        image_info(doc, r, n).map(|i| match o.position.unwrap_or(Position::Below) {
-                            Position::Below => i.para,
-                            Position::Above => i.para - 1,
-                        })
-                    }
+                    (None, Some(n)) => image_info(doc, r, n).map(|i| {
+                        let g = crate::preview::group_of(&i.container);
+                        match o.position.unwrap_or(Position::Below) {
+                            Position::Below => (g, i.para),
+                            Position::Above => (g, i.para - 1),
+                        }
+                    }),
                     _ => None,
                 };
-                at.map(Place::After).into_iter().collect()
+                at.map(|(g, p)| within(&g, Place::After(p)))
+                    .into_iter()
+                    .collect()
             }
             OpKind::DeleteBookmark => o
                 .bookmark
                 .as_deref()
-                .map(|b| bookmark(doc, b))
+                .map(|b| bookmark(doc, r, b))
                 .unwrap_or_default(),
             OpKind::EditLink | OpKind::DeleteLink => {
-                o.link.map(|n| link(doc, n)).unwrap_or_default()
+                o.link.map(|n| link(doc, r, n)).unwrap_or_default()
             }
-            _ => o.para.map(para).into_iter().collect(),
+            _ => o
+                .para
+                .map(|p| within(&group(doc, r, &place_of!(o), p), para(p)))
+                .into_iter()
+                .collect(),
         };
         let mark = o.bookmark.as_deref().unwrap_or_default();
         let note = match kind {

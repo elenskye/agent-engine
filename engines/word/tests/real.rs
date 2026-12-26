@@ -69,6 +69,11 @@
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_fields -- --ignored --nocapture
 //!
+//! 正文以外（`real_places`）：每份 .docx 的脚注、尾注、页眉页脚、文本框各挑几个，在里面加批注（页眉页脚不加）、
+//! 插表、插图、加书签再从正文引用它；每次都过工具自己的核对，不许报 `verify_failed`、`bad_doc`，正文的字一字不差。只读。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_places -- --ignored --nocapture
+//!
 //! 脚注、尾注（`real_notes`）：每份 .docx 在正文两段各加一条脚注、加一条尾注，改脚注 1、删最后一条脚注，
 //! 每次都过 `word_note` 自己的核对，读回来条数对。只读，改好的几份存到 `local/tmp/word/notes/`。
 //!
@@ -2885,4 +2890,164 @@ fn real_readback() {
         bad.len()
     );
     assert!(count > 0 && bad.is_empty(), "{} 份不对", bad.len());
+}
+
+#[cfg(feature = "samples")]
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_places() {
+    use engine_word::comments::{self, CommentOp, Stamp};
+    use engine_word::images::{self, ImageOp};
+    use engine_word::read::Container;
+    use engine_word::refs::{self, RefOp};
+    use engine_word::table_edit::{self, TableOp};
+    use serde_json::{from_value, json};
+    use std::collections::BTreeMap;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let (png, bytes) = engine_word::samples::sample_images()
+        .into_iter()
+        .next()
+        .unwrap();
+    let media: BTreeMap<String, Vec<u8>> = [(png.to_string(), bytes)].into_iter().collect();
+    let (mut docs, mut spots) = (0, BTreeMap::<&str, usize>::new());
+    let mut done: BTreeMap<String, usize> = BTreeMap::new();
+    let mut said: BTreeMap<String, usize> = BTreeMap::new();
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let Ok(doc) = Document::open(&std::fs::read(f).unwrap()) else {
+            continue;
+        };
+        docs += 1;
+        let r = doc.read(&ReadOptions::ALL).unwrap();
+        // 每个容器的第一段能改的
+        let mut at: Vec<(&str, Value, String)> = Vec::new();
+        let mut seen: Vec<Container> = Vec::new();
+        let mut last_box = 0;
+        for p in r.notes.iter().chain(&r.headers).chain(&r.paras) {
+            if p.copy || p.fixed.is_some() || p.plain.trim().is_empty() {
+                continue;
+            }
+            let kind = |k: &engine_word::read::HeaderKind| json!(k);
+            let (name, place) = match &p.container {
+                Container::Footnote { id } => ("脚注", json!({"in": "footnote", "id": id})),
+                Container::Endnote { id } => ("尾注", json!({"in": "endnote", "id": id})),
+                Container::Header { section, kind: k } => (
+                    "页眉",
+                    json!({"in": "header", "section": section, "kind": kind(k)}),
+                ),
+                Container::Footer { section, kind: k } => (
+                    "页脚",
+                    json!({"in": "footer", "section": section, "kind": kind(k)}),
+                ),
+                Container::TextBox if p.para > last_box + 1 => ("文本框", json!({})),
+                Container::TextBox => {
+                    last_box = p.para;
+                    continue;
+                }
+                _ => continue,
+            };
+            if p.container == Container::TextBox {
+                last_box = p.para;
+            } else if seen.contains(&p.container) {
+                continue;
+            }
+            seen.push(p.container.clone());
+            if at.iter().filter(|a| a.0 == name).count() >= 2 {
+                continue;
+            }
+            let mut place = place;
+            place["para"] = json!(p.para);
+            place["starts_with"] = json!(p.plain.chars().take(6).collect::<String>());
+            at.push((name, place, p.label.clone()));
+        }
+        let words = |d: &Document| -> Vec<String> {
+            let r = d.read(&ReadOptions::ALL).unwrap();
+            r.paras
+                .iter()
+                .filter(|p| !p.copy && p.container != Container::TextBox && p.cell.is_none())
+                .map(|p| p.plain.clone())
+                .collect()
+        };
+        let was = words(&doc);
+        for (name, place, label) in &at {
+            *spots.entry(name).or_default() += 1;
+            let op = |more: Value| -> Value {
+                let mut v = place.clone();
+                v.as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                json!([v])
+            };
+            type Tried = engine_word::Result<(Vec<u8>, Vec<engine_word::patch::Refused>)>;
+            let mut tried: Vec<(&str, Tried)> = Vec::new();
+            if !matches!(*name, "页眉" | "页脚") {
+                let ops: Vec<CommentOp> =
+                    from_value(op(json!({"op": "add", "text": "看这里"}))).unwrap();
+                tried.push((
+                    "批注",
+                    comments::apply(&doc, &ops, &Stamp::now("甲")).map(|a| (a.bytes, a.rejected)),
+                ));
+            }
+            let ops: Vec<TableOp> = from_value(op(
+                json!({"op": "create", "rows": [["甲", "乙"]], "widths_cm": [1.5, 1.5]}),
+            ))
+            .unwrap();
+            tried.push((
+                "插表",
+                table_edit::apply(&doc, &ops, &Cancel::new()).map(|a| (a.bytes, a.rejected)),
+            ));
+            let ops: Vec<ImageOp> =
+                from_value(op(json!({"op": "insert", "src": png, "width_cm": 1.0}))).unwrap();
+            tried.push((
+                "插图",
+                images::apply(&doc, &ops, &media).map(|a| (a.bytes, a.rejected)),
+            ));
+            let ops: Vec<RefOp> = from_value(op(
+                json!({"op": "add_bookmark", "bookmark": "engine_check"}),
+            ))
+            .unwrap();
+            tried.push((
+                "书签",
+                refs::apply(&doc, &ops, &Cancel::new()).map(|a| (a.bytes, a.rejected)),
+            ));
+            for (what, out) in tried {
+                match out {
+                    Ok((bytes, rejected)) => {
+                        for x in &rejected {
+                            *said.entry(format!("{name}{what}：{}", x.kind)).or_default() += 1;
+                        }
+                        if bytes.is_empty() {
+                            continue;
+                        }
+                        *done.entry(format!("{name}{what}")).or_default() += 1;
+                        let new = Document::open(&bytes).unwrap();
+                        if words(&new) != was {
+                            bad.push(format!("{rel} {label} {what}：正文的字变了"));
+                        }
+                    }
+                    Err(e) if matches!(e.kind(), "verify_failed" | "bad_doc") => {
+                        bad.push(format!("{rel} {label} {what}：{e}"));
+                    }
+                    Err(e) => {
+                        *said
+                            .entry(format!("{name}{what}：{}", e.kind()))
+                            .or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{docs} 份；挑的地方 {spots:?}\n做了 {done:?}\n没做 {said:?}");
+    for b in &bad {
+        println!("✗ {b}");
+    }
+    assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }

@@ -149,9 +149,31 @@ pub enum Container {
     },
 }
 
+/// 批注批在正文以外时的位置：容器和里面第几段
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Anchor {
+    #[serde(flatten)]
+    pub container: Container,
+    pub para: usize,
+}
+
+/// 在第几个表格的第几行第几格（表格按全文编号，正文以外的接着往后数）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Cell {
+    pub table: usize,
+    pub row: usize,
+    pub col: usize,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Para {
     pub container: Container,
+    /// 文本框、脚注、尾注、页眉页脚里的表格的格子（正文的格子写在 `container` 里）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell: Option<Cell>,
+    /// 脚注、尾注、页眉页脚里的文本框
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub boxed: bool,
     /// 段落编号：正文（含表格、文本框）用全文的编号，和 `outline` 一样；脚注、页眉、批注里从 1 编
     pub para: usize,
     /// 段落的稳定编号（engine-core `stable_id`，按 `plain` 算）：文件别处改了这一段的编号不变，这一段的字改了就变。
@@ -187,6 +209,9 @@ pub struct Para {
     pub about: Option<String>,
     /// 脚注、尾注、批注：在正文第几段（第一次引用、批注开头所在的段）；正文里没引用的是 None
     pub at: Option<usize>,
+    /// 批注批在脚注、尾注里时的位置（这时 `at` 是 None）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
     /// 批注：标了已解决（`commentsExtended.xml` 的 `w15:done="1"`）
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub resolved: bool,
@@ -1013,6 +1038,9 @@ fn paragraph(
         at: None,
         resolved: false,
         reply_to: None,
+        anchor: None,
+        cell: None,
+        boxed: false,
         revisions: revs,
         inserted,
     }
@@ -1037,6 +1065,135 @@ fn comment_part(pkg: &Package, ty: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+/// 在文本框里（最近的一层）
+fn boxed(p: Node) -> bool {
+    p.ancestors().skip(1).any(|a| is(&a, "txbxContent"))
+}
+
+/// 段落所在的格子；格子里又套着文本框的不算在格子里
+fn own_cell(p: Node, cells: &HashMap<NodeId, Cell>) -> Option<Cell> {
+    p.ancestors()
+        .find(|a| is(a, "tc") || is(a, "txbxContent"))
+        .and_then(|a| cells.get(&a.id()).copied())
+}
+
+/// 每个格子（`w:tc`）在哪；表格从 `base + 1` 编起，嵌套的也算
+fn cells_of(root: Node, base: usize) -> HashMap<NodeId, Cell> {
+    let mut out = HashMap::new();
+    let near = |n: &Node, name: &str| n.ancestors().skip(1).find(|a| is(a, name)).map(|a| a.id());
+    for (i, tbl) in root.descendants().filter(|n| is(n, "tbl")).enumerate() {
+        let rows = tbl
+            .descendants()
+            .filter(|n| is(n, "tr") && near(n, "tbl") == Some(tbl.id()));
+        for (r, tr) in rows.enumerate() {
+            let cells = tr
+                .descendants()
+                .filter(|n| is(n, "tc") && near(n, "tr") == Some(tr.id()));
+            for (c, tc) in cells.enumerate() {
+                out.insert(
+                    tc.id(),
+                    Cell {
+                        table: base + i + 1,
+                        row: r + 1,
+                        col: c + 1,
+                    },
+                );
+            }
+        }
+    }
+    out
+}
+
+/// 正文以外每个部件前面一共有几个表格（按 `revisions::story_order`，和 `word_table` 的编号一样）
+fn table_bases(pkg: &Package, body: usize) -> Result<HashMap<String, usize>> {
+    let main = "word/document.xml";
+    let mut out = HashMap::new();
+    let mut next = body;
+    for part in revisions::story_order(pkg, main) {
+        if part == main {
+            continue;
+        }
+        let Ok(x) = pkg.get_str(&part) else { continue };
+        out.insert(part.clone(), next);
+        if x.contains("tbl") {
+            let d = outline::parse(&x).map_err(|e| e.in_part(&part))?;
+            next += d.descendants().filter(|n| is(n, "tbl")).count();
+        }
+    }
+    Ok(out)
+}
+
+/// 批在脚注、尾注里的批注：批注的 id →（位置，「脚注 2 第 1 段」，批的字）
+fn note_anchors(pkg: &Package, refs: &Refs) -> Result<HashMap<String, (Anchor, String, String)>> {
+    let mut out: HashMap<String, (Anchor, String, String)> = HashMap::new();
+    for (part, tag, map) in [
+        ("word/footnotes.xml", "footnote", &refs.footnotes),
+        ("word/endnotes.xml", "endnote", &refs.endnotes),
+    ] {
+        let Ok(x) = pkg.get_str(part) else { continue };
+        if !x.contains("comment") {
+            continue;
+        }
+        let d = outline::parse(&x).map_err(|e| e.in_part(part))?;
+        for note in d.descendants().filter(|n| is(n, tag)) {
+            let id_s = note.attribute((NS_W, "id")).unwrap_or("");
+            let id = id_s.parse().unwrap_or(0);
+            let (name, container) = if tag == "footnote" {
+                ("脚注", Container::Footnote { id })
+            } else {
+                ("尾注", Container::Endnote { id })
+            };
+            let base = map
+                .get(id_s)
+                .map_or(name.to_string(), |k| format!("{name} {k}"));
+            let ps: Vec<NodeId> = note
+                .descendants()
+                .filter(|n| is(n, "p"))
+                .map(|p| p.id())
+                .collect();
+            let mut open: Vec<String> = Vec::new();
+            for n in note.descendants().filter(|n| !crate::dom::in_fallback(*n)) {
+                let cid = n.attribute((NS_W, "id")).unwrap_or("").to_string();
+                if is(&n, "commentRangeStart") || is(&n, "commentReference") {
+                    let k = n
+                        .ancestors()
+                        .find(|a| is(a, "p"))
+                        .or_else(|| n.next_siblings().find(|s| is(s, "p")))
+                        .and_then(|p| ps.iter().position(|x| *x == p.id()))
+                        .map_or(1, |i| i + 1);
+                    let label = if ps.len() > 1 {
+                        format!("{base} 第 {k} 段")
+                    } else {
+                        base.clone()
+                    };
+                    if is(&n, "commentRangeStart") {
+                        open.push(cid.clone());
+                    }
+                    out.entry(cid).or_insert((
+                        Anchor {
+                            container: container.clone(),
+                            para: k,
+                        },
+                        label,
+                        String::new(),
+                    ));
+                } else if is(&n, "commentRangeEnd") {
+                    open.retain(|o| *o != cid);
+                } else if is(&n, "t") && !n.ancestors().any(|a| is(&a, "del")) {
+                    for o in &open {
+                        if let Some(a) = out.get_mut(o)
+                            && a.2.chars().count() < 40
+                        {
+                            a.2.push_str(n.text().unwrap_or(""));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// 「批注 k」：正文里引用的照 `body`（按出现的先后），别的按在 comments.xml 里的先后接着最大编号往后编
 fn comment_numbers(ids: &[&str], body: &HashMap<String, usize>) -> Vec<usize> {
     let mut next = body.values().copied().max().unwrap_or(0);
@@ -1048,6 +1205,25 @@ fn comment_numbers(ids: &[&str], body: &HashMap<String, usize>) -> Vec<usize> {
             })
         })
         .collect()
+}
+
+/// 全部批注的「批注 k」（批注的 id → k）；批注部件读不出就只有正文里的
+fn all_comment_numbers(pkg: &Package, body: &HashMap<String, usize>) -> HashMap<String, usize> {
+    let mut out = body.clone();
+    if let Ok(x) = pkg.get_str(&comment_part(pkg, "comments", "word/comments.xml"))
+        && let Ok(d) = outline::parse(&x)
+    {
+        let ids: Vec<&str> = d
+            .descendants()
+            .filter(|n| is(n, "comment"))
+            .map(|c| c.attribute((NS_W, "id")).unwrap_or(""))
+            .collect();
+        let numbers = comment_numbers(&ids, body);
+        for (id, k) in ids.iter().zip(numbers) {
+            out.entry(id.to_string()).or_insert(k);
+        }
+    }
+    out
 }
 
 /// 没有 `commentsExtended.xml` 的（老式批注）交 None：读法和以前一样
@@ -1238,7 +1414,11 @@ fn read_impl<'a>(
                     .entry(id.to_string())
                     .or_insert((at(), String::new()));
             }
-            "t" if !open.is_empty() && !d.ancestors().any(|a| is(&a, "del")) => {
+            // 文本框的兼容副本是同一份字，不再记一遍
+            "t" if !open.is_empty()
+                && !d.ancestors().any(|a| is(&a, "del"))
+                && !crate::dom::in_fallback(d) =>
+            {
                 for o in &open {
                     if let Some(a) = anchors.get_mut(o)
                         && (special.is_some() || a.1.chars().count() < 40)
@@ -1251,27 +1431,15 @@ fn read_impl<'a>(
         }
     }
 
-    // 表格：第几个表格（和 outline 一样按文档顺序，嵌套的也算）、第几行、第几格
-    let mut table_no: HashMap<NodeId, usize> = HashMap::new();
-    let mut row_no: HashMap<NodeId, usize> = HashMap::new();
-    let mut col_no: HashMap<NodeId, usize> = HashMap::new();
-    for (i, tbl) in body.descendants().filter(|n| is(n, "tbl")).enumerate() {
-        table_no.insert(tbl.id(), i + 1);
-        let rows = tbl.descendants().filter(|n| {
-            is(n, "tr")
-                && n.ancestors().skip(1).find(|a| is(a, "tbl")).map(|a| a.id()) == Some(tbl.id())
-        });
-        for (r, tr) in rows.enumerate() {
-            row_no.insert(tr.id(), r + 1);
-            let cells = tr.descendants().filter(|n| {
-                is(n, "tc")
-                    && n.ancestors().skip(1).find(|a| is(a, "tr")).map(|a| a.id()) == Some(tr.id())
-            });
-            for (c, tc) in cells.enumerate() {
-                col_no.insert(tc.id(), c + 1);
-            }
-        }
-    }
+    // 表格：第几个表格（和 outline 一样按文档顺序，嵌套的也算）、第几行、第几格；正文以外的接着往后数
+    let body_cells = cells_of(body, 0);
+    let body_tables = body.descendants().filter(|n| is(n, "tbl")).count();
+    let table_base = if opts.parts.notes || opts.parts.headers {
+        table_bases(pkg, body_tables)?
+    } else {
+        HashMap::new()
+    };
+    let base_of = |part: &str| table_base.get(part).copied().unwrap_or(body_tables);
 
     let total = ps.len();
     let from = opts.from.max(1);
@@ -1291,27 +1459,16 @@ fn read_impl<'a>(
     };
     // 正文段的位置：容器和给人看的标签
     let place_of = |p: Node, no: usize| -> (Container, String) {
-        let tc = p.ancestors().find(|a| is(a, "tc"));
-        let in_box = p.ancestors().skip(1).any(|a| is(&a, "txbxContent"));
-        match tc {
-            Some(tc) if !in_box => {
-                let tr = tc.ancestors().find(|a| is(a, "tr"));
-                let tbl = tc.ancestors().find(|a| is(a, "tbl"));
-                let t = tbl
-                    .and_then(|t| table_no.get(&t.id()).copied())
-                    .unwrap_or(0);
-                let r = tr.and_then(|r| row_no.get(&r.id()).copied()).unwrap_or(0);
-                let c = col_no.get(&tc.id()).copied().unwrap_or(0);
-                (
-                    Container::Table {
-                        table: t,
-                        row: r,
-                        col: c,
-                    },
-                    format!("表格 {t} 第 {r} 行第 {c} 格（第 {no} 段）"),
-                )
-            }
-            _ if in_box => (Container::TextBox, format!("文本框里（第 {no} 段）")),
+        let cell = p
+            .ancestors()
+            .find(|a| is(a, "tc"))
+            .and_then(|tc| body_cells.get(&tc.id()).copied());
+        match cell {
+            Some(Cell { table, row, col }) if !boxed(p) => (
+                Container::Table { table, row, col },
+                format!("表格 {table} 第 {row} 行第 {col} 格（第 {no} 段）"),
+            ),
+            _ if boxed(p) => (Container::TextBox, format!("文本框里（第 {no} 段）")),
             _ => (Container::Body, format!("第 {no} 段")),
         }
     };
@@ -1351,6 +1508,9 @@ fn read_impl<'a>(
             para.para = no;
             para.key = keys[&p.id()].clone();
             (para.container, para.label) = place_of(*p, no);
+            if para.container == Container::TextBox {
+                para.cell = own_cell(*p, &body_cells);
+            }
             if let Container::Table { table: t, .. } = para.container
                 && let Some(info) = outline.table_list.get(t.wrapping_sub(1))
                 && !tables.iter().any(|x| x.index == t)
@@ -1416,6 +1576,16 @@ fn read_impl<'a>(
     };
     // 不列脚注、页眉页脚但要列修订时，也照样走一遍（只记修订的位置）
     let revs_too = opts.parts.revisions && !scan.is_empty();
+    // 批在脚注、尾注里的批注：那几段也写上「批注 k」。读回（`special`）的指纹照原来的算
+    let note_refs = Refs {
+        footnotes: refs.footnotes.clone(),
+        endnotes: refs.endnotes.clone(),
+        comments: if special.is_some() {
+            refs.comments.clone()
+        } else {
+            all_comment_numbers(pkg, &refs.comments)
+        },
+    };
     let mut notes = Vec::new();
     for (part, tag, map, foot) in [
         ("word/footnotes.xml", "footnote", &refs.footnotes, true),
@@ -1436,6 +1606,7 @@ fn read_impl<'a>(
             continue;
         }
         let marks = Marks { part, scan: &scan };
+        let cells = cells_of(d.root_element(), base_of(part));
         let name = if foot { "脚注" } else { "尾注" };
         let all: Vec<Node> = d.descendants().filter(|n| is(n, "p")).collect();
         let field = fields(&all);
@@ -1466,7 +1637,7 @@ fn read_impl<'a>(
                 let mut para = paragraph(
                     p,
                     &styles,
-                    &refs,
+                    &note_refs,
                     opts.view,
                     field.get(&p.id()).copied(),
                     &marks,
@@ -1474,6 +1645,8 @@ fn read_impl<'a>(
                 para.para = k + 1;
                 para.key = keys[&p.id()].clone();
                 para.at = at;
+                para.cell = own_cell(p, &cells);
+                para.boxed = boxed(p);
                 para.container = if foot {
                     Container::Footnote { id }
                 } else {
@@ -1527,6 +1700,11 @@ fn read_impl<'a>(
             // 先后接着正文的最大编号往后编，不和正文里的重
             let number = comment_numbers(&ids, &refs.comments);
             let threads = threads_of(pkg, &ex_part, &list)?;
+            let elsewhere = if ids.iter().all(|id| anchors.contains_key(*id)) {
+                HashMap::new()
+            } else {
+                note_anchors(pkg, &refs)?
+            };
             let mut order: Vec<usize> = (0..list.len()).collect();
             order.sort_by_key(|&i| number[i]);
             for i in order {
@@ -1551,6 +1729,19 @@ fn read_impl<'a>(
                     if !text.trim().is_empty() {
                         let _ = write!(about, "「{}」", snippet(text, 30));
                     }
+                }
+                let mut anchor = None;
+                if !anchors.contains_key(id_s)
+                    && let Some((a, label, text)) = elsewhere.get(id_s)
+                {
+                    if !about.is_empty() {
+                        about.push('，');
+                    }
+                    let _ = write!(about, "批在{label}");
+                    if !text.trim().is_empty() {
+                        let _ = write!(about, "「{}」", snippet(text, 30));
+                    }
+                    anchor = Some(a.clone());
                 }
                 // 线程信息（有 commentsExtended.xml 的文档）：日期、已解决、回复哪一条
                 let (mut resolved, mut reply_to) = (false, None);
@@ -1609,6 +1800,7 @@ fn read_impl<'a>(
                     para.para = j + 1;
                     para.key = keys[&p.id()].clone();
                     para.at = at;
+                    para.anchor = anchor.clone();
                     para.container = Container::Comment { id };
                     para.label = if j == 0 {
                         format!("批注 {k}")
@@ -1715,6 +1907,7 @@ fn read_impl<'a>(
             let keys = keys_of(&hps);
             let many = hps.len() > 1;
             let marks = Marks { part, scan: &scan };
+            let cells = cells_of(d.root_element(), base_of(part));
             for (k, p) in hps.into_iter().enumerate() {
                 let mut para = paragraph(
                     p,
@@ -1727,6 +1920,8 @@ fn read_impl<'a>(
                 para.para = k + 1;
                 para.key = keys[&p.id()].clone();
                 let section = secs[0];
+                para.cell = own_cell(p, &cells);
+                para.boxed = boxed(p);
                 para.container = if *footer {
                     Container::Footer {
                         section,
@@ -1869,6 +2064,9 @@ pub fn from_text(text: &str, opts: &ReadOptions) -> Result<Reading> {
                 at: None,
                 resolved: false,
                 reply_to: None,
+                anchor: None,
+                cell: None,
+                boxed: false,
                 revisions: Vec::new(),
                 inserted: Vec::new(),
             });
@@ -1900,6 +2098,12 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
     let mut m = Vec::new();
     if with_place && !matches!(p.container, Container::Body) {
         m.push(p.label.split('（').next().unwrap_or("").to_string());
+    }
+    if p.boxed {
+        m.push("文本框里".into());
+    }
+    if let Some(c) = p.cell {
+        m.push(format!("表格 {} 第 {} 行第 {} 格", c.table, c.row, c.col));
     }
     let same = |h: &str| {
         matches!(

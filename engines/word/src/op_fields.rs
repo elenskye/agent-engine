@@ -115,7 +115,16 @@ pub(crate) const COMMENT: Spec = Spec {
     ops: &[
         (
             "add",
-            &["para", "starts_with", "quote", "occurrence", "text"],
+            &[
+                "in",
+                "note",
+                "id",
+                "para",
+                "starts_with",
+                "quote",
+                "occurrence",
+                "text",
+            ],
         ),
         ("reply", &["comment", "was", "text"]),
         ("resolve", &["comment", "was", "done"]),
@@ -174,6 +183,11 @@ pub(crate) const IMAGE: Spec = Spec {
         (
             "insert",
             &[
+                "in",
+                "note",
+                "id",
+                "section",
+                "kind",
                 "para",
                 "starts_with",
                 "src",
@@ -245,6 +259,11 @@ pub(crate) const TABLE: Spec = Spec {
         (
             "create",
             &[
+                "in",
+                "note",
+                "id",
+                "section",
+                "kind",
                 "para",
                 "starts_with",
                 "head",
@@ -301,15 +320,34 @@ pub(crate) const REF: Spec = Spec {
                 "caption_style",
             ],
         ),
-        ("delete_caption", &["para", "starts_with"]),
+        (
+            "delete_caption",
+            &["in", "note", "id", "section", "kind", "para", "starts_with"],
+        ),
         (
             "add_bookmark",
-            &["para", "starts_with", "bookmark", "quote", "occurrence"],
+            &[
+                "in",
+                "note",
+                "id",
+                "section",
+                "kind",
+                "para",
+                "starts_with",
+                "bookmark",
+                "quote",
+                "occurrence",
+            ],
         ),
         ("delete_bookmark", &["bookmark"]),
         (
             "add_cross_ref",
             &[
+                "in",
+                "note",
+                "id",
+                "section",
+                "kind",
                 "para",
                 "starts_with",
                 "after",
@@ -323,6 +361,11 @@ pub(crate) const REF: Spec = Spec {
         (
             "add_link",
             &[
+                "in",
+                "note",
+                "id",
+                "section",
+                "kind",
                 "para",
                 "starts_with",
                 "quote",

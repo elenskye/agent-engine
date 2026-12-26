@@ -246,7 +246,7 @@ fn scan_in(reading: &Reading, src: &str, tree: &roxmltree::Document) -> Vec<Seen
 }
 
 /// 一段是不是题注（`p` 是 `src` 里的段，`plain` 是它读出来的字）
-fn seen_of(src: &str, p: Node, para: usize, plain: &str) -> Option<Seen> {
+pub(crate) fn seen_of(src: &str, p: Node, para: usize, plain: &str) -> Option<Seen> {
     let flds = fields::codes_in(p);
     let seq = flds.iter().find(|f| field_word(f) == "SEQ");
     let styleref = flds.iter().find(|f| field_word(f) == "STYLEREF");
@@ -373,7 +373,9 @@ fn renamed_seq(instr: &str, name: &str) -> String {
 
 /// 样式：按名字（不分大小写）或 ID 找段落样式，交回 ID
 fn style_id(doc: &Document, want: &[&str]) -> Option<String> {
-    let xml = doc.package().get_str("word/styles.xml").ok()?;
+    let rels = patch::Rels::of(doc, doc.main_part());
+    let part = rels.by_type("styles").unwrap_or("word/styles.xml");
+    let xml = doc.package().get_str(part).ok()?;
     let tree = outline::parse(&xml).ok()?;
     let styles: Vec<(String, String)> = tree
         .descendants()
@@ -428,6 +430,17 @@ pub(crate) fn build_in(
     at: usize,
     cap: &Caption,
 ) -> Result<Built> {
+    // 脚注、页眉、文本框里的：编号、所在的章、照谁写都看整份文档，这个容器排在它在正文的位置
+    if let Some(o) = doc.focus().and_then(|f| f.outer.as_ref()) {
+        let mut all = scan(&o.doc)?;
+        let from = all.iter().position(|s| s.para > o.at).unwrap_or(all.len());
+        let here = seen.iter().cloned().map(|mut s| {
+            s.para = o.at + usize::from(s.para > at);
+            s
+        });
+        all.splice(from..from, here);
+        return build_in(&o.doc, &o.reading, &all, w, o.at, cap);
+    }
     let label_in = cap.label.trim();
     if label_in.is_empty() {
         return Err(Error::BadRange("题注的标签（表、图）不能空".into()));

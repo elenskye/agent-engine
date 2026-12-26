@@ -11,7 +11,7 @@ use crate::Format;
 use crate::find::{self, Scope};
 use crate::legacy::{self, Opened};
 use crate::outline::{Outline, TableInfo};
-use crate::read::{Container, Parts, ReadOptions, Reading, View};
+use crate::read::{Container, ReadOptions, Reading, View};
 
 /// 读文件、认格式、打开。App 交的是字节（`Ctx.files.read`）；文件夹式的 Pages 包读不成字节，
 /// 用 App 给的本机路径（`Ctx.files.local_path`）。
@@ -145,6 +145,15 @@ pub(super) fn word_read(
     })
 }
 
+/// 脚注、尾注在第几节被引用；正文里没有引用是 0
+fn section_of(r: &Reading, o: &Outline, at: &crate::focus::At) -> usize {
+    r.notes
+        .iter()
+        .find(|p| Some(&p.container) == at.spot.container.as_ref())
+        .and_then(|p| o.paragraphs.get(p.at?.checked_sub(1)?))
+        .map_or(0, |p| p.section)
+}
+
 fn snippet(s: &str, max: usize) -> String {
     let s = s.trim().replace(['\n', '\t'], " ");
     let mut out: String = s.chars().take(max).collect();
@@ -196,12 +205,9 @@ pub(super) fn word_outline(
     };
     let o: Outline = doc.outline().map_err(tool_error)?;
     ctx.cancel.check()?;
-    let r = doc
-        .read(&ReadOptions {
-            parts: Parts::ALL,
-            ..ReadOptions::ALL
-        })
-        .map_err(tool_error)?;
+    let texts = crate::focus::Texts::of(doc);
+    let st = crate::focus::Stories::of(doc, &texts).map_err(tool_error)?;
+    let r = &st.reading;
     ctx.cancel.check()?;
     let chars: usize = o.paragraphs.iter().map(|p| p.text.chars().count()).sum();
 
@@ -229,7 +235,7 @@ pub(super) fn word_outline(
     let math = o.paragraphs.iter().filter(|p| p.math).count();
     let c = &r.counts;
     // 图片：没有图片的文档，文字和 data 都和以前一样
-    let (pics, _) = crate::images::list_with(doc, &r).map_err(tool_error)?;
+    let (pics, _) = crate::images::list_with(doc, r).map_err(tool_error)?;
     ctx.cancel.check()?;
 
     let mut head = vec![
@@ -286,17 +292,35 @@ pub(super) fn word_outline(
             paper(s.width_twips, s.height_twips)
         );
     }
-    if !o.table_list.is_empty() {
-        let _ = writeln!(text, "\n表格（{} 个）：", o.table_list.len());
-        for t in o.table_list.iter().take(50) {
-            let caption = table_caption(&r, t)
+    // 表格：正文的，再接着列脚注、尾注、页眉页脚里的
+    let others = st.tables_elsewhere().map_err(tool_error)?;
+    let all_tables: Vec<(&TableInfo, Option<&crate::focus::At>)> = o
+        .table_list
+        .iter()
+        .map(|t| (t, None))
+        .chain(others.iter().map(|(t, at)| (t, Some(at))))
+        .collect();
+    let caption_of = |t: &TableInfo, at: Option<&crate::focus::At>| match at {
+        None => table_caption(r, t),
+        Some(at) => super::caption_above(
+            r.notes
+                .iter()
+                .chain(&r.headers)
+                .filter(|p| Some(&p.container) == at.spot.container.as_ref()),
+            t.paragraph,
+        ),
+    };
+    if !all_tables.is_empty() {
+        let _ = writeln!(text, "\n表格（{} 个）：", all_tables.len());
+        for (t, at) in all_tables.iter().take(50) {
+            let caption = caption_of(t, *at)
                 .map(|c| format!("，表题「{}」", snippet(&c, 40)))
                 .unwrap_or_default();
             let _ = writeln!(
                 text,
-                "- 表格 {}：第 {} 段起，{} 行 {} 列{}{caption}，第一行「{}」",
+                "- 表格 {}：{}起，{} 行 {} 列{}{caption}，第一行「{}」",
                 t.index,
-                t.paragraph,
+                at.map_or_else(|| format!("第 {} 段", t.paragraph), |a| a.label.clone()),
                 t.rows,
                 t.cols,
                 if t.nested {
@@ -307,8 +331,8 @@ pub(super) fn word_outline(
                 snippet(&t.first_row, 40)
             );
         }
-        if o.table_list.len() > 50 {
-            let _ = writeln!(text, "……还有 {} 个没列。", o.table_list.len() - 50);
+        if all_tables.len() > 50 {
+            let _ = writeln!(text, "……还有 {} 个没列。", all_tables.len() - 50);
         }
         text.push_str("用户说的「表 N」是表题里的号，改表时 word_table 的 table 写这里的「表格 N」、was 写表题开头。\n");
     }
@@ -344,7 +368,7 @@ pub(super) fn word_outline(
         text.push_str("换、插、删图片用 word_image（image 写「图片 N」的 N，was 写图题开头；用户说的「图 N」是图题里的号）。\n");
     }
     // 题注、书签、交叉引用、超链接：没有的不列
-    let (refs_text, refs_data) = crate::refs::outline_sections(doc, &r).map_err(tool_error)?;
+    let (refs_text, refs_data) = crate::refs::outline_sections(&st).map_err(tool_error)?;
     text.push_str(&refs_text);
     let _ = writeln!(
         text,
@@ -401,7 +425,18 @@ pub(super) fn word_outline(
             "paragraphs": s.paragraphs,
             "chars": s.chars,
         })).collect::<Vec<_>>(),
-        "tables": o.table_list.iter().map(|t| table_json(t, table_caption(&r, t))).collect::<Vec<_>>(),
+        "tables": all_tables.iter().map(|(t, at)| {
+            let mut v = table_json(t, caption_of(t, *at));
+            if let Some(at) = at {
+                v["container"] = json!(at.spot.container);
+                v["where"] = json!(at.label);
+                if t.section == 0 {
+                    // 脚注、尾注：引用它的那一节
+                    v["section"] = json!(section_of(r, &o, at));
+                }
+            }
+            v
+        }).collect::<Vec<_>>(),
         "styles": styles.iter().map(|s| json!({
             "id": s.id,
             "name": s.name,

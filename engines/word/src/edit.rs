@@ -40,10 +40,11 @@ use crate::patch::{
     Analyzed, Flags, PPR_ORDER, Patch, Rels, Slot, child, esc, is, keep_space, props, runs_for,
     splice, starts_ok, wval,
 };
+use crate::place::Locator;
 use crate::read::{Container, HeaderKind, ListKind, Para, Reading, is_numbered};
 use crate::verify;
 use crate::verify::track::{self as verify_track, PartWant, Scope, Want};
-use crate::{Error, NS_R, NS_W, Result};
+use crate::{Error, NS_W, Result};
 
 #[path = "edit_track.rs"]
 mod track;
@@ -59,6 +60,12 @@ pub enum In {
     Endnote,
     Header,
     Footer,
+}
+
+impl In {
+    pub(crate) fn is_body(&self) -> bool {
+        *self == In::Body
+    }
 }
 
 /// 一处改动：哪一段（段落编号 + 开头几个字）改成什么。
@@ -592,36 +599,6 @@ fn tracking_on(doc: &Document, rels: &Rels) -> bool {
 
 // ---------- 改到哪 ----------
 
-/// 一段在部件里的位置
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Locator {
-    /// 正文：第几段（从 0 起，和「读」的编号差 1）
-    Body(usize),
-    /// 脚注、尾注：`w:id` 和这一条里的第几段（从 0 起）
-    Note { endnote: bool, id: String, k: usize },
-    /// 页眉页脚部件里的第几段（从 0 起）
-    Part(usize),
-}
-
-impl Locator {
-    fn node<'a, 'i>(&self, tree: &'a Tree<'i>) -> Option<Node<'a, 'i>> {
-        match self {
-            Locator::Body(i) => {
-                let body = tree.descendants().find(|n| is(n, "body"))?;
-                body.descendants().filter(|n| is(n, "p")).nth(*i)
-            }
-            Locator::Note { endnote, id, k } => {
-                let tag = if *endnote { "endnote" } else { "footnote" };
-                let note = tree
-                    .descendants()
-                    .find(|n| is(n, tag) && n.attribute((NS_W, "id")) == Some(id.as_str()))?;
-                note.descendants().filter(|n| is(n, "p")).nth(*k)
-            }
-            Locator::Part(k) => tree.descendants().filter(|n| is(n, "p")).nth(*k),
-        }
-    }
-}
-
 struct Target {
     edit: usize,
     part: String,
@@ -642,7 +619,7 @@ fn bad_range(e: &Edit, label: String, why: String) -> Rejected {
     }
 }
 
-/// 一处改动 → 部件、段、「读」给的这一段
+/// 一处改动 → 部件、段、「读」给的这一段（定位在 [`crate::place`]）
 fn resolve(
     e: &Edit,
     reading: &Reading,
@@ -650,201 +627,22 @@ fn resolve(
     main: &str,
     rels: &Rels,
 ) -> std::result::Result<Target, Rejected> {
-    match e.place {
-        In::Body => {
-            let label = format!("第 {} 段", e.para);
-            if e.para == 0 || e.para > reading.total {
-                return Err(bad_range(
-                    e,
-                    label,
-                    format!("没有第 {} 段：正文一共 {} 段", e.para, reading.total),
-                ));
-            }
-            let info = reading.paras[e.para - 1].clone();
-            let text_only = !matches!(info.container, Container::Body);
-            Ok(Target {
-                edit: 0,
-                part: main.to_string(),
-                loc: Locator::Body(e.para - 1),
-                info,
-                text_only,
-            })
-        }
-        In::Footnote | In::Endnote => {
-            let endnote = e.place == In::Endnote;
-            let name = if endnote { "尾注" } else { "脚注" };
-            // 正文里第几次引用的是哪一条（和「读」的编号一样）
-            let tag = if endnote {
-                "endnoteReference"
-            } else {
-                "footnoteReference"
-            };
-            let mut order: Vec<&str> = Vec::new();
-            for r in main_tree.descendants().filter(|d| is(d, tag)) {
-                let id = r.attribute((NS_W, "id")).unwrap_or("");
-                if !order.contains(&id) {
-                    order.push(id);
-                }
-            }
-            let (id, label) = match (e.note.filter(|n| *n > 0), e.id) {
-                (Some(n), _) => match order.get(n - 1) {
-                    Some(id) => (id.to_string(), format!("{name} {n}")),
-                    None => {
-                        return Err(bad_range(
-                            e,
-                            format!("{name} {n}"),
-                            format!("没有{name} {n}：正文里一共引用了 {} 条", order.len()),
-                        ));
-                    }
-                },
-                (None, Some(id)) => {
-                    let id = id.to_string();
-                    let label = match order.iter().position(|x| *x == id) {
-                        Some(k) => format!("{name} {}", k + 1),
-                        None => format!("{name}（id {id}）"),
-                    };
-                    (id, label)
-                }
-                (None, None) => {
-                    return Err(bad_range(
-                        e,
-                        name.into(),
-                        format!("改{name}要写 note：第几条（和读出的「{name} N」一样）"),
-                    ));
-                }
-            };
-            let id_num: i64 = id.parse().unwrap_or(0);
-            let paras: Vec<&Para> = reading
-                .notes
-                .iter()
-                .filter(|p| match p.container {
-                    Container::Footnote { id } => !endnote && id == id_num,
-                    Container::Endnote { id } => endnote && id == id_num,
-                    _ => false,
-                })
-                .collect();
-            let Some(info) = paras.get(e.para.wrapping_sub(1)) else {
-                let why = format!("{label}没有第 {} 段：一共 {} 段", e.para, paras.len());
-                return Err(bad_range(e, label, why));
-            };
-            let part = rels
-                .by_type(if endnote { "endnotes" } else { "footnotes" })
-                .unwrap_or(if endnote {
-                    "word/endnotes.xml"
-                } else {
-                    "word/footnotes.xml"
-                })
-                .to_string();
-            Ok(Target {
-                edit: 0,
-                part,
-                loc: Locator::Note {
-                    endnote,
-                    id,
-                    k: e.para - 1,
-                },
-                info: (*info).clone(),
-                text_only: true,
-            })
-        }
-        In::Header | In::Footer => {
-            let footer = e.place == In::Footer;
-            let kind = e.kind.unwrap_or_default();
-            let s = e.section.unwrap_or(1);
-            let what = match (footer, kind) {
-                (false, HeaderKind::Default) => "页眉",
-                (false, HeaderKind::First) => "首页页眉",
-                (false, HeaderKind::Even) => "偶数页页眉",
-                (true, HeaderKind::Default) => "页脚",
-                (true, HeaderKind::First) => "首页页脚",
-                (true, HeaderKind::Even) => "偶数页页脚",
-            };
-            let label = format!("第 {s} 节{what}");
-            let Some(body) = main_tree.descendants().find(|n| is(n, "body")) else {
-                return Err(bad_range(e, label, "正文找不到".into()));
-            };
-            let mut sects: Vec<Node> = body
-                .children()
-                .filter(|c| is(c, "p"))
-                .filter_map(|p| child(p, "pPr").and_then(|pp| child(pp, "sectPr")))
-                .collect();
-            sects.extend(child(body, "sectPr"));
-            let refname = if footer {
-                "footerReference"
-            } else {
-                "headerReference"
-            };
-            let part_of = |sect: Node| -> Option<String> {
-                sect.children()
-                    .filter(|c| is(c, refname))
-                    .find(|r| {
-                        let k = match r.attribute((NS_W, "type")) {
-                            Some("first") => HeaderKind::First,
-                            Some("even") => HeaderKind::Even,
-                            _ => HeaderKind::Default,
-                        };
-                        k == kind
-                    })
-                    .and_then(|r| r.attribute((NS_R, "id")))
-                    .and_then(|id| rels.by_id(id))
-                    .map(str::to_string)
-            };
-            let Some(sect) = s.checked_sub(1).and_then(|i| sects.get(i)) else {
-                return Err(bad_range(
-                    e,
-                    label,
-                    format!("没有第 {s} 节：一共 {} 节", sects.len()),
-                ));
-            };
-            let Some(part) = part_of(*sect) else {
-                return Err(bad_range(
-                    e,
-                    label,
-                    format!("第 {s} 节没有自己的{what}（用的是前面一节的，或者没有）"),
-                ));
-            };
-            // 「读」把一个部件记在用它的第一节下面
-            let first = sects
-                .iter()
-                .position(|x| part_of(*x).as_deref() == Some(part.as_str()))
-                .map(|i| i + 1)
-                .unwrap_or(s);
-            let want = if footer {
-                Container::Footer {
-                    section: first,
-                    kind,
-                }
-            } else {
-                Container::Header {
-                    section: first,
-                    kind,
-                }
-            };
-            let paras: Vec<&Para> = reading
-                .headers
-                .iter()
-                .filter(|p| p.container == want)
-                .collect();
-            let Some(info) = paras.get(e.para.wrapping_sub(1)) else {
-                return Err(bad_range(
-                    e,
-                    label,
-                    format!(
-                        "第 {s} 节{what}没有第 {} 段：一共 {} 段",
-                        e.para,
-                        paras.len()
-                    ),
-                ));
-            };
-            Ok(Target {
-                edit: 0,
-                part,
-                loc: Locator::Part(e.para - 1),
-                info: (*info).clone(),
-                text_only: true,
-            })
-        }
-    }
+    let at = crate::place::Place {
+        place: e.place,
+        note: e.note,
+        id: e.id,
+        section: e.section,
+        kind: e.kind,
+    };
+    let found = crate::place::resolve(&at, e.para, reading, main_tree, main, rels)
+        .map_err(|(label, why)| bad_range(e, label, why))?;
+    Ok(Target {
+        edit: 0,
+        part: found.part,
+        loc: found.loc,
+        text_only: !matches!(found.info.container, Container::Body),
+        info: found.info,
+    })
 }
 
 // ---------- 新文字的写法 ----------

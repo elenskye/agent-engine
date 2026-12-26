@@ -7,11 +7,12 @@ use roxmltree::{Document as Tree, Node, NodeId};
 
 use super::check::{Expect as Look, Want};
 use super::walk::{self, Walk};
-use super::{CaptionRef, NoteRef, OpKind, Position, REL_LINK, RefOp, Show, same_name};
+use super::{CaptionRef, NoteRef, OpKind, Position, REL_LINK, RefOp, Show, Shown, same_name};
 use crate::caption::{self, Caption, Kind, Seen};
 use crate::document::Document;
 use crate::dom::{in_fallback, wattr};
 use crate::fields::{self, NumberMode};
+use crate::focus;
 use crate::images::Listing;
 use crate::notes::{self, NoteKind};
 use crate::package::relationships;
@@ -80,7 +81,9 @@ pub(crate) struct Plan {
     pub(crate) warnings: Vec<String>,
     /// 用的书签名
     pub(crate) name: Option<String>,
-    base: String,
+    /// 只包书签的（[`RefOp::mark_only`]）：引用该显示的字
+    pub(crate) text: Option<String>,
+    pub(crate) base: String,
 }
 
 impl Plan {
@@ -108,22 +111,8 @@ impl Plan {
             want,
             warnings: Vec::new(),
             name: None,
+            text: None,
             base,
-        }
-    }
-
-    /// 给人看的一句（`para`、`shown` 是写好、重算以后读回来的）
-    pub(crate) fn label(&self, para: Option<usize>, shown: Option<&str>) -> String {
-        match (self.what, para, shown) {
-            (OpKind::CrossRef, _, Some(s)) => format!("{}，现在显示「{s}」", self.base),
-            (OpKind::Caption, Some(p), Some(s)) => {
-                format!(
-                    "{}「{}」（新的第 {p} 段）",
-                    self.base,
-                    outline::snippet(s, 40)
-                )
-            }
-            _ => self.base.clone(),
         }
     }
 }
@@ -257,6 +246,32 @@ fn cap_span(plain: &[char], s: &Seen) -> Option<Span> {
     })
 }
 
+/// 说法（「图 3」「表 2-1」）对得上的题注
+pub(crate) fn named<'s>(s: &str, seen: &'s [Seen]) -> std::result::Result<Vec<&'s Seen>, String> {
+    let Some((label, number)) = caption::recognize(s.trim()).or_else(|| {
+        // 文档里别的标签（「代码 1」）：按已有题注的标签认
+        seen.iter().find_map(|x| {
+            let rest = s.trim().strip_prefix(x.label.as_str())?;
+            let n = rest.trim();
+            (!n.is_empty()).then(|| (x.label.clone(), n.to_string()))
+        })
+    }) else {
+        return Err(format!(
+            "「{s}」认不出是哪个题注：写「图 3」「表 2-1」这样的，或写题注所在的段号"
+        ));
+    };
+    let kind = caption::kind_of(&label);
+    Ok(seen
+        .iter()
+        .filter(|x| {
+            (match kind {
+                Kind::Other => x.label == label,
+                k => x.kind == k,
+            }) && x.number == number
+        })
+        .collect())
+}
+
 const BLOCK_DELETE: &[&str] = &[
     "commentRangeStart",
     "commentRangeEnd",
@@ -381,7 +396,12 @@ impl<'a> Cx<'a> {
         }
         let (images, _) = crate::images::list_with(doc, reading)?;
         let marks = fields::bookmarks(doc)?;
-        let taken: Vec<String> = marks.iter().map(|b| b.name.clone()).collect();
+        let far = doc.focus().and_then(|f| f.outer.as_ref());
+        let taken: Vec<String> = marks
+            .iter()
+            .chain(far.iter().flat_map(|o| &o.marks))
+            .map(|b| b.name.clone())
+            .collect();
         let pkg = doc.package();
         let rel_ids: BTreeSet<String> = relationships(pkg, &patch::rels_path(main))
             .into_iter()
@@ -669,29 +689,7 @@ impl<'a> Cx<'a> {
                 self.find_caption(&CaptionRef::Para(s.trim().parse().unwrap_or(0)))
             }
             CaptionRef::Name(s) => {
-                let Some((label, number)) = caption::recognize(s.trim()).or_else(|| {
-                    // 文档里别的标签（「代码 1」）：按已有题注的标签认
-                    self.seen.iter().find_map(|x| {
-                        let rest = s.trim().strip_prefix(x.label.as_str())?;
-                        let n = rest.trim();
-                        (!n.is_empty()).then(|| (x.label.clone(), n.to_string()))
-                    })
-                }) else {
-                    return Err(format!(
-                        "「{s}」认不出是哪个题注：写「图 3」「表 2-1」这样的，或写题注所在的段号"
-                    ));
-                };
-                let kind = caption::kind_of(&label);
-                let hits: Vec<&Seen> = self
-                    .seen
-                    .iter()
-                    .filter(|x| {
-                        (match kind {
-                            Kind::Other => x.label == label,
-                            k => x.kind == k,
-                        }) && x.number == number
-                    })
-                    .collect();
+                let hits = named(s, &self.seen)?;
                 match hits.as_slice() {
                     [one] => Ok((*one).clone()),
                     [] if self.adds_caption => Err(format!(
@@ -757,13 +755,8 @@ impl<'a> Cx<'a> {
     }
 
     /// 引用这一批加的题注：在要插的题注里包书签（写的时候补，见 [`Cx::wrap_new_captions`]）。
-    /// 交回（书签名字，引用的字，题注在引用的上方）
-    fn mark_new_caption(
-        &mut self,
-        n: &NewCap,
-        show: Show,
-        para: usize,
-    ) -> R<(String, String, bool)> {
+    /// 交回（书签名字，引用的字）；`name` 是别的容器里的引用已经定好的名字
+    fn wrap_new(&mut self, n: &NewCap, show: Show, name: Option<&str>) -> R<(String, String)> {
         let plain: Vec<char> = n.seen.plain.chars().collect();
         let span = cap_span(&plain, &n.seen).ok_or_else(|| {
             na(format!(
@@ -781,11 +774,12 @@ impl<'a> Cx<'a> {
             .cap_wraps
             .get(&n.op)
             .and_then(|l| l.iter().find(|x| x.0 == from && x.1 == to))
-            .map(|x| x.3.clone());
+            .map(|x| x.3.clone())
+            .filter(|_| name.is_none());
         let name = match have {
             Some(name) => name,
             None => {
-                let name = self.new_name();
+                let name = name.map_or_else(|| self.new_name(), String::from);
                 let id = self.ids.bookmark();
                 self.cap_wraps
                     .entry(n.op)
@@ -794,7 +788,7 @@ impl<'a> Cx<'a> {
                 name
             }
         };
-        Ok((name, text, n.at < para))
+        Ok((name, text))
     }
 
     /// 引用文档里已有的题注：标签和编号外包隐藏书签（已有就用）。交回（书签名字，引用的字，题注在引用的上方，说明）
@@ -1025,7 +1019,11 @@ impl<'a> Cx<'a> {
                 e => Fail::All(e),
             })?;
         if let Some(seen) = caption::push_built(&mut self.seen_now, &built, at, &self.w) {
-            self.new_caps.push(NewCap { op: k, at, seen });
+            let new = NewCap { op: k, at, seen };
+            for (show, name) in &o.wraps {
+                self.wrap_new(&new, *show, Some(name))?;
+            }
+            self.new_caps.push(new);
         }
         let side = if pos == Position::Above {
             "上方"
@@ -1141,12 +1139,13 @@ impl<'a> Cx<'a> {
                 by: -1,
             });
         }
-        plan.renumber = s.seq_field.is_some() || !refs.is_empty();
-        if !refs.is_empty() {
+        let refs = self.pointing(&refs, &names).map_err(Fail::All)?;
+        plan.renumber = s.seq_field.is_some() || !refs.0.is_empty();
+        if !refs.0.is_empty() {
             plan.warnings.push(format!(
-                "删了题注「{}」：第 {} 段的交叉引用指着它，现在显示「错误!未定义书签。」，用 word_edit 改掉或删掉",
+                "删了题注「{}」：{}的交叉引用指着它，现在显示「错误!未定义书签。」，用 word_edit 改掉或删掉",
                 outline::snippet(&s.plain, 20),
-                refs.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("、")
+                refs.0
             ));
         }
         if s.seq_field.is_none()
@@ -1268,11 +1267,18 @@ impl<'a> Cx<'a> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let (refs, far_links) = self
+            .pointing(&refs, std::slice::from_ref(&name))
+            .map_err(Fail::All)?;
         if !refs.is_empty() {
             p.renumber = true;
             p.warnings.push(format!(
-                "删了书签「{name}」：第 {} 段的交叉引用指着它，现在显示「错误!未定义书签。」，用 word_edit 改掉或删掉",
-                refs.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("、")
+                "删了书签「{name}」：{refs}的交叉引用指着它，现在显示「错误!未定义书签。」，用 word_edit 改掉或删掉"
+            ));
+        }
+        if !far_links.is_empty() {
+            p.warnings.push(format!(
+                "删了书签「{name}」：{far_links}有超链接指着它，点了不再跳，用 edit_link 改目标或 delete_link 去掉"
             ));
         }
         let links: Vec<String> = self
@@ -1299,6 +1305,31 @@ impl<'a> Cx<'a> {
         Ok(p)
     }
 
+    /// 还有哪些引用、超链接指着这几个书签（给人看的位置）：`here` 是这里的引用在第几段，别的容器里的另找
+    fn pointing(&self, here: &[usize], names: &[String]) -> Result<(String, String)> {
+        let mut refs = Vec::new();
+        if !here.is_empty() {
+            let list: Vec<String> = here.iter().map(|p| p.to_string()).collect();
+            refs.push(format!("第 {} 段", list.join("、")));
+        }
+        let mut links = Vec::new();
+        let outer = self.doc.focus().and_then(|f| f.outer.as_ref());
+        let doc = outer.map_or(self.doc, |o| &o.doc);
+        let texts = focus::Texts::of(doc);
+        let st = focus::Stories::of(doc, &texts)?;
+        for (at, link) in st.pointing(names)? {
+            let own = match outer {
+                Some(o) => at.spot == o.spot,
+                None => at.spot.story == focus::Story::Main,
+            };
+            let list = if link { &mut links } else { &mut refs };
+            if !own && !list.contains(&at.label) {
+                list.push(at.label);
+            }
+        }
+        Ok((refs.join("、"), links.join("、")))
+    }
+
     fn here_word(here: &[char], above: bool) -> &'static str {
         match (fields::cjk(here), above) {
             (true, true) => "上方",
@@ -1308,7 +1339,147 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// 引用脚注、尾注：给它在正文里的引用包隐藏书签（已有就用）。交回（种类，第几个，书签名，引用在第几段，显示的号）
+    fn mark_note(
+        &mut self,
+        note: NoteRef,
+        plan: &mut Plan,
+    ) -> R<(NoteKind, usize, String, usize, String)> {
+        let (kind, n) = match note {
+            NoteRef::No(n) => (NoteKind::Footnote, n),
+            NoteRef::Name(s) => {
+                let re = Regex::new(r"(?i)^\s*(脚注|尾注|footnote|endnote)?\s*(\d+)\s*$")
+                    .expect("固定的正则");
+                let Some(c) = re.captures(&s) else {
+                    return Err(br(format!("note「{s}」写「脚注 2」「尾注 1」或号")));
+                };
+                let kind = match c
+                    .get(1)
+                    .map_or(String::new(), |m| m.as_str().to_lowercase())
+                    .as_str()
+                {
+                    "尾注" | "endnote" => NoteKind::Endnote,
+                    _ => NoteKind::Footnote,
+                };
+                (kind, c[2].parse().unwrap_or(0))
+            }
+        };
+        let spots = notes::ref_spots(self.tree, kind);
+        let order = notes::order(&spots);
+        let Some(id) = order.get(n.wrapping_sub(1)).cloned() else {
+            return Err(br(format!(
+                "没有{} {n}：文档里一共 {} 条（word_read 的「{} N」）",
+                kind.name(),
+                order.len(),
+                kind.name()
+            )));
+        };
+        let spot = spots
+            .iter()
+            .find(|s| s.id == id)
+            .copied()
+            .ok_or_else(|| br("找不到这条脚注的引用"))?;
+        if spot.custom {
+            return Err(na(format!(
+                "{} {n} 用的是自定义标记，Word 不给它编号，引用不了",
+                kind.name()
+            )));
+        }
+        if spot.gone || spot.in_rev || spot.in_box {
+            return Err(na(format!(
+                "{} {n} 的引用在修订或文本框里，引用不了",
+                kind.name()
+            )));
+        }
+        let Some(run) = spot.node.parent().filter(|r| is(r, "r")) else {
+            return Err(na(format!("{} {n} 的引用写法少见，引用不了", kind.name())));
+        };
+        let have = {
+            let prev = run
+                .prev_sibling_element()
+                .filter(|x| is(x, "bookmarkStart"));
+            let next = run.next_sibling_element().filter(|x| is(x, "bookmarkEnd"));
+            match (prev, next) {
+                (Some(s), Some(e)) if wattr(s, "id") == wattr(e, "id") => {
+                    wattr(s, "name").map(String::from)
+                }
+                _ => None,
+            }
+        };
+        let name = match have.or_else(|| self.note_marks.get(&(kind, id.clone())).cloned()) {
+            Some(n) => n,
+            None => {
+                let name = self.new_name();
+                let bid = self.ids.bookmark();
+                let (s, e) = self.mark_xml(bid, &name);
+                let r = run.range();
+                plan.pieces.push(Piece::plain((r.start, r.start), s));
+                plan.pieces.push(Piece::plain((r.end, r.end), e));
+                plan.counts.push(("书签", 1));
+                plan.ids.push("书签");
+                self.note_marks.insert((kind, id.clone()), name.clone());
+                name
+            }
+        };
+        if self.gone(&name) {
+            return Err(Fail::All(Error::BadRange(format!(
+                "{} {n} 的书签「{name}」这一次删了，又引用它：分两次改",
+                kind.name()
+            ))));
+        }
+        let npara = run
+            .ancestors()
+            .find(|x| is(x, "p"))
+            .and_then(|x| self.para_of.get(&x.id()).copied())
+            .unwrap_or(0);
+        let shown = {
+            let numbers = self.notes.get_or_insert_with(|| {
+                let rels = patch::Rels::of(self.doc, self.main);
+                let parts: BTreeMap<NoteKind, String> = [
+                    (
+                        NoteKind::Footnote,
+                        rels.by_type("footnotes")
+                            .unwrap_or("word/footnotes.xml")
+                            .to_string(),
+                    ),
+                    (
+                        NoteKind::Endnote,
+                        rels.by_type("endnotes")
+                            .unwrap_or("word/endnotes.xml")
+                            .to_string(),
+                    ),
+                ]
+                .into_iter()
+                .collect();
+                notes::numbers(self.doc.package(), self.main, &parts).unwrap_or_default()
+            });
+            numbers.of(kind).shown(&id).unwrap_or("?").to_string()
+        };
+        Ok((kind, n, name, npara, shown))
+    }
+
+    /// 只在目标那边包书签：引用插在别的容器里
+    fn mark_only(&mut self, k: usize, o: &RefOp) -> R<Plan> {
+        let mut plan = Plan::new(k, OpKind::CrossRef, Want::Nothing, String::new());
+        let to = o.to.clone().unwrap_or_default();
+        let (name, text) = if let Some(c) = &to.caption {
+            let seen = self.find_caption(c).map_err(br)?;
+            let (name, text, ..) =
+                self.mark_caption(seen, o.show.unwrap_or_default(), 0, &mut plan)?;
+            (name, text)
+        } else {
+            let got = self.mark_note(to.note.unwrap_or(NoteRef::No(0)), &mut plan)?;
+            (got.2, got.4)
+        };
+        plan.name = Some(name);
+        plan.text = Some(text);
+        Ok(plan)
+    }
+
     fn cross_ref(&mut self, k: usize, o: &RefOp) -> R<Plan> {
+        if o.mark_only {
+            return self.mark_only(k, o);
+        }
         let para = o.para.unwrap_or(0);
         let (info, _, a) = self.para(para, o.starts_with.as_deref().unwrap_or(""))?;
         let nth = o.occurrence.unwrap_or(1);
@@ -1330,7 +1501,23 @@ impl<'a> Cx<'a> {
         let to = o.to.clone().unwrap_or_default();
         let page = |name: &str| format!(" PAGEREF {name}{} ", if link { " \\h" } else { "" });
         let mut plan = Plan::new(k, OpKind::CrossRef, Want::DeleteCaption, String::new());
-        let (name, code, prefill, look, target) = if let Some(c) = &to.caption {
+        let (name, code, prefill, look, target) = if let Some(far) = &o.away {
+            let name = far.name.clone();
+            let (code, prefill) = match (show, &far.shown) {
+                (Show::Page, _) => (page(&name), "?".to_string()),
+                (Show::AboveBelow, _) => {
+                    plan.warnings.push("引用和它指着的不在同一处（正文、脚注……），上方下方要排版才知道，先写了「?」：用 word_update 借 Word 更新（没装 Word 时在 Word 里全选按 F9）".into());
+                    (fields::ref_code(&name, None, true, link), "?".to_string())
+                }
+                (_, Shown::Note(s)) => (fields::noteref_code(&name, false, false, link), s.clone()),
+                (_, Shown::Number(s)) => (
+                    fields::ref_code(&name, Some(NumberMode::NoContext), false, link),
+                    s.clone(),
+                ),
+                (_, Shown::Text(s)) => (fields::ref_code(&name, None, false, link), s.clone()),
+            };
+            (name, code, prefill, Look::Far, far.target.clone())
+        } else if let Some(c) = &to.caption {
             let found = self.find_caption(c);
             let fresh = match &found {
                 Ok(_) => None,
@@ -1339,7 +1526,8 @@ impl<'a> Cx<'a> {
             let (name, text, above, target) = match fresh {
                 Some(n) => {
                     let n = n.map_err(br)?;
-                    let (name, text, above) = self.mark_new_caption(&n, show, para)?;
+                    let (name, text) = self.wrap_new(&n, show, None)?;
+                    let above = n.at < para;
                     plan.ids.push("书签");
                     let target = format!("「{} {}」（这一次加的）", n.seen.label, n.seen.number);
                     (name, text, above, target)
@@ -1438,116 +1626,8 @@ impl<'a> Cx<'a> {
             };
             (name.clone(), code, prefill, look, format!("书签「{name}」"))
         } else {
-            let (kind, n) = match to.note.clone().unwrap_or(NoteRef::No(0)) {
-                NoteRef::No(n) => (NoteKind::Footnote, n),
-                NoteRef::Name(s) => {
-                    let re = Regex::new(r"(?i)^\s*(脚注|尾注|footnote|endnote)?\s*(\d+)\s*$")
-                        .expect("固定的正则");
-                    let Some(c) = re.captures(&s) else {
-                        return Err(br(format!("note「{s}」写「脚注 2」「尾注 1」或号")));
-                    };
-                    let kind = match c
-                        .get(1)
-                        .map_or(String::new(), |m| m.as_str().to_lowercase())
-                        .as_str()
-                    {
-                        "尾注" | "endnote" => NoteKind::Endnote,
-                        _ => NoteKind::Footnote,
-                    };
-                    (kind, c[2].parse().unwrap_or(0))
-                }
-            };
-            let spots = notes::ref_spots(self.tree, kind);
-            let order = notes::order(&spots);
-            let Some(id) = order.get(n.wrapping_sub(1)).cloned() else {
-                return Err(br(format!(
-                    "没有{} {n}：文档里一共 {} 条（word_read 的「{} N」）",
-                    kind.name(),
-                    order.len(),
-                    kind.name()
-                )));
-            };
-            let spot = spots
-                .iter()
-                .find(|s| s.id == id)
-                .copied()
-                .ok_or_else(|| br("找不到这条脚注的引用"))?;
-            if spot.custom {
-                return Err(na(format!(
-                    "{} {n} 用的是自定义标记，Word 不给它编号，引用不了",
-                    kind.name()
-                )));
-            }
-            if spot.gone || spot.in_rev || spot.in_box {
-                return Err(na(format!(
-                    "{} {n} 的引用在修订或文本框里，引用不了",
-                    kind.name()
-                )));
-            }
-            let Some(run) = spot.node.parent().filter(|r| is(r, "r")) else {
-                return Err(na(format!("{} {n} 的引用写法少见，引用不了", kind.name())));
-            };
-            let have = {
-                let prev = run
-                    .prev_sibling_element()
-                    .filter(|x| is(x, "bookmarkStart"));
-                let next = run.next_sibling_element().filter(|x| is(x, "bookmarkEnd"));
-                match (prev, next) {
-                    (Some(s), Some(e)) if wattr(s, "id") == wattr(e, "id") => {
-                        wattr(s, "name").map(String::from)
-                    }
-                    _ => None,
-                }
-            };
-            let name = match have.or_else(|| self.note_marks.get(&(kind, id.clone())).cloned()) {
-                Some(n) => n,
-                None => {
-                    let name = self.new_name();
-                    let bid = self.ids.bookmark();
-                    let (s, e) = self.mark_xml(bid, &name);
-                    let r = run.range();
-                    plan.pieces.push(Piece::plain((r.start, r.start), s));
-                    plan.pieces.push(Piece::plain((r.end, r.end), e));
-                    plan.counts.push(("书签", 1));
-                    plan.ids.push("书签");
-                    self.note_marks.insert((kind, id.clone()), name.clone());
-                    name
-                }
-            };
-            if self.gone(&name) {
-                return Err(Fail::All(Error::BadRange(format!(
-                    "{} {n} 的书签「{name}」这一次删了，又引用它：分两次改",
-                    kind.name()
-                ))));
-            }
-            let npara = run
-                .ancestors()
-                .find(|x| is(x, "p"))
-                .and_then(|x| self.para_of.get(&x.id()).copied())
-                .unwrap_or(0);
-            let mut shown = || -> String {
-                let numbers = self.notes.get_or_insert_with(|| {
-                    let rels = patch::Rels::of(self.doc, self.main);
-                    let parts: BTreeMap<NoteKind, String> = [
-                        (
-                            NoteKind::Footnote,
-                            rels.by_type("footnotes")
-                                .unwrap_or("word/footnotes.xml")
-                                .to_string(),
-                        ),
-                        (
-                            NoteKind::Endnote,
-                            rels.by_type("endnotes")
-                                .unwrap_or("word/endnotes.xml")
-                                .to_string(),
-                        ),
-                    ]
-                    .into_iter()
-                    .collect();
-                    notes::numbers(self.doc.package(), self.main, &parts).unwrap_or_default()
-                });
-                numbers.of(kind).shown(&id).unwrap_or("?").to_string()
-            };
+            let (kind, n, name, npara, shown) =
+                self.mark_note(to.note.clone().unwrap_or(NoteRef::No(0)), &mut plan)?;
             let (code, prefill, look) = match show {
                 Show::Page => (page(&name), "?".to_string(), Look::Free),
                 Show::AboveBelow => {
@@ -1562,7 +1642,7 @@ impl<'a> Cx<'a> {
                 }
                 _ => (
                     fields::noteref_code(&name, false, false, link),
-                    shown(),
+                    shown,
                     Look::Note(kind),
                 ),
             };
@@ -1632,6 +1712,7 @@ impl<'a> Cx<'a> {
             let name = match self.marks.iter().find(|m| same_name(&m.name, &b)) {
                 Some(m) => m.name.clone(),
                 None if self.new_marks.contains_key(&b.to_lowercase()) => b.clone(),
+                None if o.away.is_some() => o.away.as_ref().map_or(b, |a| a.name.clone()),
                 None => {
                     return Err(br(format!(
                         "没有叫「{b}」的书签（word_outline 列着有哪些；这一次前面加的也算）"
@@ -1746,6 +1827,7 @@ impl<'a> Cx<'a> {
                 text: t.clone(),
                 url: rel.as_ref().map(|r| r.1.clone()),
                 anchor: o.bookmark.as_ref().map(|b| b.trim().to_string()),
+                far: o.away.is_some(),
                 tooltip: o.tooltip.clone(),
             },
             format!(
@@ -1912,6 +1994,7 @@ impl<'a> Cx<'a> {
                 .as_ref()
                 .map(|b| b.trim().to_string())
                 .or(if retarget { None } else { old_anchor }),
+            far: o.away.is_some() || !retarget,
         };
         let _ = old_rid;
         Ok(plan)

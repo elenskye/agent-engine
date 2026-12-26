@@ -289,14 +289,18 @@ impl State<'_> {
     }
 }
 
-/// 读正文部件（`src` 是原文）。`over`：超链接（按开头的字节）读成这些字
+/// 读一个部件（`src` 是原文）：正文部件读 `w:body`，别的整个读。`over`：超链接（按开头的字节）读成这些字
 pub(crate) fn read(src: &str, over: &HashMap<usize, String>) -> crate::Result<Walk> {
     let tree = crate::outline::parse(src)?;
-    let Some(body) = tree.descendants().find(|n| {
-        n.is_element() && n.tag_name().name() == "body" && n.tag_name().namespace() == Some(NS_W)
-    }) else {
-        return Ok(Walk::default());
-    };
+    let body = tree
+        .root_element()
+        .children()
+        .find(|n| {
+            n.is_element()
+                && n.tag_name().name() == "body"
+                && n.tag_name().namespace() == Some(NS_W)
+        })
+        .unwrap_or(tree.root_element());
     let mut st = State {
         out: Walk::default(),
         cur: Vec::new(),

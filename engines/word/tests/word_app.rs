@@ -3028,3 +3028,141 @@ end run"#;
         assert_eq!(word.trim(), engine, "{case}");
     }
 }
+
+/// 正文以外各处改过的几份（`build_places` 上做）：名字、文件、Word 该数到几条批注
+fn place_files() -> Vec<(&'static str, Vec<u8>, usize)> {
+    use engine_core::Cancel;
+    use engine_word::comments::{self, CommentOp, Stamp};
+    use engine_word::images::{self, ImageOp};
+    use engine_word::refs::{self, RefOp};
+    use engine_word::table_edit::{self, TableOp};
+    use serde_json::{from_value, json};
+    let doc = Document::open(&samples::build_places(false).write().unwrap()).unwrap();
+    let ops: Vec<CommentOp> = from_value(json!([
+        {"op": "add", "in": "footnote", "note": 2, "para": 1, "starts_with": "", "quote": "第二条", "text": "批在脚注里"},
+        {"op": "add", "in": "endnote", "note": 1, "para": 1, "starts_with": "", "quote": "尾注", "text": "批在尾注里"},
+        {"op": "add", "para": 9, "starts_with": "框里", "text": "批在文本框里"},
+        {"op": "reply", "comment": 2, "text": "回复脚注里的"}
+    ]))
+    .unwrap();
+    let talk = comments::apply(&doc, &ops, &Stamp::now("甲")).unwrap();
+    assert!(talk.rejected.is_empty(), "{:?}", talk.rejected);
+
+    let ops: Vec<RefOp> = from_value(json!([
+        {"op": "add_cross_ref", "in": "header", "para": 1, "starts_with": "页眉", "to": {"caption": "表 1"}},
+        {"op": "add_cross_ref", "in": "footnote", "note": 1, "para": 2, "starts_with": "第一条的", "to": {"caption": "表 1"}},
+        {"op": "add_cross_ref", "para": 9, "starts_with": "框里", "to": {"note": 2}},
+        {"op": "add_caption", "table": 4, "title": "注里的表"},
+        {"op": "add_caption", "table": 2, "title": "框里的表"},
+        {"op": "add_caption", "image": 1, "title": "页眉里的图"},
+        {"op": "add_link", "in": "endnote", "note": 1, "para": 1, "starts_with": "", "quote": "尾注", "url": "https://example.org/"}
+    ]))
+    .unwrap();
+    let cited = refs::apply(&doc, &ops, &Cancel::new()).unwrap();
+    assert!(cited.rejected.is_empty(), "{:?}", cited.rejected);
+
+    let spots = [
+        json!({"in": "footnote", "note": 1, "para": 2, "starts_with": "第一条的"}),
+        json!({"in": "endnote", "note": 1, "para": 1, "starts_with": ""}),
+        json!({"in": "header", "para": 1, "starts_with": "页眉"}),
+        json!({"in": "footer", "para": 1, "starts_with": "页脚"}),
+        json!({"para": 9, "starts_with": "框里"}),
+    ];
+    let fill = |more: serde_json::Value| -> serde_json::Value {
+        spots
+            .iter()
+            .map(|s| {
+                let mut v = s.clone();
+                v.as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                v
+            })
+            .collect()
+    };
+    let ops: Vec<TableOp> = from_value(fill(
+        json!({"op": "create", "head": ["项", "值"], "rows": [["一", "二"]]}),
+    ))
+    .unwrap();
+    let tabled = table_edit::apply(&doc, &ops, &Cancel::new()).unwrap();
+    assert!(tabled.rejected.is_empty(), "{:?}", tabled.rejected);
+    let (name, bytes) = samples::sample_images().into_iter().next().unwrap();
+    let ops: Vec<ImageOp> =
+        from_value(fill(json!({"op": "insert", "src": name, "width_cm": 1.5}))).unwrap();
+    let media = [(name.to_string(), bytes)].into_iter().collect();
+    let drawn = images::apply(&doc, &ops, &media).unwrap();
+    assert!(drawn.rejected.is_empty(), "{:?}", drawn.rejected);
+    vec![
+        ("places-comments", talk.bytes, 6),
+        ("places-refs", cited.bytes, 2),
+        ("places-tables", tabled.bytes, 2),
+        ("places-images", drawn.bytes, 2),
+    ]
+}
+
+/// 借本机 Word 打开正文以外各处改过的文件：不弹修复，批注一条不少（脚注、尾注、文本框里的批注 Word 认不认），
+/// 导出的 PDF 在 `local/tmp/word/word-check/places/`。手动看：每一处的表、图、批注、「表 1」都在该在的地方，页眉两节都有
+///
+///   cargo test -p engine-word --features samples --test word_app word_opens_edits_outside_the_body -- --ignored --nocapture
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_opens_edits_outside_the_body() {
+    use engine_core::{Cancel, office};
+    const SCRIPT: &str = r#"on run argv
+set docName to item 1 of argv
+with timeout of 240 seconds
+tell application "Microsoft Word"
+  repeat 200 times
+    if (exists document docName) then exit repeat
+    delay 0.2
+  end repeat
+  if not (exists document docName) then return "missing"
+  return (count of Word comments of document docName) as text
+end tell
+end timeout
+end run"#;
+    let keep = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/tmp/word/word-check/places");
+    std::fs::create_dir_all(&keep).unwrap();
+    let count = |bytes: &[u8]| -> Result<String, String> {
+        let cancel = Cancel::new();
+        let mut slot = office::Slot::take(office::App::Word, &cancel).map_err(|e| e.to_string())?;
+        let path = slot.put("docx", bytes).map_err(|e| e.to_string())?;
+        slot.open(&path).map_err(|e| e.to_string())?;
+        let doc = office::Slot::name(&path);
+        slot.script(SCRIPT, &[doc.as_str()], Duration::from_secs(300))
+            .map_err(|e| e.to_string())
+    };
+    let mut failed = 0;
+    for (name, bytes, want) in &place_files() {
+        std::fs::write(keep.join(format!("{name}.docx")), bytes).unwrap();
+        let said = count(bytes).and_then(|n| {
+            let pdf = through_office_slot(bytes)?;
+            std::fs::write(keep.join(format!("{name}.pdf")), pdf).map_err(|e| e.to_string())?;
+            Ok(n)
+        });
+        match said {
+            Ok(n) if n.trim() == want.to_string() => println!("✓ {name}：批注 {want}"),
+            Ok(n) => {
+                failed += 1;
+                println!("✗ {name}：Word 数到批注 {}，该是 {want}", n.trim());
+            }
+            Err(e) => {
+                failed += 1;
+                println!("✗ {name}：{e}");
+            }
+        }
+    }
+    assert_eq!(failed, 0);
+}
+
+/// 不开 Word：上面那几份造得出来、读得回去
+#[test]
+fn the_place_files_for_word_build() {
+    for (name, bytes, want) in &place_files() {
+        let r = Document::open(bytes)
+            .unwrap()
+            .read(&ReadOptions::ALL)
+            .unwrap();
+        assert_eq!(r.counts.comments, *want, "{name}");
+    }
+}

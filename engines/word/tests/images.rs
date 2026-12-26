@@ -452,20 +452,19 @@ fn insert_in_a_cell_and_cap_at_the_text_width() {
 }
 
 #[test]
-fn insert_refuses_text_boxes() {
-    let a = images::apply(
-        &doc(),
-        &[insert(12, "这一段", "wide.png"), insert(13, "", "wide.png")],
-        &media(),
-    )
-    .unwrap();
-    assert!(a.changed.is_empty());
-    assert_eq!(a.rejected.len(), 2);
+fn insert_beside_and_inside_text_boxes() {
+    // 12 带着文本框（13 是框里的段，14 是副本）：新图排在副本后面，是第 15 段
+    let a = run(&[insert(12, "这一段", "wide.png")]);
+    assert_eq!((a.shifts[0].after, a.shifts[0].by), (14, 1));
+    // 框里的：正本、副本各多一段
+    let a = run(&[insert(13, "", "wide.png")]);
+    assert_eq!(a.shifts.len(), 2);
     assert!(
-        a.rejected.iter().all(|r| r.kind == "not_editable"),
-        "{:?}",
-        a.rejected
+        a.changed[0].label.contains("插了图片 8（"),
+        "{}",
+        a.changed[0].label
     );
+    assert_eq!(a.changed[0].index, 8);
 }
 
 #[test]

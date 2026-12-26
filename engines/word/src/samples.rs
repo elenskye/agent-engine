@@ -20,6 +20,7 @@ mod fill;
 mod images;
 mod neutral;
 mod notes;
+mod places;
 mod polish;
 pub mod readback;
 mod refs;
@@ -40,6 +41,7 @@ pub use fill::{build_fill_contract, build_fill_resume, build_fill_sample, v12_fi
 pub use images::{build_image_doc, png_image, sample_images, v11_images};
 pub use neutral::{neutral_doc, neutral_look, neutral_media};
 pub use notes::{build_notes, build_notes_circled, build_notes_none, v12_notes};
+pub use places::build_places;
 pub use polish::build_polish;
 pub use readback::simulate_resave;
 pub use refs::{build_refs, v12_refs};

@@ -25,10 +25,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
 use crate::dom::{is_ns as is_el, qname};
+use crate::edit::In;
+use crate::focus::{self, place_of};
 use crate::outline;
 use crate::package::Package;
 use crate::patch::{self, Analyzed, Batch, Expect, Ids, Refused, Rels, Side, find_nth};
-use crate::read::{Container, Para, Reading};
+use crate::place::Place;
+use crate::read::{Container, HeaderKind, Para, Reading};
 use crate::verify;
 use crate::xml::escape_attr;
 use crate::{Error, NS_W, Result};
@@ -111,7 +114,18 @@ impl OpKind {
 #[serde(deny_unknown_fields)]
 pub struct CommentOp {
     pub op: OpKind,
-    /// add：正文段落编号
+    /// add：在哪个容器（`word_edit` 的那几个，页眉页脚里 Word 不收批注）；文本框里的段照所在容器的编号
+    #[serde(default, rename = "in")]
+    pub place: In,
+    #[serde(default)]
+    pub note: Option<usize>,
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub section: Option<usize>,
+    #[serde(default)]
+    pub kind: Option<HeaderKind>,
+    /// add：段落编号
     #[serde(default)]
     pub para: Option<usize>,
     #[serde(default)]
@@ -140,6 +154,11 @@ impl CommentOp {
     fn new(op: OpKind) -> CommentOp {
         CommentOp {
             op,
+            place: In::Body,
+            note: None,
+            id: None,
+            section: None,
+            kind: None,
             para: None,
             starts_with: None,
             quote: None,
@@ -314,6 +333,43 @@ pub struct CommentDone {
     /// 新批注、新回复在新文件里是「批注几」
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<usize>,
+    /// 新批注、新回复的 `w:id`
+    #[serde(skip)]
+    pub(crate) id: Option<i64>,
+}
+
+impl CommentDone {
+    /// 新批注在新文件里的编号写进去
+    fn numbered(&mut self, number: &HashMap<String, usize>) {
+        let Some(id) = self.id else { return };
+        let got = number.get(&id.to_string()).copied();
+        self.comment = got;
+        if self.what == "add" {
+            self.label = format!(
+                "在{}上加了批注 {}",
+                self.label,
+                got.map_or("?".into(), |g| g.to_string())
+            );
+        } else if let Some(g) = got {
+            let _ = write!(self.label, "，新回复是批注 {g}");
+        }
+    }
+}
+
+/// `w:id` → 「批注 N」的 N（「读」编的）
+fn numbers_of(reading: &Reading) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    for c in &reading.comments {
+        if let (Container::Comment { id }, Some(k)) = (
+            &c.container,
+            c.label
+                .strip_prefix("批注 ")
+                .and_then(|s| s.parse::<usize>().ok()),
+        ) {
+            out.insert(id.to_string(), k);
+        }
+    }
+    out
 }
 
 /// `word_comment` 的结果
@@ -453,7 +509,7 @@ impl Shown {
 fn anchor_ok(info: &Para) -> std::result::Result<(), String> {
     match info.container {
         Container::Body | Container::Table { .. } => {}
-        _ => return Err(format!("{}在文本框里，文本框里的不能批", info.label)),
+        _ => return Err(format!("{}在文本框里，这里不能批", info.label)),
     }
     match info.fixed {
         None | Some("公式" | "修订" | "空段" | "只有图片" | "只有公式对象" | "表格里的表格") => {
@@ -603,7 +659,6 @@ enum Planned {
 
 /// 要写进新文件的批注（加的、回复的）
 struct NewNote {
-    id: i64,
     xml: String,
     last_para: String,
     parent_para: Option<String>,
@@ -635,6 +690,178 @@ pub(crate) fn apply_batch(
 ) -> Result<CommentApplied> {
     cancel.check()?;
     check(ops, &stamp.author).map_err(Error::BadRange)?;
+    let texts = focus::Texts::of(doc);
+    let st = focus::Stories::of(doc, &texts)?;
+    let mut spots = Vec::new();
+    let mut lost = Vec::new();
+    for (k, o) in ops.iter().enumerate() {
+        match spot_of(&st, o)? {
+            Ok(s) => spots.push((k, s)),
+            Err((kind, why)) => lost.push(Refused {
+                op: k,
+                what: o.op.name(),
+                kind,
+                why,
+            }),
+        }
+    }
+    if lost.is_empty() && spots.iter().all(|s| s.1.is_main()) {
+        return apply_here(doc, ops, stamp, cancel, atomic);
+    }
+    // 同一条线程上打架的（分到两处就各自看不见）
+    let mut whole: HashMap<usize, (usize, OpKind)> = HashMap::new();
+    for (k, o) in ops.iter().enumerate() {
+        let Some(n) = o.comment else { continue };
+        let root = root_of(&st.reading, n);
+        if let Some((first, was)) = whole.insert(root, (k, o.op))
+            && was != o.op
+            && (was == OpKind::Delete || o.op == OpKind::Delete)
+        {
+            return Err(clash(first, k, root));
+        }
+    }
+    let can: Vec<usize> = spots.iter().map(|s| s.0).collect();
+    let mut out = focus::run(
+        &st,
+        focus::group(spots),
+        &[],
+        |k| ops[k].op.name(),
+        cancel,
+        |doc, g, _| {
+            let mine: Vec<CommentOp> = g.ops.iter().map(|k| ops[*k].clone()).collect();
+            let a = apply_here(doc, &mine, stamp, cancel, false)?;
+            Ok(focus::Ran {
+                bytes: a.bytes,
+                changed: a.changed,
+                rejected: a.rejected,
+                shifts: Vec::new(),
+                warnings: a.warnings,
+                renumber: false,
+            })
+        },
+    )?;
+    out.rejected.append(&mut lost);
+    if atomic && !out.rejected.is_empty() {
+        for k in can {
+            if !out.rejected.iter().any(|r| r.op == k) {
+                out.rejected.push(not_applied(k, ops[k].op));
+            }
+        }
+        out.bytes = Vec::new();
+        out.changed.clear();
+        out.parts.clear();
+        out.warnings.clear();
+    }
+    out.rejected.sort_by_key(|r| r.op);
+    out.changed.sort_by_key(|c| c.op);
+    if !out.bytes.is_empty() {
+        let number = numbers_of(&patch::read_all(&Document::open(&out.bytes)?)?);
+        for c in &mut out.changed {
+            c.numbered(&number);
+        }
+    }
+    Ok(CommentApplied {
+        bytes: out.bytes,
+        changed: out.changed,
+        rejected: out.rejected,
+        parts: out.parts,
+        warnings: out.warnings,
+    })
+}
+
+fn not_applied(op: usize, what: OpKind) -> Refused {
+    Refused {
+        op,
+        what: what.name(),
+        kind: "batch_not_applied",
+        why: "此项可以执行，因同批有失败项而未应用".into(),
+    }
+}
+
+impl focus::Item for CommentDone {
+    fn op(&mut self) -> Option<&mut usize> {
+        Some(&mut self.op)
+    }
+
+    /// 批注的编号全文只有一份，不用换；加的写上在哪
+    fn rename(&mut self, names: &focus::Names) {
+        if self.what == "add" {
+            names.prefix(&mut self.label);
+            self.label = self.label.replacen("：第 ", " 第 ", 1);
+        }
+    }
+}
+
+/// 「批注 N」那条线程的原批注
+fn root_of(reading: &Reading, n: usize) -> usize {
+    let label = |n: usize| format!("批注 {n}");
+    let mut at = n;
+    for _ in 0..reading.comments.len() {
+        match reading.comments.iter().find(|c| c.label == label(at)) {
+            Some(c) if c.reply_to.is_some_and(|p| p != at) => at = c.reply_to.unwrap_or(at),
+            _ => break,
+        }
+    }
+    at
+}
+
+/// 一处在哪个容器里做：加的看段落，回复、删的看线程挂在哪；标已解决只动批注部件，算在正文里
+fn spot_of(
+    st: &focus::Stories,
+    o: &CommentOp,
+) -> Result<std::result::Result<focus::Spot, focus::Reject>> {
+    let main = |st: &focus::Stories| st.spot(&Place::default(), 0);
+    if o.op == OpKind::Add {
+        return Ok(st.spot(&place_of!(o), o.para.unwrap_or(0))?.and_then(|s| {
+            if matches!(s.story, focus::Story::Part(_)) {
+                return Err((
+                    "not_editable",
+                    format!("{}里 Word 不收批注，批在正文或脚注上", s.label),
+                ));
+            }
+            Ok(s)
+        }));
+    }
+    let n = o.comment.unwrap_or(0);
+    if o.op == OpKind::Resolve {
+        return main(st);
+    }
+    let root = root_of(&st.reading, n);
+    let ids: HashSet<String> = numbers_of(&st.reading)
+        .into_iter()
+        .filter(|(_, k)| *k == root || root_of(&st.reading, *k) == root)
+        .map(|x| x.0)
+        .collect();
+    let mut at = st.find(|d| {
+        (patch::is(d, "commentReference") || patch::is(d, "commentRangeStart"))
+            && d.attribute((NS_W, "id")).is_some_and(|x| ids.contains(x))
+    });
+    at.dedup();
+    let Some(first) = at.first().cloned() else {
+        return main(st);
+    };
+    // 几处都有的、正文部件里要删的（框里的正本、副本一起删）照正文走
+    let in_main = first.story == focus::Story::Main;
+    if at.iter().any(|s| *s != first) || (in_main && o.op == OpKind::Delete) {
+        return main(st);
+    }
+    if o.op == OpKind::Reply && matches!(first.story, focus::Story::Part(_)) {
+        return Ok(Err((
+            "not_editable",
+            format!("批注 {n} 在{}里，那里 Word 不收批注，回复不了", first.label),
+        )));
+    }
+    Ok(Ok(first))
+}
+
+/// 在一份文档的正文里做（[`apply_batch`] 分好了容器）
+fn apply_here(
+    doc: &Document,
+    ops: &[CommentOp],
+    stamp: &Stamp,
+    cancel: &Cancel,
+    atomic: bool,
+) -> Result<CommentApplied> {
     let author = stamp.author.trim().to_string();
     let reading = patch::read_all(doc)?;
     let main = doc.main_part().to_string();
@@ -671,17 +898,12 @@ pub(crate) fn apply_batch(
     // 已有的批注
     let mut known: Vec<Known> = Vec::new();
     if let Some(t) = &trees[COMMENTS] {
-        let mut number: HashMap<i64, usize> = HashMap::new();
-        for c in &reading.comments {
-            if let (Container::Comment { id }, Some(k)) = (
-                &c.container,
-                c.label
-                    .strip_prefix("批注 ")
-                    .and_then(|s| s.parse::<usize>().ok()),
-            ) {
-                number.insert(*id, k);
-            }
-        }
+        // 编号照整份文档的
+        let number = numbers_of(
+            doc.focus()
+                .and_then(|f| f.outer.as_ref())
+                .map_or(&reading, |o| &o.reading),
+        );
         // 「读」都编了号；万一没有，接着最大的往后编（不和已有的重）
         let mut next = number.values().copied().max().unwrap_or(0);
         for c in t.descendants().filter(|n| is_el(n, NS_W, "comment")) {
@@ -696,7 +918,7 @@ pub(crate) fn apply_batch(
                 .collect::<Vec<_>>()
                 .join("\n");
             known.push(Known {
-                number: number.get(&idn).copied().unwrap_or_else(|| {
+                number: number.get(&idn.to_string()).copied().unwrap_or_else(|| {
                     next += 1;
                     next
                 }),
@@ -752,7 +974,11 @@ pub(crate) fn apply_batch(
     let comment_parts: HashSet<&str> = parts.iter().map(|p| p.name.as_str()).collect();
     let mut elsewhere: HashSet<String> = HashSet::new();
     for name in pkg.names() {
-        if !name.ends_with(".xml") || name == main || comment_parts.contains(name) {
+        if !name.ends_with(".xml")
+            || name == main
+            || name == focus::OUTER
+            || comment_parts.contains(name)
+        {
             continue;
         }
         let Ok(x) = pkg.get_str(name) else { continue };
@@ -773,7 +999,9 @@ pub(crate) fn apply_batch(
         }
     }
 
-    let styles = pkg.get_str("word/styles.xml").ok();
+    let styles = pkg
+        .get_str(rels.by_type("styles").unwrap_or("word/styles.xml"))
+        .ok();
     let cx = Cx {
         main: &main,
         src: &src,
@@ -855,14 +1083,7 @@ pub(crate) fn apply_batch(
         }
     }
     if plans.is_empty() || (atomic && !rejected.is_empty()) {
-        rejected.extend(plans.iter().map(|(k, _)| {
-            cx.refuse(
-                *k,
-                ops[*k].op,
-                "batch_not_applied",
-                "此项可以执行，因同批有失败项而未应用".into(),
-            )
-        }));
+        rejected.extend(plans.iter().map(|(k, _)| not_applied(*k, ops[*k].op)));
         rejected.sort_by_key(|r| r.op);
         return Ok(CommentApplied {
             bytes: Vec::new(),
@@ -1336,7 +1557,6 @@ fn write(
                 new_notes.push((
                     k,
                     NewNote {
-                        id,
                         xml,
                         last_para: last,
                         parent_para: None,
@@ -1348,6 +1568,7 @@ fn write(
                     what: "add",
                     label,
                     comment: None,
+                    id: Some(id),
                 });
             }
             Planned::Reply { root, asked, id } => {
@@ -1401,7 +1622,6 @@ fn write(
                 new_notes.push((
                     k,
                     NewNote {
-                        id,
                         xml,
                         last_para: last,
                         parent_para: Some(parent_pid),
@@ -1421,6 +1641,7 @@ fn write(
                     what: "reply",
                     label,
                     comment: None,
+                    id: Some(id),
                 });
             }
             Planned::Resolve { root, asked, done } => {
@@ -1463,6 +1684,7 @@ fn write(
                     what: "resolve",
                     label,
                     comment: None,
+                    id: None,
                 });
             }
             Planned::Delete { target, set } => {
@@ -1510,6 +1732,7 @@ fn write(
                     what: "delete",
                     label,
                     comment: None,
+                    id: None,
                 });
             }
         }
@@ -1761,17 +1984,7 @@ fn write(
     }
     // 「读」读回的：每条都在，已解决、回复关系和表一样；新批注的编号
     let read = patch::read_all(&new_doc)?;
-    let mut number: HashMap<String, usize> = HashMap::new();
-    for c in &read.comments {
-        if let (Container::Comment { id }, Some(k)) = (
-            &c.container,
-            c.label
-                .strip_prefix("批注 ")
-                .and_then(|s| s.parse::<usize>().ok()),
-        ) {
-            number.insert(id.to_string(), k);
-        }
-    }
+    let number = numbers_of(&read);
     for (id, n) in &after.notes {
         let Some(c) = read.comments.iter().find(|c| {
             c.container
@@ -1790,19 +2003,10 @@ fn write(
             )));
         }
     }
-    for (k, n) in &new_notes {
-        let got = number.get(&n.id.to_string()).copied();
-        if let Some(c) = changed.iter_mut().find(|c| c.op == *k) {
-            c.comment = got;
-            if c.what == "add" {
-                c.label = format!(
-                    "在{}上加了批注 {}",
-                    c.label,
-                    got.map_or("?".into(), |g| g.to_string())
-                );
-            } else if let Some(g) = got {
-                let _ = write!(c.label, "，新回复是批注 {g}");
-            }
+    // 一批里的一步：全部做完才知道编号
+    if doc.focus().is_none() {
+        for c in &mut changed {
+            c.numbered(&number);
         }
     }
 

@@ -12,6 +12,7 @@ use zip::ZipArchive;
 
 use crate::error::{Error, Format, Result};
 use crate::find::{self, Scope, WordLoc};
+use crate::focus::Focus;
 use crate::outline::{self, Outline};
 use crate::package::{Package, relationships};
 use crate::read::{self, ReadOptions, Reading};
@@ -32,6 +33,7 @@ const ODT_MIME: &[u8] = b"application/vnd.oasis.opendocument.text";
 pub struct Document {
     pkg: Package,
     main: String,
+    focus: Option<Focus>,
 }
 
 impl Document {
@@ -77,7 +79,24 @@ impl Document {
         {
             pkg.normalize_strict(&main)?;
         }
-        Ok(Document { pkg, main })
+        Ok(Document {
+            pkg,
+            main,
+            focus: None,
+        })
+    }
+
+    /// 一次改几个容器时交给写工具的一份（[`crate::focus`]）
+    pub(crate) fn focused(pkg: Package, main: String, focus: Focus) -> Document {
+        Document {
+            pkg,
+            main,
+            focus: Some(focus),
+        }
+    }
+
+    pub(crate) fn focus(&self) -> Option<&Focus> {
+        self.focus.as_ref()
     }
 
     /// 底下的包（读写部件用）

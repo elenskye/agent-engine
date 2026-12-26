@@ -17,6 +17,7 @@
 mod check;
 mod list;
 mod plan;
+mod spread;
 pub(crate) mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +26,10 @@ use engine_core::Cancel;
 use serde::{Deserialize, Serialize};
 
 use crate::document::Document;
+use crate::edit::In;
 use crate::patch::{self, Batch, Expect, Refused, Shift};
+use crate::place::Place;
+use crate::read::{Container, HeaderKind};
 use crate::{Error, Result, outline};
 
 pub(crate) use list::outline_sections;
@@ -123,7 +127,8 @@ pub enum NoteRef {
     Name(String),
 }
 
-/// 交叉引用指向哪（三选一）
+/// 交叉引用指向哪（三选一）；`caption` 可以带 `in`、`note`、`id`、`section`、`kind` 说清在哪个容器（这时 `note` 是第几条
+/// 脚注、尾注）
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
@@ -133,6 +138,55 @@ pub struct Target {
     pub bookmark: Option<String>,
     #[serde(default)]
     pub note: Option<NoteRef>,
+    #[serde(default, rename = "in")]
+    pub place: In,
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub section: Option<usize>,
+    #[serde(default)]
+    pub kind: Option<HeaderKind>,
+}
+
+impl Target {
+    fn place(&self) -> Place {
+        Place {
+            place: self.place,
+            note: match &self.note {
+                Some(NoteRef::No(n)) => Some(*n),
+                Some(NoteRef::Name(s)) => s.trim().parse().ok(),
+                None => None,
+            },
+            id: self.id,
+            section: self.section,
+            kind: self.kind,
+        }
+    }
+
+    /// 写了在哪个容器
+    fn placed(&self) -> bool {
+        self.place != In::Body || self.id.is_some() || self.section.is_some() || self.kind.is_some()
+    }
+}
+
+/// 引用、链接指着别的容器里的书签
+#[derive(Clone, Debug)]
+pub(crate) struct Away {
+    pub(crate) name: String,
+    pub(crate) shown: Shown,
+    /// 给人看的：指向什么
+    pub(crate) target: String,
+}
+
+/// 引用先写上的字
+#[derive(Clone, Debug)]
+pub(crate) enum Shown {
+    /// 书签里的字
+    Text(String),
+    /// 所在段的自动编号
+    Number(String),
+    /// 脚注、尾注的号
+    Note(String),
 }
 
 /// `word_ref` 的一处改动
@@ -140,6 +194,17 @@ pub struct Target {
 #[serde(deny_unknown_fields)]
 pub struct RefOp {
     pub op: Option<OpKind>,
+    /// 写 `para` 的几种：在哪个容器（`word_edit` 的那几个）；文本框里的段照所在容器的编号
+    #[serde(default, rename = "in")]
+    pub place: In,
+    #[serde(default)]
+    pub note: Option<usize>,
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub section: Option<usize>,
+    #[serde(default)]
+    pub kind: Option<HeaderKind>,
     /// caption：「表格 N」的 N
     #[serde(default)]
     pub table: Option<usize>,
@@ -202,6 +267,15 @@ pub struct RefOp {
     /// delete_link：字留着（默认 true）
     #[serde(default)]
     pub keep_text: Option<bool>,
+    /// 指着别的容器里的书签（[`spread`] 找好的）
+    #[serde(skip)]
+    pub(crate) away: Option<Away>,
+    /// add_caption：别的容器里的引用要的书签（显示什么、名字）
+    #[serde(skip)]
+    pub(crate) wraps: Vec<(Show, String)>,
+    /// cross_ref：只在目标那边包书签
+    #[serde(skip)]
+    pub(crate) mark_only: bool,
 }
 
 /// 照做了的一处
@@ -214,12 +288,36 @@ pub struct RefDone {
     /// 新文件里的段落编号（加的题注、改的段）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub para: Option<usize>,
+    /// 脚注、尾注、页眉页脚里的：`para` 是这个容器里的
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<Container>,
     /// 用的书签名（bookmark；交叉引用指着的）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// 交叉引用现在显示的字；题注的编号
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shown: Option<String>,
+    /// 交叉引用的域代码
+    #[serde(skip)]
+    pub(crate) code: Option<String>,
+    /// 只包书签的：引用该显示的字
+    #[serde(skip)]
+    pub(crate) text: Option<String>,
+}
+
+impl RefDone {
+    /// 说明后面补上写好、重算以后读回来的字
+    fn finish(&mut self) {
+        let Some(s) = &self.shown else { return };
+        if self.what == OpKind::CrossRef.name() {
+            self.label.push_str(&format!("，现在显示「{s}」"));
+        } else if self.what == OpKind::Caption.name()
+            && let Some(p) = self.para
+        {
+            self.label
+                .push_str(&format!("「{}」（新的第 {p} 段）", outline::snippet(s, 40)));
+        }
+    }
 }
 
 /// `word_ref` 的结果
@@ -235,8 +333,14 @@ pub struct RefApplied {
     pub parts: Vec<String>,
     /// 段落编号的变化（按改之前的编号）
     pub shifts: Vec<Shift>,
+    /// 脚注、尾注、页眉页脚里的
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub container_shifts: Vec<crate::focus::ContainerShift>,
     /// 重算改了的域结果（`fields::refresh`）
     pub fields: Vec<crate::fields::Change>,
+    /// 一批里的一步：全部做完要重算域
+    #[serde(skip)]
+    pub(crate) renumber: bool,
 }
 
 /// XML 写不进去的字（`xml::bad_char`），或制表、换行、回车
@@ -338,10 +442,15 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
                         "{at}（cross_ref）要写 to：caption（「图 3」或段号）、bookmark 或 note 选一个"
                     ));
                 };
+                if to.placed() && to.caption.is_none() {
+                    return Err(format!(
+                        "{at}的 to 里 in、id、section、kind 只和 caption 一起写（说题注在哪个容器）"
+                    ));
+                }
                 let n = [
                     to.caption.is_some(),
                     to.bookmark.is_some(),
-                    to.note.is_some(),
+                    to.note.is_some() && !to.placed(),
                 ]
                 .iter()
                 .filter(|x| **x)
@@ -457,6 +566,19 @@ pub fn apply_tampered(
     tamper: impl Fn(&mut crate::package::Package),
 ) -> Result<RefApplied> {
     check(ops).map_err(Error::BadArgs)?;
+    if let Some(out) = spread::apply(doc, ops, cancel)? {
+        return Ok(out);
+    }
+    apply_here(doc, ops, cancel, tamper)
+}
+
+/// 在一份文档的正文里做
+fn apply_here(
+    doc: &Document,
+    ops: &[RefOp],
+    cancel: &Cancel,
+    tamper: impl Fn(&mut crate::package::Package),
+) -> Result<RefApplied> {
     let reading = patch::read_all(doc)?;
     let main = doc.main_part().to_string();
     let src = doc.package().get_str(&main)?;
@@ -490,7 +612,9 @@ pub fn apply_tampered(
             warnings: Vec::new(),
             parts: Vec::new(),
             shifts: Vec::new(),
+            container_shifts: Vec::new(),
             fields: Vec::new(),
+            renumber: false,
         });
     }
     write(&cx, plans, rejected, cancel, tamper)
@@ -635,7 +759,8 @@ fn write(
         .filter(|n| pkg.get(n) != out.get(n))
         .cloned()
         .collect();
-    let (bytes, fields) = if plans.iter().any(|p| p.renumber) {
+    let renumber = plans.iter().any(|p| p.renumber);
+    let (bytes, fields) = if renumber && doc.focus().is_none() {
         cancel.check()?;
         crate::fields::after_edit(bytes, &mut parts, &mut warnings, cancel)?
     } else {
@@ -652,16 +777,24 @@ fn write(
 
     let mut changed = Vec::new();
     for p in plans {
-        let shown = found.shown.get(&p.op).cloned();
-        let para = found.para.get(&p.op).copied();
-        changed.push(RefDone {
+        let mut one = RefDone {
             op: p.op,
             what: p.what.name(),
-            label: p.label(para, shown.as_deref()),
-            para,
-            name: p.name.clone(),
-            shown,
-        });
+            label: p.base,
+            para: found.para.get(&p.op).copied(),
+            container: None,
+            name: p.name,
+            shown: found.shown.get(&p.op).cloned(),
+            code: match p.want {
+                check::Want::CrossRef { code, .. } => Some(code),
+                _ => None,
+            },
+            text: p.text,
+        };
+        if doc.focus().is_none() {
+            one.finish();
+        }
+        changed.push(one);
     }
     changed.sort_by_key(|c| c.op);
     Ok(RefApplied {
@@ -671,7 +804,9 @@ fn write(
         warnings,
         parts,
         shifts,
+        container_shifts: Vec::new(),
         fields,
+        renumber,
     })
 }
 

@@ -7,7 +7,7 @@
 //! - [`diff`]：两份文件比（改之前的 `Document`、新文件的字节）；[`diff_docs`]、[`diff_readings`] 给已经打开、读过的。
 //! - [`deliver`]：写文件的工具共用的收尾：结果里加 `items`、文字末尾加「逐段对照」一节；`check_only` 时不带附件。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use engine_core::Cancel;
@@ -926,6 +926,7 @@ fn group_items(
             Step::Cut => continue,
             Step::Same(i, j) => {
                 let mut it = changed(old[i], new[j]);
+                it.spot.own_range = Some(gaps.wide[j]);
                 if body {
                     it.spot.range = Some(gaps.wide[j]);
                 }
@@ -934,6 +935,7 @@ fn group_items(
             Step::Old(i) => deleted(old[i]),
             Step::New(j) => {
                 let mut it = added(new[j]);
+                it.spot.own_range = Some(gaps.tight[j]);
                 if body {
                     it.spot.body = Some(prev[j]);
                     it.spot.range = Some(gaps.tight[j]);
@@ -1023,6 +1025,13 @@ fn spot_of(u: &Unit, old: bool) -> crate::origin::Spot {
         body: if old || body.is_some() { body } else { None },
         added: !old,
         range: None,
+        own: old.then_some(u.p.para),
+        own_range: None,
+        anchor: u
+            .p
+            .anchor
+            .as_ref()
+            .map(|a| (group_of(&a.container), a.para)),
         // 加的批注回的是哪一条
         parent: match (old, u.reply_to) {
             (false, Some(id)) => Some(format!("comment {id}")),
@@ -1039,7 +1048,7 @@ fn spot_of(u: &Unit, old: bool) -> crate::origin::Spot {
 
 /// 两段只差批注、脚注尾注的标记
 fn marks_only(o: &Unit, n: &Unit) -> bool {
-    o.group == "body"
+    !o.group.starts_with("comment ")
         && o.p.style == n.p.style
         && o.p.text == n.p.text
         && o.p.math == n.p.math
@@ -1367,30 +1376,25 @@ pub(crate) fn deliver(
     })
 }
 
-/// 正文里每个书签名（小写）在第几段（下标从 0 起）
-fn body_marks(doc: &Document) -> HashMap<String, usize> {
-    let mut out = HashMap::new();
-    let main = doc.main_part().to_string();
-    let Ok(src) = doc.package().get_str(&main) else {
-        return out;
-    };
-    let Ok(tree) = crate::outline::parse(&src) else {
-        return out;
-    };
-    for (i, p) in crate::patch::body_paras(&tree).into_iter().enumerate() {
-        for b in p
-            .descendants()
-            .filter(|n| crate::dom::is(n, "bookmarkStart"))
-        {
-            if let Some(name) = b.attribute((crate::NS_W, "name")) {
-                out.entry(name.to_lowercase()).or_insert(i);
-            }
-        }
+/// 全包的书签名（小写）
+fn mark_names(doc: &Document) -> HashSet<String> {
+    let texts = crate::focus::Texts::of(doc);
+    let mut out = HashSet::new();
+    for (_, x) in texts.iter() {
+        let Ok(tree) = crate::outline::parse(x) else {
+            continue;
+        };
+        out.extend(
+            tree.descendants()
+                .filter(|n| crate::dom::is(n, "bookmarkStart"))
+                .filter_map(|b| b.attribute((crate::NS_W, "name")))
+                .map(str::to_lowercase),
+        );
     }
     out
 }
 
-/// 这次删掉了正文里的书签、新文件正文里还有 `REF`/`PAGEREF`/`NOTEREF` 指着它的：每个书签一句提醒。
+/// 这次删掉了书签、新文件里还有 `REF`/`PAGEREF`/`NOTEREF` 指着它的（正文、脚注、页眉都看）：每个书签一句提醒。
 /// 工具自己已经提醒过的（提醒里有「未定义书签」，或写了这个书签名）不再说
 fn lost_targets(old: &Document, old_r: &Reading, new: &Document, data: &Value) -> Vec<String> {
     let said: Vec<&str> = data["warnings"]
@@ -1400,69 +1404,94 @@ fn lost_targets(old: &Document, old_r: &Reading, new: &Document, data: &Value) -
     if said.iter().any(|w| w.contains("未定义书签")) {
         return Vec::new();
     }
-    let before = body_marks(old);
-    if before.is_empty() {
+    let after = mark_names(new);
+    let gone: HashSet<String> = mark_names(old)
+        .into_iter()
+        .filter(|n| !after.contains(n))
+        .collect();
+    if gone.is_empty() {
         return Vec::new();
     }
-    let after = body_marks(new);
-    let main = new.main_part().to_string();
-    let Ok(src) = new.package().get_str(&main) else {
-        return Vec::new();
-    };
-    let Ok(tree) = crate::outline::parse(&src) else {
-        return Vec::new();
-    };
-    // 书签名（小写）→（原来在第几段，现在指着它的段）
-    let mut lost: Vec<(String, usize, Vec<usize>)> = Vec::new();
-    for (i, p) in crate::patch::body_paras(&tree).into_iter().enumerate() {
-        for code in crate::fields::codes_in(p) {
-            let tokens = crate::fields::tokens(&code);
-            let word = tokens.first().map(|t| t.text.to_uppercase());
-            if !matches!(word.as_deref(), Some("REF" | "PAGEREF" | "NOTEREF")) {
-                continue;
-            }
-            let Some(name) = tokens.iter().skip(1).find(|t| !t.switch) else {
-                continue;
-            };
-            let key = name.text.to_lowercase();
-            let Some(&was) = before.get(&key) else {
-                continue;
-            };
-            if after.contains_key(&key)
-                || said
-                    .iter()
-                    .any(|w| w.contains(&format!("「{}」", name.text)))
-            {
-                continue;
-            }
-            match lost.iter_mut().find(|l| l.0 == key) {
-                Some(l) => {
-                    if !l.2.contains(&(i + 1)) {
-                        l.2.push(i + 1);
-                    }
+    find_lost(old, old_r, new, &gone, &said).unwrap_or_default()
+}
+
+fn find_lost(
+    old: &Document,
+    old_r: &Reading,
+    new: &Document,
+    gone: &HashSet<String>,
+    said: &[&str],
+) -> Result<Vec<String>> {
+    use crate::focus::{Stories, Texts};
+    let texts = Texts::of(new);
+    let now = Stories::of(new, &texts)?;
+    let main = new.main_part();
+    // 书签名（小写）→ 现在指着它的段：正文是段号，别处是位置
+    let mut lost: Vec<(String, Vec<usize>, Vec<String>)> = Vec::new();
+    for (part, _, ps) in now.walks()? {
+        for (i, p) in ps.iter().enumerate() {
+            for code in crate::fields::codes_in(*p) {
+                let tokens = crate::fields::tokens(&code);
+                let word = tokens.first().map(|t| t.text.to_uppercase());
+                if !matches!(word.as_deref(), Some("REF" | "PAGEREF" | "NOTEREF")) {
+                    continue;
                 }
-                None => lost.push((key, was, vec![i + 1])),
+                let Some(name) = tokens.iter().skip(1).find(|t| !t.switch) else {
+                    continue;
+                };
+                let key = name.text.to_lowercase();
+                if !gone.contains(&key)
+                    || said
+                        .iter()
+                        .any(|w| w.contains(&format!("「{}」", name.text)))
+                {
+                    continue;
+                }
+                let k = lost.iter().position(|l| l.0 == key).unwrap_or_else(|| {
+                    lost.push((key, Vec::new(), Vec::new()));
+                    lost.len() - 1
+                });
+                if part == main {
+                    if !lost[k].1.contains(&(i + 1)) {
+                        lost[k].1.push(i + 1);
+                    }
+                } else if let Some(at) = now.at_of(part, *p)
+                    && !lost[k].2.contains(&at.label)
+                {
+                    lost[k].2.push(at.label);
+                }
             }
         }
     }
-    lost.into_iter()
-        .map(|(_, was, at)| {
-            let what = old_r
-                .paras
-                .get(was)
-                .map(|p| crate::outline::snippet(&p.plain, 20))
-                .unwrap_or_default();
-            let at = at
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("、");
+    if lost.is_empty() {
+        return Ok(Vec::new());
+    }
+    let texts = Texts::of(old);
+    let was = Stories::with(old, &texts, old_r.clone())?;
+    Ok(lost
+        .into_iter()
+        .map(|(key, body, elsewhere)| {
+            let at = was.mark_at(&key);
+            let (text, from) = match &at {
+                Some((a, plain)) if a.spot.is_main() || a.spot.container.is_none() => {
+                    (plain.as_str(), format!("第 {} 段", a.para))
+                }
+                Some((a, plain)) => (plain.as_str(), a.label.clone()),
+                None => ("", "别处".into()),
+            };
+            let mut list = Vec::new();
+            if !body.is_empty() {
+                let nums: Vec<String> = body.iter().map(ToString::to_string).collect();
+                list.push(format!("第 {} 段", nums.join("、")));
+            }
+            list.extend(elsewhere);
             format!(
-                "第 {at} 段的交叉引用指着的「{what}」（原第 {} 段）已经删了，现在显示「错误!未定义书签。」：用 word_edit 改掉或删掉",
-                was + 1
+                "{}的交叉引用指着的「{}」（原{from}）已经删了，现在显示「错误!未定义书签。」：用 word_edit 改掉或删掉",
+                list.join("、"),
+                crate::outline::snippet(text, 20),
             )
         })
-        .collect()
+        .collect())
 }
 
 /// `check_only` 参数

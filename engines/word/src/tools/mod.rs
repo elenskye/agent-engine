@@ -180,10 +180,15 @@ fn usize_arg(args: &Value, key: &str, default: usize) -> usize {
 /// 表题：紧挨在表格第一段前面、认得出是「表 N」「Table N」的那一段的字；没有是 None。
 /// 用户说的「表 2」是题注号，和「表格 N」对上靠它
 pub(crate) fn table_caption(r: &Reading, t: &TableInfo) -> Option<String> {
-    let p = r
-        .paras
-        .iter()
-        .find(|p| p.para + 1 == t.paragraph && !p.copy)?;
+    caption_above(r.paras.iter(), t.paragraph)
+}
+
+/// 同一个容器的 `paras` 里，表格（第一段是第 `first` 段）上面那一段是表题就交它的字
+pub(crate) fn caption_above<'a>(
+    mut paras: impl Iterator<Item = &'a crate::read::Para>,
+    first: usize,
+) -> Option<String> {
+    let p = paras.find(|p| p.para + 1 == first && !p.copy)?;
     let text = p.plain.trim();
     if text.is_empty() || text.chars().count() > 200 {
         return None;

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{edited_name, open_docx, refused, tool_error_in};
 use crate::table_edit::{self, TableOp};
 
-const HINT: &str = "每处写 op 和 table（word_outline 或 word_read 的「表格 N」；用户说的「表 2」是题注号，先在 word_outline 里对上），可加 was（表题或第一行某一格的开头）：insert_rows 写 after_row、rows；delete_rows 写 which；insert_columns 写 after_col（可加 texts、width_cm）；delete_columns 写 which；set_cells 写 cells（row、col、text，可加 was）；delete 必写 was。新表格 create 写 para、starts_with、head 或 rows（可加 look、caption、caption_style、widths_cm）。";
+const HINT: &str = "每处写 op 和 table（word_outline 或 word_read 的「表格 N」；用户说的「表 2」是题注号，先在 word_outline 里对上），可加 was（表题或第一行某一格的开头）：insert_rows 写 after_row、rows；delete_rows 写 which；insert_columns 写 after_col（可加 texts、width_cm）；delete_columns 写 which；set_cells 写 cells（row、col、text，可加 was）；delete 必写 was。新表格 create 写 para、starts_with、head 或 rows（可加 look、caption、caption_style、widths_cm）；不在正文的再写 in 和 note 或 section。";
 
 pub(crate) fn word_table(
     _: &(),
@@ -73,6 +73,9 @@ pub(crate) fn word_table(
         let _ = write!(text, "\n提醒：{w}");
     }
     if let Some(note) = crate::patch::shift_note(&out.shifts) {
+        let _ = write!(text, "\n{note}");
+    }
+    if let Some(note) = crate::focus::container_note(&out.container_shifts) {
         let _ = write!(text, "\n{note}");
     }
     text.push_str("\n核对过了：表格外的段一字不差，动过的表格逐格读回来和上面一样、每行的格数和列宽表对得上，别的部件原样。表格编号按新文件重新 word_read。新文件在附件里，存到哪由用户定。");

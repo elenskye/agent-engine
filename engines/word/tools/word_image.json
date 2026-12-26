@@ -3,7 +3,7 @@
   "title": "换、插、删 Word 文档里的图片",
   "summary": "替换、插入或删除文档图片及图题",
   "description": "换掉、插入、删掉 Word 文档里的图片，交回新文件。先用 word_outline 看有哪些图片（「图片 N」的 N 就是 image；用户说的「图 3」是题注号，按图题对上「图片 N」）和段落编号。",
-  "details": "Strict Open XML 写回仅支持最简形态，其余报 unsupported，请在 Word 里另存为普通 .docx 再改。不改原文件，存到哪由用户定；图片以外的字一个不改。ops 每项一种：replace 换图：image（word_outline 列的「图片 N」的 N，全文第几张，不是题注号）、src（新图的路径），was 是这张图的图题开头几个字（没图题的写替代文字开头；可不写，建议总写上，对不上不改并说现在是什么）；fit 是新图怎么放：box（默认，放进原来的框里、保持新图的比例）、width（宽照 width_cm，高按比例；给了 width_cm 都照它）、original（按新图的分辨率原大，比版心宽就缩到版心宽）；alt 是替代文字（不写留原来的）。嵌入式、浮动的都能换，页眉页脚、文本框、脚注里的也能换；原来的裁剪、调色去掉；和别处共用同一个图片文件的，只换这一处。insert 插图：para、starts_with（这一段开头的几个字，照 word_read 抄；没字的段写空字符串），在这一段后面加一段放图（嵌入式、居中、首行不缩进）；width_cm 不写就按图的分辨率原大，比版心（在表格格子里是格子）宽就缩到版心宽；caption 是图题（只写题目，如「系统结构」，「图 2-1」这样的编号引擎照文档里已有的图题写，新文档写成 Word 的题注域；插在中间、删掉带题注域的图题，引擎写好以后重算全文的题注编号和交叉引用，结果里列出改了哪几处（data.fields），页码、目录这类要排版的域没重算，提醒里写），放在图下面；caption_style 是图题的段落样式（不写照文档里已有的图题，再不行用「题注」）。图题只在 insert 时写：已有的图补图题用 word_ref 的 add_caption（写 image）；插了带图题的图要在正文引用，接着用 word_ref 的 add_cross_ref，to.caption 写结果里的「图 N」。只能插在正文和表格格子里的段后面，文本框、脚注、页眉页脚里不能插。delete 删图：image（可加 was）；段里只有这张图就连这一段删掉（段里还有书签、批注、域、分节符，或是格子、正文的最后一段时留一个空段）；紧跟着的下一段是这张图的图题时一起删（with_caption: false 不删）；浮动图只去掉图。新图：PNG、JPEG、GIF 原样放进去，HEIC、AVIF（只在 Mac 上）、TIFF、WebP、BMP 自动转成 PNG 或 JPEG，照片带方向标记的转正；SVG 留矢量、另带一张 PNG 给旧版 Word 看（里面有脚本、外链这类的只放 PNG），转了什么写在提醒里；EMF、WMF、PDF 报 bad_image，先另存成 PNG。最大 50 MB。链接的外部图、组合图形里的、旧式（VML）图片、带修订的段里的不改。编号都按改之前的文档算：同一张图一次只做一种改动，不能在要删的段后面插图。插、删以后图片编号和段落编号会变，接着改之前重新 word_outline。一处不行别的照做，结果里列出没做的和原因。每项只写这种 op 用得上的字段，多写的、写错名字的报 bad_args 并说对的写法。结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「加了图片」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。 data.items 每条带 op、index：op 是它属于请求里哪一项的 op，index 是那一项在 ops 里的下标（从 0 起）；follow: true 的是跟着变的（引擎重算的题注编号、交叉引用、脚注号这类），不能单独去掉，跟着那一项走；shared 只在几项一起改出同一条时有（同一段同一处，分不开），列这几项，去掉其中一项要连这几项一起去。去掉某一项就从原文件重放其余各项（条目按文档顺序，不按请求）；只动了看不见的地方的项（换图、加删书签、只改链接地址这类，字没变）也有一条：kind 是 changed，before、after 一样，是那一项点着的段，note 说干了什么（如「换了图片 3」「加了书签「x」」）。",
+  "details": "Strict Open XML 写回仅支持最简形态，其余报 unsupported，请在 Word 里另存为普通 .docx 再改。不改原文件，存到哪由用户定；图片以外的字一个不改。ops 每项一种：replace 换图：image（word_outline 列的「图片 N」的 N，全文第几张，不是题注号）、src（新图的路径），was 是这张图的图题开头几个字（没图题的写替代文字开头；可不写，建议总写上，对不上不改并说现在是什么）；fit 是新图怎么放：box（默认，放进原来的框里、保持新图的比例）、width（宽照 width_cm，高按比例；给了 width_cm 都照它）、original（按新图的分辨率原大，比版心宽就缩到版心宽）；alt 是替代文字（不写留原来的）。嵌入式、浮动的都能换，页眉页脚、文本框、脚注里的也能换；原来的裁剪、调色去掉；和别处共用同一个图片文件的，只换这一处。insert 插图：para、starts_with（这一段开头的几个字，照 word_read 抄；没字的段写空字符串；in（默认 body 正文，还可以是 footnote、endnote、header、footer）说在哪，脚注尾注再写 note（第几条）或 id，页眉页脚写 section、kind，这时 para 是那一条自己的第几段；文本框里的段照所在容器的段号写），在这一段后面加一段放图（嵌入式、居中、首行不缩进）；width_cm 不写就按图的分辨率原大，比那里能用的宽（版心、格子或文本框；框宽认不出时必须写 width_cm）宽就缩到那么宽；caption 是图题（只写题目，如「系统结构」，「图 2-1」这样的编号引擎照文档里已有的图题写，新文档写成 Word 的题注域；插在中间、删掉带题注域的图题，引擎写好以后重算全文的题注编号和交叉引用，结果里列出改了哪几处（data.fields），页码、目录这类要排版的域没重算，提醒里写），放在图下面；caption_style 是图题的段落样式（不写照文档里已有的图题，再不行用「题注」）。图题只在 insert 时写：已有的图补图题用 word_ref 的 add_caption（写 image）；插了带图题的图要在正文引用，接着用 word_ref 的 add_cross_ref，to.caption 写结果里的「图 N」。几节共用的页眉页脚改一次几节都变（提醒里写）；页眉页脚里图题的编号要 Word 来数。delete 删图：image（可加 was）；段里只有这张图就连这一段删掉（段里还有书签、批注、域、分节符，或是格子、正文的最后一段时留一个空段）；紧跟着的下一段是这张图的图题时一起删（with_caption: false 不删）；浮动图只去掉图。新图：PNG、JPEG、GIF 原样放进去，HEIC、AVIF（只在 Mac 上）、TIFF、WebP、BMP 自动转成 PNG 或 JPEG，照片带方向标记的转正；SVG 留矢量、另带一张 PNG 给旧版 Word 看（里面有脚本、外链这类的只放 PNG），转了什么写在提醒里；EMF、WMF、PDF 报 bad_image，先另存成 PNG。最大 50 MB。链接的外部图、组合图形里的、旧式（VML）图片、带修订的段里的不改。编号都按改之前的文档算：同一张图一次只做一种改动，不能在要删的段后面插图。插、删以后图片编号和段落编号会变，接着改之前重新 word_outline。一处不行别的照做，结果里列出没做的和原因。每项只写这种 op 用得上的字段，多写的、写错名字的报 bad_args 并说对的写法。结果的 data.items 是逐段对照：每个变了的段一条（kind 是 changed、added、deleted；para 是新文件的段号，删掉的写旧段号；old_para 旧段号；container 照 word_read 的写法，正文不写；before、after 带格式标记，各截到 400 字；note 如「加了图片」「格式变了，字一样」），最多 200 条，多了写 items_more；文字末尾「逐段对照」一节列前 20 段。check_only: true 只预览：照样生成、照样核对（核对不过照样报 verify_failed），结果里有逐段对照，但不交文件（data 没有 bytes，有 check_only: true）；先预览、用户点头再去掉 check_only 调一次。 data.items 每条带 op、index：op 是它属于请求里哪一项的 op，index 是那一项在 ops 里的下标（从 0 起）；follow: true 的是跟着变的（引擎重算的题注编号、交叉引用、脚注号这类），不能单独去掉，跟着那一项走；shared 只在几项一起改出同一条时有（同一段同一处，分不开），列这几项，去掉其中一项要连这几项一起去。去掉某一项就从原文件重放其余各项（条目按文档顺序，不按请求）；只动了看不见的地方的项（换图、加删书签、只改链接地址这类，字没变）也有一条：kind 是 changed，before、after 一样，是那一项点着的段，note 说干了什么（如「换了图片 3」「加了书签「x」」）。",
   "params": {
     "type": "object",
     "properties": {
@@ -62,10 +62,46 @@
               "type": "string",
               "description": "replace、insert：替代文字，最长 1000 字"
             },
+            "in": {
+              "type": "string",
+              "enum": [
+                "body",
+                "footnote",
+                "endnote",
+                "header",
+                "footer"
+              ],
+              "default": "body",
+              "description": "所在容器",
+              "details": "默认正文；写了别的，para 是那一条（那一个）自己的第几段，从 1 起。文本框里的段照所在容器的段号写，不另写"
+            },
+            "note": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "第几条注"
+            },
+            "id": {
+              "type": "integer",
+              "description": "注的 id"
+            },
+            "section": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "页眉页脚的节"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "default",
+                "first",
+                "even"
+              ],
+              "description": "页眉页脚类型"
+            },
             "para": {
               "type": "integer",
               "minimum": 1,
-              "description": "insert：插在第几段后面（正文段落编号，照 word_read）"
+              "description": "insert：插在第几段后面（照 word_read）"
             },
             "starts_with": {
               "type": "string",
@@ -105,7 +141,7 @@
       "ops"
     ]
   },
-  "result": "改好的新文件（附件）和报告：每处做了什么（图片几换成了哪个文件、多大，在第几段后面插了图片几和图题，删了图片几和图题），没做的几处和原因，提醒（图片编号、段落编号变了，图题编号要更新域）。data 里是 changed（每项 op、what、index：换、插的在新文件里是图片几，删的是改之前的图片几；label、width_cm、height_cm、caption）、rejected（op、what、kind、why）、shifts（after、by：改之前第几段以后的段落编号加几）、warnings、parts、fields（重算改了的域：part、para、label、code、before、after；没改的不写）、name、bytes；data.items 是逐段对照（最多 200 条，多了 items_more），check_only 时 data 有 check_only: true、没有 bytes。",
+  "result": "改好的新文件（附件）和报告：每处做了什么（图片几换成了哪个文件、多大，在第几段后面插了图片几和图题，删了图片几和图题），没做的几处和原因，提醒（图片编号、段落编号变了，图题编号要更新域）。data 里是 changed（每项 op、what、index：换、插的在新文件里是图片几，删的是改之前的图片几；label、width_cm、height_cm、caption）、rejected（op、what、kind、why）、shifts（after、by：改之前第几段以后的段落编号加几）、container_shifts（正文以外：container 加 after、by）、warnings、parts、fields（重算改了的域：part、para、label、code、before、after；没改的不写）、name、bytes；data.items 是逐段对照（最多 200 条，多了 items_more），check_only 时 data 有 check_only: true、没有 bytes。",
   "result_schema": {
     "type": "object",
     "properties": {
@@ -129,6 +165,13 @@
           "type": "object"
         },
         "description": "没做的几处：op、what、kind（bad_range、para_mismatch、not_editable、bad_image）、why"
+      },
+      "container_shifts": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        },
+        "description": "正文以外的段号变化：container、after、by；没有不给"
       },
       "shifts": {
         "type": "array",
@@ -277,7 +320,7 @@
     {
       "kind": "not_editable",
       "message": "这张图不能改，或这里不能插图。",
-      "hint": "链接的外部图、组合图形里的、旧式图片、带修订的段里的不改（修订先用 word_revise）；文本框、脚注、页眉页脚、目录这类域里不能插。换一张图或一段。",
+      "hint": "链接的外部图、组合图形里的、旧式图片、带修订的段里的不改（修订先用 word_revise）；目录这类域里不能插。换一张图或一段。",
       "retry": false
     },
     {
@@ -440,6 +483,26 @@
           "check_only": true,
           "name": "预览.docx"
         }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/v12-refs.docx",
+        "check_only": true,
+        "ops": [
+          {
+            "op": "insert",
+            "in": "footnote",
+            "note": 1,
+            "para": 1,
+            "starts_with": "",
+            "src": "samples/images/wide.png",
+            "width_cm": 1
+          }
+        ]
+      },
+      "expect": {
+        "contains": "脚注 1"
       }
     }
   ]

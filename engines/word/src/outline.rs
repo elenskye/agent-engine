@@ -242,7 +242,7 @@ fn style_has_borders(styles: &Document, id: &str) -> bool {
     false
 }
 
-fn table_info(
+pub(crate) fn table_info(
     tbl: Node,
     index: usize,
     section: usize,

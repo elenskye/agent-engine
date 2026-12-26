@@ -1129,7 +1129,7 @@ fn several_ops_on_one_table_go_together() {
 }
 
 #[test]
-fn tables_in_textboxes_and_with_revisions_are_not_editable() {
+fn tables_in_textboxes_can_change_but_not_with_revisions() {
     let boxed = tbl(1, &[tr(&[tc("框里", "")])], "");
     let textbox = format!(
         r#"<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent>{boxed}<w:p/></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#
@@ -1154,8 +1154,9 @@ fn tables_in_textboxes_and_with_revisions_are_not_editable() {
             {"op": "delete", "table": 2, "was": "旧"}
         ]),
     );
-    assert!(out.bytes.is_empty());
-    assert_eq!(out.rejected.len(), 3);
+    assert_eq!(out.changed.len(), 1);
+    assert!(common::part(&out.bytes, "word/document.xml").contains(">x<"));
+    assert_eq!(out.rejected.len(), 2);
     assert!(
         out.rejected.iter().all(|r| r.kind == "not_editable"),
         "{:#?}",

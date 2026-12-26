@@ -392,12 +392,11 @@ fn retargets_a_link_and_mixes_ops_in_one_paragraph() {
 }
 
 #[test]
-fn refuses_textbox_revision_and_control_paragraphs() {
+fn refuses_revision_and_control_paragraphs() {
     let doc = refs_doc();
     let out = run(
         &doc,
         json!([
-            {"op": "add_bookmark", "para": 21, "starts_with": "文本框", "bookmark": "a"},
             {"op": "add_bookmark", "para": 23, "starts_with": "有修订", "bookmark": "b"},
             {"op": "add_bookmark", "para": 24, "starts_with": "内容控件", "bookmark": "c"},
             {"op": "add_bookmark", "para": 25, "starts_with": "结尾", "bookmark": "d"}
@@ -406,7 +405,7 @@ fn refuses_textbox_revision_and_control_paragraphs() {
     let kinds: Vec<_> = out.rejected.iter().map(|r| r.kind).collect();
     assert_eq!(
         kinds,
-        ["not_editable", "not_editable", "not_editable"],
+        ["not_editable", "not_editable"],
         "{:?}",
         out.rejected
     );

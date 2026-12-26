@@ -15,7 +15,7 @@ pub(super) fn word_comment(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     use crate::comments::{self, CommentOp, Stamp};
-    const HINT: &str = "add 写 para、starts_with、text（可加 quote、occurrence）；reply 写 comment、text；resolve 写 comment（done: false 重新打开）；delete 写 comment。列批注用 word_read。";
+    const HINT: &str = "add 写 para、starts_with、text（可加 quote、occurrence；脚注、尾注里的写 in 和 note）；reply 写 comment、text；resolve 写 comment（done: false 重新打开）；delete 写 comment。列批注用 word_read。";
     if args["ops"].is_null() {
         return Err(ToolError::new(
             "bad_args",
@@ -107,7 +107,7 @@ pub(super) fn word_comment(
     for w in &out.warnings {
         let _ = write!(text, "\n提醒：{w}");
     }
-    text.push_str("\n核对过了：正文的字一字不差，批注读回来和上面一样，几个批注部件之间对得上，别的部件原样。新文件在附件里，存到哪由用户定。");
+    text.push_str("\n核对过了：文档的字一字不差，批注读回来和上面一样，几个批注部件之间对得上，别的部件原样。新文件在附件里，存到哪由用户定。");
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
     data["name"] = json!(name);
     let check_only = crate::preview::check_only(args);

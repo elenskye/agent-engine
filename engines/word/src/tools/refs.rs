@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{edited_name, open_docx, refused, tool_error_in};
 use crate::refs::{self, RefOp};
 
-const HINT: &str = "每处写 op：add_caption 写 table 或 image、title（可加 label、position、caption_style）；delete_caption 写 para、starts_with；add_bookmark 写 para、starts_with、bookmark（可加 quote）；delete_bookmark 写 bookmark；add_cross_ref 写 para、starts_with、to（caption、bookmark、note 选一个），可加 after 或 before、show；add_link 写 para、starts_with、quote、url 或 bookmark；edit_link 写 link 和要改的 url、bookmark、text（新字）、tooltip；delete_link 写 link（word_outline 的「超链接 N」的 N）。";
+const HINT: &str = "每处写 op：add_caption 写 table 或 image、title（可加 label、position、caption_style）；delete_caption 写 para、starts_with；add_bookmark 写 para、starts_with、bookmark（可加 quote）；delete_bookmark 写 bookmark；add_cross_ref 写 para、starts_with、to（caption、bookmark、note 选一个），可加 after 或 before、show；add_link 写 para、starts_with、quote、url 或 bookmark；edit_link 写 link 和要改的 url、bookmark、text（新字）、tooltip；delete_link 写 link（word_outline 的「超链接 N」的 N）。写 para 的几种，不在正文的再写 in 和 note 或 section。";
 
 pub(crate) fn word_ref(
     _: &(),
@@ -65,6 +65,9 @@ pub(crate) fn word_ref(
         let _ = write!(text, "\n提醒：{w}");
     }
     if let Some(note) = crate::patch::shift_note(&out.shifts) {
+        let _ = write!(text, "\n{note}");
+    }
+    if let Some(note) = crate::focus::container_note(&out.container_shifts) {
         let _ = write!(text, "\n{note}");
     }
     text.push_str("\n核对过了：去掉域以后每段的字除了说好的一字不差，书签成对不重，新引用指着在的书签、显示的和指着的对得上，超链接的目标在，别的部件原样。新文件在附件里，存到哪由用户定。");

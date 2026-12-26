@@ -25,10 +25,12 @@ use super::{
 };
 use crate::document::Document;
 use crate::dom::qname;
+use crate::edit::In;
+use crate::focus::{self, ContainerShift, place_of};
 use crate::outline;
-use crate::package::Package;
 use crate::patch::{self, Batch, Expect, Refused, Shift};
-use crate::read::{Container, Para, Reading};
+use crate::place::Place;
+use crate::read::{Container, HeaderKind, Para, Reading};
 use crate::verify;
 use crate::xml::escape_attr;
 use crate::{Error, NS_A, NS_M, NS_R, NS_V, NS_W, Result};
@@ -95,6 +97,17 @@ pub struct ImageOp {
     pub width_cm: Option<f64>,
     #[serde(default)]
     pub alt: Option<String>,
+    /// insert：在哪个容器（`word_edit` 的那几个）；文本框里的段照所在容器的编号
+    #[serde(default, rename = "in")]
+    pub place: In,
+    #[serde(default)]
+    pub note: Option<usize>,
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub section: Option<usize>,
+    #[serde(default)]
+    pub kind: Option<HeaderKind>,
     /// insert：插在第几段后面
     #[serde(default)]
     pub para: Option<usize>,
@@ -139,12 +152,18 @@ pub struct ImageApplied {
     pub rejected: Vec<Refused>,
     /// 段落编号的变化（按改之前的编号）
     pub shifts: Vec<Shift>,
+    /// 脚注、页眉页脚里段号的变化
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub container_shifts: Vec<ContainerShift>,
     pub warnings: Vec<String>,
     /// 改了、加了、删了的部件
     pub parts: Vec<String>,
     /// 加删了带域的图题以后引擎重算、改了的域结果（`fields::refresh`）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<crate::fields::Change>,
+    /// 加删了题注，等一批做完再重算
+    #[serde(skip)]
+    pub(crate) renumber: bool,
 }
 
 /// XML 写不进去的字（`xml::bad_char`），或回车（换行只认 `\n`）
@@ -311,6 +330,100 @@ pub fn apply_cancellable(
 ) -> Result<ImageApplied> {
     cancel.check()?;
     check(ops).map_err(Error::BadArgs)?;
+    // 换图、删图按「图片 N」在各处都直接改；插图按容器分开
+    let texts = focus::Texts::of(doc);
+    let st = focus::Stories::of(doc, &texts)?;
+    let mut spots = Vec::new();
+    let mut lost = Vec::new();
+    for (k, o) in ops.iter().enumerate() {
+        let (at, para) = if o.op == Some(OpKind::Insert) {
+            (place_of!(o), o.para.unwrap_or(0))
+        } else {
+            (Place::default(), 0)
+        };
+        match st.spot(&at, para)? {
+            Ok(s) => spots.push((k, s)),
+            Err((kind, why)) => lost.push(refused(k, o.op.unwrap_or(OpKind::Insert), kind, why)),
+        }
+    }
+    if lost.is_empty() && spots.iter().all(|s| s.1.is_main()) {
+        return apply_here(doc, ops, media, cancel);
+    }
+    let mut out = focus::run(
+        &st,
+        focus::group(spots),
+        &[focus::What::Image],
+        |k| ops[k].op.unwrap_or(OpKind::Insert).name(),
+        cancel,
+        |doc, g, _| {
+            let mine: Vec<ImageOp> = g.ops.iter().map(|k| ops[*k].clone()).collect();
+            let a = apply_here(doc, &mine, media, cancel)?;
+            Ok(focus::Ran {
+                bytes: a.bytes,
+                changed: a.changed,
+                rejected: a.rejected,
+                shifts: a.shifts,
+                warnings: a.warnings,
+                renumber: a.renumber,
+            })
+        },
+    )?;
+    out.rejected.append(&mut lost);
+    out.rejected.sort_by_key(|r| r.op);
+    out.changed.sort_by_key(|c| c.op);
+    if !out.fields.is_empty() {
+        recaption(&out.bytes, &mut out.changed)?;
+    }
+    Ok(ImageApplied {
+        bytes: out.bytes,
+        changed: out.changed,
+        rejected: out.rejected,
+        shifts: out.shifts,
+        container_shifts: out.container_shifts,
+        warnings: out.warnings,
+        parts: out.parts,
+        fields: out.fields,
+        renumber: false,
+    })
+}
+
+impl focus::Item for ImageDone {
+    fn op(&mut self) -> Option<&mut usize> {
+        Some(&mut self.op)
+    }
+
+    fn rename(&mut self, names: &focus::Names) {
+        self.renumber(self.index + names.new.images);
+        names.prefix(&mut self.label);
+    }
+
+    fn moved(&mut self, m: &focus::Moved) {
+        if self.what != OpKind::Delete.name() {
+            let mut n = self.index;
+            m.number(focus::What::Image, &mut n);
+            self.renumber(n);
+        }
+    }
+}
+
+impl ImageDone {
+    fn renumber(&mut self, n: usize) {
+        self.label = self.label.replacen(
+            &format!("插了图片 {}（", self.index),
+            &format!("插了图片 {n}（"),
+            1,
+        );
+        self.index = n;
+    }
+}
+
+/// 在一份文档的正文里做（[`apply_cancellable`] 分好了容器）
+fn apply_here(
+    doc: &Document,
+    ops: &[ImageOp],
+    media: &BTreeMap<String, Vec<u8>>,
+    cancel: &Cancel,
+) -> Result<ImageApplied> {
     let reading = patch::read_all(doc)?;
     let (listing, spots) = list_with(doc, &reading)?;
     let main = doc.main_part().to_string();
@@ -383,9 +496,11 @@ pub fn apply_cancellable(
             changed: Vec::new(),
             rejected,
             shifts: Vec::new(),
+            container_shifts: Vec::new(),
             warnings: Vec::new(),
             parts: Vec::new(),
             fields: Vec::new(),
+            renumber: false,
         });
     }
     write(&cx, plans, rejected, media, cancel)
@@ -590,7 +705,7 @@ fn write(
         .collect();
     parts.sort();
     parts.dedup();
-    let (bytes, fields) = if renumber {
+    let (bytes, fields) = if renumber && cx.doc.focus().is_none() {
         crate::fields::after_edit(bytes, &mut parts, &mut warnings, cancel)?
     } else {
         (bytes, Vec::new())
@@ -603,9 +718,11 @@ fn write(
         changed,
         rejected,
         shifts,
+        container_shifts: Vec::new(),
         warnings,
         parts,
         fields,
+        renumber,
     })
 }
 
@@ -1384,8 +1501,10 @@ fn plan_delete(cx: &Cx, k: usize, o: &ImageOp) -> std::result::Result<Planned, R
 // ---------- 插 ----------
 
 /// 文档里给图用的段落样式（名字是「图」「图片」「Figure」的）
-fn figure_style(pkg: &Package) -> Option<String> {
-    let x = pkg.get_str("word/styles.xml").ok()?;
+fn figure_style(doc: &Document) -> Option<String> {
+    let rels = patch::Rels::of(doc, doc.main_part());
+    let part = rels.by_type("styles").unwrap_or("word/styles.xml");
+    let x = doc.package().get_str(part).ok()?;
     let t = verify::parse(&x).ok()?;
     t.descendants()
         .filter(|n| is_el(n, NS_W, "style") && n.attribute((NS_W, "type")) == Some("paragraph"))
@@ -1424,6 +1543,46 @@ fn inline_run(
     )
 }
 
+/// 段后面不能另起一段的（[`crate::read::Para::fixed`] 只说一种，这里都看）：交原因
+fn shut(p: Node) -> Option<&'static str> {
+    let kid = |n: Node<'_, '_>, name: &str| n.children().any(|c| is_el(&c, NS_W, name));
+    let up = |name: &'static str| p.ancestors().skip(1).filter(move |a| is_el(a, NS_W, name));
+    if up("sdt").next().is_some() {
+        return Some("在内容控件里");
+    }
+    if up("tbl").count() > 1 {
+        return Some("在表格里的表格里");
+    }
+    if up("tc").next().is_some_and(|tc| {
+        tc.children()
+            .find(|c| is_el(c, NS_W, "tcPr"))
+            .and_then(|pr| pr.children().find(|c| is_el(c, NS_W, "vMerge")))
+            .is_some_and(|v| v.attribute((NS_W, "val")) != Some("restart"))
+    }) {
+        return Some("在和上面合并了的格子里");
+    }
+    // 整行待删，接受以后图跟着没了
+    if up("tr").any(|tr| {
+        tr.children()
+            .any(|c| is_el(&c, NS_W, "trPr") && kid(c, "del"))
+    }) {
+        return Some("所在的行正待删除（先用 word_revise 接受或拒绝）");
+    }
+    // 段落标记待删，接受以后和后面的段并成一段；待插的，拒绝以后也是
+    let mark = p
+        .children()
+        .find(|c| is_el(c, NS_W, "pPr"))
+        .and_then(|pp| pp.children().find(|c| is_el(c, NS_W, "rPr")))?;
+    let runs_left = p.children().any(|c| is_el(&c, NS_W, "r"));
+    if kid(mark, "del")
+        || kid(mark, "moveFrom")
+        || (runs_left && (kid(mark, "ins") || kid(mark, "moveTo")))
+    {
+        return Some("的段落标记有修订，可能和后面的段并成一段（先用 word_revise 接受或拒绝）");
+    }
+    None
+}
+
 fn plan_insert(
     cx: &Cx,
     k: usize,
@@ -1433,29 +1592,16 @@ fn plan_insert(
 ) -> std::result::Result<Planned, Reject> {
     let para = o.para.unwrap_or(0);
     let info = patch::locate(cx.reading, para, o.starts_with.as_deref().unwrap_or(""))?;
-    match info.container {
-        Container::Body | Container::Table { .. } => {}
-        _ => {
-            return Err((
-                "not_editable",
-                format!("{}在文本框里：插图只在正文和表格格子里", info.label),
-            ));
-        }
-    }
-    // 只是字不能改的段（只有图片、公式、空段）后面照样能插；在域、内容控件、修订、合并格子里的不插
-    if let Some(why) = info
-        .fixed
-        .filter(|f| !matches!(*f, "只有图片" | "只有公式对象" | "公式" | "空段"))
-    {
+    // 只是字不能改的段（只有图片、公式、文本框、修订、空段）后面照样能插；在域、内容控件、合并格子里的不插
+    if let Some(why) = info.fixed.filter(|f| {
+        !matches!(
+            *f,
+            "只有图片" | "只有公式对象" | "公式" | "空段" | "文本框" | "修订"
+        )
+    }) {
         return Err((
             "not_editable",
             format!("{}是{why}，后面不能插图：换一段", info.label),
-        ));
-    }
-    if !info.revisions.is_empty() {
-        return Err((
-            "not_editable",
-            format!("{}有修订：先用 word_revise 接受或拒绝，再插图", info.label),
         ));
     }
     let image = load_src(o, sources)?;
@@ -1465,16 +1611,24 @@ fn plan_insert(
     let Some(p) = ps.get(para - 1).copied() else {
         return Err(("bad_range", format!("没有第 {para} 段")));
     };
-    // 段里套着文本框时，文本框的段排在它后面，插的段编号算不准：不插
-    if p.descendants().any(|n| is_el(&n, NS_W, "txbxContent")) {
+    if let Some(why) = shut(p) {
         return Err((
             "not_editable",
-            format!(
-                "{}里有文本框，后面不能插图：插在前一段或后一段后面",
-                info.label
-            ),
+            format!("{}{why}，后面不能插图：换一段", info.label),
         ));
     }
+    if cx.doc.focus().is_some_and(|f| f.no_width) && o.width_cm.is_none() {
+        return Err((
+            "not_editable",
+            "认不出这个文本框有多宽：写上 width_cm".to_string(),
+        ));
+    }
+    // 段里套着文本框时，文本框的段编号排在它后面：新段接在最后一个的后面
+    let last = para
+        + p.descendants()
+            .skip(1)
+            .filter(|n| is_el(n, NS_W, "p"))
+            .count();
     let body = tree
         .descendants()
         .find(|n| is_el(n, NS_W, "body"))
@@ -1499,7 +1653,7 @@ fn plan_insert(
     let id = ids.doc_pr();
     let wp = w_prefix(p);
     let rp = r_prefix(p);
-    let style = figure_style(cx.doc.package())
+    let style = figure_style(cx.doc)
         .map(|s| format!(r#"<{}:pStyle {}:val="{}"/>"#, wp, wp, escape_attr(&s)))
         .unwrap_or_default();
     let keep_next = if o.caption.is_some() {
@@ -1557,9 +1711,9 @@ fn plan_insert(
         pieces: vec![(cx.main.clone(), (at, at), xml)],
         media: Some((cx.main.clone(), image)),
         deleted: Vec::new(),
-        added: Some((para, added)),
+        added: Some((last, added)),
         shifts: vec![Shift {
-            after: para,
+            after: last,
             by: n_added,
         }],
         caption: if caption.is_none() {
@@ -1583,7 +1737,7 @@ fn plan_insert(
             op: k,
             kind: OpKind::Insert,
             index: 0,
-            at: para,
+            at: last,
             src: o.src.clone().unwrap_or_default(),
             size,
             alt: o.alt.clone(),
@@ -1597,12 +1751,13 @@ fn plan_insert(
 // 测试用：写出之前改坏新包，看核对拦不拦得住
 #[cfg(test)]
 thread_local! {
-    static TAMPER: std::cell::Cell<Option<fn(&mut Package)>> = const { std::cell::Cell::new(None) };
+    static TAMPER: std::cell::Cell<Option<fn(&mut crate::package::Package)>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(all(test, feature = "samples"))]
 mod tests {
     use super::*;
+    use crate::package::Package;
     use crate::samples;
 
     fn media() -> BTreeMap<String, Vec<u8>> {

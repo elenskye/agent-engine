@@ -46,7 +46,7 @@ let out = toolkit.call("word_read", &args, &ctx)?;
 - 位置见 `docs/design.md` §4。
 - **读回指纹**：Pith 排版前用 `readback::fingerprint(doc, &cancel)`，`.value` 与 `data.fingerprint` 里那一份的（`original` 或 `file`）一致。存着的指纹前缀和当前（`wfp3:`）不同时从留底的原样副本重算基准。图片显示尺寸、裁切和表格列宽不进指纹，要知道这些得调读回看 `same_content`。
 - 读不完时 `Output.next` 是接着要的参数，并进原参数再调一次。
-- 多数写工具是「一处不行别的照做」：做了的在 `data.changed`，没做的在 `data.rejected`（`op` 是请求项的下标、`what` 是 op 名、`kind`、`why`；`word_edit` 用 `edit` 记下标），只要有一处做成就交文件；全都不行时报第一处的错误种类。**例外：`word_comment` 在工具层整批生效**——任一项失败时整批不交附件；非 `check_only` 时统一返回 `Err(ToolError)`（`kind`、`retry` 取首条真失败项，`message` 先列全部真失败项、再说明「另有 N 项本可执行，随整批取消」），`check_only` 时交回 `Ok` 并把真失败项排在 `data.rejected` 最前（Rust 直接调 `comments::apply` 仍逐条）。`shifts` 写段落编号怎么挪了，接着改之前要重读。
+- 多数写工具是「一处不行别的照做」：做了的在 `data.changed`，没做的在 `data.rejected`（`op` 是请求项的下标、`what` 是 op 名、`kind`、`why`；`word_edit` 用 `edit` 记下标），只要有一处做成就交文件；全都不行时报第一处的错误种类。**例外：`word_comment` 在工具层整批生效**——任一项失败时整批不交附件；非 `check_only` 时统一返回 `Err(ToolError)`（`kind`、`retry` 取首条真失败项，`message` 先列全部真失败项、再说明「另有 N 项本可执行，随整批取消」），`check_only` 时交回 `Ok` 并把真失败项排在 `data.rejected` 最前（Rust 直接调 `comments::apply` 仍逐条）。`shifts` 写正文的段落编号怎么挪了，脚注、页眉这些各自的写在 `container_shifts`（有才给），接着改之前要重读。
 - Strict Open XML 能读、多半写不回（`docs/design.md` §4）。
 - 动了题注、脚注、公式编号的写工具会对全文重算域：别处的编号、交叉引用跟着变，手改过的域结果被改回，列在 `data.fields`、也进 `items`（`follow: true`）。页码、目录不算，提醒用 `word_update`。
 - 顶层值为 `null` 的字段不给。

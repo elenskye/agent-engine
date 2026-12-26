@@ -19,9 +19,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::caption::{self, Caption, Seen};
 use crate::document::Document;
+use crate::edit::In;
+use crate::focus::{self, ContainerShift};
 use crate::outline;
 use crate::patch::{self, Batch, Expect, Refused, Shift, child, is, kids, wval};
-use crate::read::{Container, Reading};
+use crate::place::Place;
+use crate::read::{Container, HeaderKind, Reading};
 use crate::structure::TCPR_ORDER;
 use crate::verify;
 use crate::{Error, NS_W, Result};
@@ -100,6 +103,17 @@ pub enum TableOp {
         was: Option<String>,
     },
     Create {
+        /// 在哪个容器（`word_edit` 的那几个）；文本框里的段照正文的编号
+        #[serde(default, rename = "in", skip_serializing_if = "In::is_body")]
+        place: In,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<HeaderKind>,
         para: usize,
         starts_with: String,
         #[serde(default)]
@@ -148,6 +162,42 @@ impl TableOp {
             TableOp::Delete { was, .. } => Some(was),
             TableOp::Create { .. } => None,
         }
+    }
+
+    /// create 的位置
+    pub(crate) fn place(&self) -> Place {
+        match self {
+            TableOp::Create {
+                place,
+                note,
+                id,
+                section,
+                kind,
+                ..
+            } => Place {
+                place: *place,
+                note: *note,
+                id: *id,
+                section: *section,
+                kind: *kind,
+            },
+            _ => Place::default(),
+        }
+    }
+
+    /// 表格编号减掉前面的 `n` 个
+    fn local(&self, n: usize) -> TableOp {
+        let mut o = self.clone();
+        match &mut o {
+            TableOp::InsertRows { table, .. }
+            | TableOp::DeleteRows { table, .. }
+            | TableOp::InsertColumns { table, .. }
+            | TableOp::DeleteColumns { table, .. }
+            | TableOp::SetCells { table, .. }
+            | TableOp::Delete { table, .. } => *table -= n,
+            TableOp::Create { .. } => {}
+        }
+        o
     }
 
     pub(crate) fn table(&self) -> Option<usize> {
@@ -297,11 +347,17 @@ pub struct TableApplied {
     pub rejected: Vec<Refused>,
     pub parts: Vec<String>,
     pub shifts: Vec<Shift>,
+    /// 脚注、页眉页脚里段号的变化
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub container_shifts: Vec<ContainerShift>,
     pub warnings: Vec<String>,
     pub tables: Vec<Shape>,
     /// 加删了题注以后引擎重算、改了的域结果（`fields::refresh`）
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<crate::fields::Change>,
+    /// 加删了题注，等一批做完再重算
+    #[serde(skip)]
+    pub(crate) renumber: bool,
 }
 
 // ---------- 读表格 ----------
@@ -1122,7 +1178,9 @@ impl<'a, 'i> Cx<'a, 'i> {
 
 /// 表格样式：按名字（不分大小写）或 ID 找，交回 ID
 fn table_style(doc: &Document, want: &str) -> Option<String> {
-    let xml = doc.package().get_str("word/styles.xml").ok()?;
+    let rels = patch::Rels::of(doc, doc.main_part());
+    let part = rels.by_type("styles").unwrap_or("word/styles.xml");
+    let xml = doc.package().get_str(part).ok()?;
     let tree = outline::parse(&xml).ok()?;
     let list: Vec<(String, String)> = tree
         .descendants()
@@ -2415,7 +2473,113 @@ fn put_slots(
 /// 改表格（`word_table`）：`ops` 都按 `doc`（改之前）定位。一处都没做成时 `bytes` 是空的、原因在 `rejected`；
 /// 几处互相打架报 `BadRange`；核对不过报 `VerifyFailed`
 pub fn apply(doc: &Document, ops: &[TableOp], cancel: &Cancel) -> Result<TableApplied> {
-    apply_tampered(doc, ops, cancel, |_| {})
+    check(ops).map_err(Error::BadRange)?;
+    let texts = focus::Texts::of(doc);
+    let st = focus::Stories::of(doc, &texts)?;
+    let mut spots = Vec::new();
+    let mut lost = Vec::new();
+    for (k, o) in ops.iter().enumerate() {
+        let spot = match o {
+            TableOp::Create { para, .. } => st.spot(&o.place(), *para)?,
+            _ => st.numbered(focus::What::Table, o.table().unwrap_or(0))?,
+        };
+        match spot {
+            Ok(s) => spots.push((k, s)),
+            Err((kind, why)) => lost.push(refuse(k, o.name(), kind, why)),
+        }
+    }
+    if lost.is_empty() && spots.iter().all(|s| s.1.is_main()) {
+        return apply_tampered(doc, ops, cancel, |_| {});
+    }
+    let mut out = focus::run(
+        &st,
+        focus::group(spots),
+        &[focus::What::Table],
+        |k| ops[k].name(),
+        cancel,
+        |doc, g, base| {
+            let mine: Vec<TableOp> = g.ops.iter().map(|k| ops[*k].local(base.tables)).collect();
+            let a = apply_tampered(doc, &mine, cancel, |_| {})?;
+            Ok(focus::Ran {
+                bytes: a.bytes,
+                changed: (a.changed.into_iter().map(Did::Op))
+                    .chain(a.tables.into_iter().map(Did::Shape))
+                    .collect(),
+                rejected: a.rejected,
+                shifts: a.shifts,
+                warnings: a.warnings,
+                renumber: a.renumber,
+            })
+        },
+    )?;
+    out.rejected.append(&mut lost);
+    out.rejected.sort_by_key(|r| r.op);
+    let (mut changed, mut tables) = (Vec::new(), Vec::new());
+    for d in out.changed {
+        match d {
+            Did::Op(d) => changed.push(d),
+            Did::Shape(s) => tables.push(s),
+        }
+    }
+    changed.sort_by_key(|c| c.op);
+    tables.sort_by_key(|s| s.table);
+    Ok(TableApplied {
+        bytes: out.bytes,
+        changed,
+        rejected: out.rejected,
+        parts: out.parts,
+        shifts: out.shifts,
+        container_shifts: out.container_shifts,
+        warnings: out.warnings,
+        tables,
+        fields: out.fields,
+        renumber: false,
+    })
+}
+
+/// 一批里的一项结果
+enum Did {
+    Op(TableDone),
+    Shape(Shape),
+}
+
+impl focus::Item for Did {
+    fn op(&mut self) -> Option<&mut usize> {
+        match self {
+            Did::Op(d) => Some(&mut d.op),
+            Did::Shape(_) => None,
+        }
+    }
+
+    fn rename(&mut self, names: &focus::Names) {
+        match self {
+            Did::Op(d) => {
+                let new = d.what == "create";
+                d.table += if new { names.new } else { names.old }.tables;
+                names.text(&mut d.label, new);
+            }
+            Did::Shape(s) => {
+                s.table += names.new.tables;
+                s.was = s.was.map(|w| w + names.old.tables);
+            }
+        }
+    }
+
+    fn moved(&mut self, m: &focus::Moved) {
+        match self {
+            Did::Op(d) if d.what == "create" => {
+                let was = d.table;
+                m.number(focus::What::Table, &mut d.table);
+                d.label = d.label.replacen(
+                    &format!("加了表格 {was}（"),
+                    &format!("加了表格 {}（", d.table),
+                    1,
+                );
+            }
+            Did::Op(_) => {}
+            Did::Shape(s) => m.number(focus::What::Table, &mut s.table),
+        }
+    }
 }
 
 /// `tamper` 在写出之后、核对之前动一下新文件（测试核对用）
@@ -2749,6 +2913,23 @@ fn apply_tampered(
         else {
             continue;
         };
+        if doc.focus().is_some_and(|f| f.no_width)
+            && matches!(
+                o,
+                TableOp::Create {
+                    widths_cm: None,
+                    ..
+                }
+            )
+        {
+            rejected.push(refuse(
+                *k,
+                "create",
+                "not_editable",
+                "认不出这个文本框有多宽：写上 widths_cm（每列多宽）",
+            ));
+            continue;
+        }
         let width = text_width(&src, body, *at);
         let (widths, all, cols, head) = cx.new_table(o, width);
         let mut xml = String::new();
@@ -2870,9 +3051,11 @@ fn apply_tampered(
             rejected,
             parts: Vec::new(),
             shifts: Vec::new(),
+            container_shifts: Vec::new(),
             warnings: Vec::new(),
             tables: Vec::new(),
             fields: Vec::new(),
+            renumber: false,
         });
     }
     if let Some((a, b)) = batch.clash() {
@@ -2967,7 +3150,7 @@ fn apply_tampered(
     }
     changed.sort_by_key(|c| c.op);
     renumber |= news.iter().any(|nt| nt.caption.is_some());
-    let (bytes, fields) = if renumber {
+    let (bytes, fields) = if renumber && doc.focus().is_none() {
         cancel.check()?;
         crate::fields::after_edit(bytes, &mut parts, &mut warnings, cancel)?
     } else {
@@ -2979,9 +3162,11 @@ fn apply_tampered(
         rejected,
         parts,
         shifts,
+        container_shifts: Vec::new(),
         warnings,
         tables,
         fields,
+        renumber,
     })
 }
 

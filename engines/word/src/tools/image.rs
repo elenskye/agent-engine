@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{edited_name, open_docx, refused, tool_error_in};
 use crate::images::{self, ImageOp, OpKind};
 
-const HINT: &str = "replace 写 image、src（可加 was、fit、width_cm、alt）；insert 写 para、starts_with、src（可加 width_cm、alt、caption、caption_style）；delete 写 image（可加 was；with_caption: false 不删图题）。image 是 word_outline 列的「图片 N」的 N（用户说的「图 3」是题注号，先在 word_outline 里对上），was 是图题开头几个字。";
+const HINT: &str = "replace 写 image、src（可加 was、fit、width_cm、alt）；insert 写 para、starts_with、src（可加 width_cm、alt、caption、caption_style；不在正文的写 in 和 note 或 section）；delete 写 image（可加 was；with_caption: false 不删图题）。image 是 word_outline 列的「图片 N」的 N（用户说的「图 3」是题注号，先在 word_outline 里对上），was 是图题开头几个字。";
 
 pub(crate) fn word_image(
     _: &(),
@@ -85,6 +85,9 @@ pub(crate) fn word_image(
         text.push_str("\n提醒：图片编号变了（word_outline 重新列）。");
     }
     if let Some(s) = crate::patch::shift_note(&out.shifts) {
+        let _ = write!(text, "\n提醒：{s}");
+    }
+    if let Some(s) = crate::focus::container_note(&out.container_shifts) {
         let _ = write!(text, "\n提醒：{s}");
     }
     for w in &out.warnings {

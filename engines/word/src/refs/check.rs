@@ -30,6 +30,8 @@ pub(crate) enum Expect {
     Note(NoteKind),
     /// 不核对结果（页码、段落编号），只核对书签在
     Free,
+    /// 书签在别的容器里：全部做完以后再核对（`refs::spread`）
+    Far,
 }
 
 /// 说好的一处
@@ -39,6 +41,8 @@ pub(crate) enum Want {
         field: bool,
     },
     DeleteCaption,
+    /// 只包了书签，别的容器里的引用要用
+    Nothing,
     Bookmark {
         para: usize,
         name: String,
@@ -58,6 +62,8 @@ pub(crate) enum Want {
         text: String,
         url: Option<String>,
         anchor: Option<String>,
+        /// 目标书签在别的容器里（最后再核对）
+        far: bool,
         tooltip: Option<String>,
     },
     EditLink {
@@ -65,6 +71,8 @@ pub(crate) enum Want {
         text: String,
         url: Option<String>,
         anchor: Option<String>,
+        /// 目标书签在别的容器里（最后再核对）
+        far: bool,
     },
     DeleteLink {
         para: usize,
@@ -92,7 +100,7 @@ pub(crate) struct Found {
     pub(crate) para: BTreeMap<usize, usize>,
 }
 
-fn norm(code: &str) -> String {
+pub(super) fn norm(code: &str) -> String {
     code.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -151,7 +159,7 @@ fn roman(mut n: usize) -> String {
 }
 
 /// 书签 `name` 包着的脚注引用现在显示几号；文档改了编号格式、起始号、重新编号的交回 None（不核对）
-fn note_number(
+pub(super) fn note_number(
     pkg: &Package,
     tree: &roxmltree::Document,
     name: &str,
@@ -215,7 +223,7 @@ fn note_number(
 }
 
 /// 只有简单开关的 `SEQ`：交回序列名
-fn simple_seq(code: &str) -> Option<String> {
+pub(super) fn simple_seq(code: &str) -> Option<String> {
     let mut it = code.split_whitespace();
     if !it.next()?.eq_ignore_ascii_case("SEQ") {
         return None;
@@ -236,6 +244,149 @@ fn simple_seq(code: &str) -> Option<String> {
         }
     }
     Some(name.to_lowercase())
+}
+
+/// 数 `SEQ` 时走到哪了
+#[derive(Default)]
+struct Count {
+    n: HashMap<String, usize>,
+    /// 用了别的开关（重新数、不加一……）的名字：数不准，不核对
+    odd: BTreeSet<String>,
+    seen: BTreeSet<(bool, String)>,
+    /// （部件，段开头）→（名字，显示的，数的）
+    out: Vec<((String, usize), String, String, usize)>,
+}
+
+impl Count {
+    fn end(&mut self, part: &str, p: usize, code: &str, result: String) {
+        let mut it = code.split_whitespace();
+        if !it.next().is_some_and(|w| w.eq_ignore_ascii_case("SEQ")) {
+            return;
+        }
+        let Some(name) = simple_seq(code) else {
+            self.odd
+                .extend(it.next().map(|n| n.trim_matches('"').to_lowercase()));
+            return;
+        };
+        let n = self.n.entry(name.clone()).or_default();
+        *n += 1;
+        self.out.push(((part.to_string(), p), name, result, *n));
+    }
+
+    fn walk(&mut self, part: &str, root: Node, notes: &[(bool, String, &roxmltree::Document)]) {
+        // 开着的域：（代码，到结果了没有，结果）
+        let mut open: Vec<(String, bool, String)> = Vec::new();
+        let skip = |n: &Node| {
+            n.ancestors()
+                .take_while(|a| a.id() != root.id())
+                .any(|a| is(&a, "del") || is(&a, "moveFrom") || a.tag_name().name() == "Fallback")
+        };
+        for n in root.descendants().filter(|n| n.is_element()) {
+            let tag = n.tag_name().name();
+            if ![
+                "fldChar",
+                "fldSimple",
+                "instrText",
+                "t",
+                "footnoteReference",
+                "endnoteReference",
+            ]
+            .iter()
+            .any(|t| is(&n, t))
+                || skip(&n)
+            {
+                continue;
+            }
+            let p = n
+                .ancestors()
+                .find(|a| is(a, "p"))
+                .map_or(0, |a| a.range().start);
+            match tag {
+                "fldSimple" => {
+                    let code = n.attribute((NS_W, "instr")).unwrap_or("").to_string();
+                    let text = n
+                        .descendants()
+                        .filter(|t| is(t, "t"))
+                        .filter_map(|t| t.text())
+                        .collect();
+                    self.end(part, p, &code, text);
+                }
+                "fldChar" => match n.attribute((NS_W, "fldCharType")) {
+                    Some("begin") => open.push(Default::default()),
+                    Some("separate") => {
+                        if let Some(top) = open.last_mut() {
+                            top.1 = true;
+                        }
+                    }
+                    _ => {
+                        if let Some((code, _, result)) = open.pop() {
+                            self.end(part, p, &code, result);
+                        }
+                    }
+                },
+                "instrText" => {
+                    if let Some(top) = open.last_mut().filter(|t| !t.1) {
+                        top.0.push_str(n.text().unwrap_or(""));
+                    }
+                }
+                "t" => {
+                    for o in open.iter_mut().filter(|o| o.1) {
+                        o.2.push_str(n.text().unwrap_or(""));
+                    }
+                }
+                _ => {
+                    let foot = tag == "footnoteReference";
+                    let id = n.attribute((NS_W, "id")).unwrap_or("");
+                    if !self.seen.insert((foot, id.to_string())) {
+                        continue;
+                    }
+                    let Some((_, name, tree)) = notes.iter().find(|x| x.0 == foot) else {
+                        continue;
+                    };
+                    let want = if foot { "footnote" } else { "endnote" };
+                    if let Some(note) = tree
+                        .root_element()
+                        .children()
+                        .find(|c| is(c, want) && c.attribute((NS_W, "id")) == Some(id))
+                    {
+                        self.walk(name, note, notes);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 照文档先后（脚注、尾注排在引用它的地方）自己数每个简单的 `SEQ`：（部件，段开头的字节）→（显示的，数的）
+pub(super) fn count_seq(
+    doc: &Document,
+) -> crate::Result<HashMap<(String, usize), (String, usize)>> {
+    let pkg = doc.package();
+    let main = doc.main_part();
+    let mut texts = Vec::new();
+    for (_, ty, target, mode) in relationships(pkg, &rels_path(main)) {
+        let foot = ty.ends_with("/footnotes");
+        if mode != "External" && (foot || ty.ends_with("/endnotes")) {
+            let part = crate::patch::resolve_target(main, &target);
+            texts.push((foot, part.clone(), pkg.get_str(&part)?));
+        }
+    }
+    let mut trees = Vec::new();
+    for (foot, part, x) in &texts {
+        trees.push((*foot, part.clone(), crate::verify::parse(x)?));
+    }
+    let notes: Vec<(bool, String, &roxmltree::Document)> =
+        trees.iter().map(|(f, p, t)| (*f, p.clone(), t)).collect();
+    let src = pkg.get_str(main)?;
+    let tree = crate::verify::parse(&src)?;
+    let mut c = Count::default();
+    c.walk(main, tree.root_element(), &notes);
+    let odd = c.odd;
+    Ok(c.out
+        .into_iter()
+        .filter(|x| !odd.contains(&x.1))
+        .map(|(at, _, result, n)| (at, (result, n)))
+        .collect())
 }
 
 pub(crate) fn verify(
@@ -340,20 +491,24 @@ pub(crate) fn verify(
     {
         return Err(format!("正文用的关系 {id} 不在关系部件里"));
     }
-    let link_ok = |l: &walk::WLink, url: &Option<String>, anchor: &Option<String>| -> bool {
-        match (url, anchor) {
-            (Some(u), _) => {
-                l.rid
-                    .as_ref()
-                    .and_then(|r| rels.get(r))
-                    .is_some_and(|(ty, t, mode)| {
-                        ty.ends_with("/hyperlink") && t == u.trim() && mode == "External"
-                    })
+    let link_ok =
+        |l: &walk::WLink, url: &Option<String>, anchor: &Option<String>, far: bool| -> bool {
+            match (url, anchor) {
+                (Some(u), _) => {
+                    l.rid
+                        .as_ref()
+                        .and_then(|r| rels.get(r))
+                        .is_some_and(|(ty, t, mode)| {
+                            ty.ends_with("/hyperlink") && t == u.trim() && mode == "External"
+                        })
+                }
+                (None, Some(a)) => {
+                    l.anchor.as_deref().is_some_and(|x| super::same_name(x, a))
+                        && (far || new.mark(a).is_some())
+                }
+                (None, None) => true,
             }
-            (None, Some(a)) => l.anchor.as_deref() == Some(a.as_str()) && new.mark(a).is_some(),
-            (None, None) => true,
-        }
-    };
+        };
     let new_para = |old: usize| -> std::result::Result<usize, String> {
         map.get(&old)
             .copied()
@@ -379,7 +534,10 @@ pub(crate) fn verify(
                         return Err(format!("{at}加的题注里没有 SEQ 域"));
                     };
                     let f = &new.fields[fi];
-                    if let Some(name) = simple_seq(&f.code) {
+                    // 一批里的一步：编号最后才重算，那时再数
+                    if doc.focus().is_none()
+                        && let Some(name) = simple_seq(&f.code)
+                    {
                         let seq_of = |g: &walk::WField| {
                             (g.word() == "SEQ")
                                 .then(|| g.code.split_whitespace().nth(1))
@@ -399,7 +557,7 @@ pub(crate) fn verify(
                     }
                 }
             }
-            Want::DeleteCaption => {}
+            Want::DeleteCaption | Want::Nothing => {}
             Want::Bookmark { para, name, text } => {
                 let p = new_para(*para)?;
                 let Some(m) = new.mark(name) else {
@@ -442,11 +600,16 @@ pub(crate) fn verify(
                 if hits.len() <= olds {
                     return Err(format!("{at}的交叉引用（{}）不在第 {p} 段", code.trim()));
                 }
+                let f = hits[hits.len() - 1];
+                let result = f.result.clone();
+                if *look == Expect::Far {
+                    found.para.insert(*op, p);
+                    found.shown.insert(*op, result);
+                    continue;
+                }
                 let Some(m) = new.mark(target) else {
                     return Err(format!("{at}的交叉引用指着的书签「{target}」不在"));
                 };
-                let f = hits[hits.len() - 1];
-                let result = f.result.clone();
                 let ok = match look {
                     Expect::MarkText => hits.iter().all(|h| h.result == m.text),
                     Expect::Direction => {
@@ -463,7 +626,7 @@ pub(crate) fn verify(
                         Some(n) => hits.iter().all(|h| h.result.trim() == n),
                         None => true,
                     },
-                    Expect::Free => true,
+                    Expect::Free | Expect::Far => true,
                 };
                 if !ok {
                     return Err(format!(
@@ -478,6 +641,7 @@ pub(crate) fn verify(
                 text,
                 url,
                 anchor,
+                far,
                 tooltip,
             } => {
                 let p = new_para(*para)?;
@@ -485,7 +649,7 @@ pub(crate) fn verify(
                     !l.copy
                         && l.para == p
                         && l.text == *text
-                        && link_ok(l, url, anchor)
+                        && link_ok(l, url, anchor, *far)
                         && l.tooltip == *tooltip
                 });
                 if !ok {
@@ -498,12 +662,12 @@ pub(crate) fn verify(
                 text,
                 url,
                 anchor,
+                far,
             } => {
                 let p = new_para(*para)?;
-                let ok = new
-                    .links
-                    .iter()
-                    .any(|l| !l.copy && l.para == p && l.text == *text && link_ok(l, url, anchor));
+                let ok = new.links.iter().any(|l| {
+                    !l.copy && l.para == p && l.text == *text && link_ok(l, url, anchor, *far)
+                });
                 if !ok {
                     return Err(format!("{at}改的超链接「{text}」读回来不对"));
                 }
