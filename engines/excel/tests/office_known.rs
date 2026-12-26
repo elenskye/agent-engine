@@ -3,9 +3,10 @@
 //! - 模拟运算表：在输入格上面加一行、左边加一列以后，Excel 重算出的值照新的输入格算；
 //! - 带拍摄方向的照片：转正后插进去，Excel 里三张都是正的（页图存下来人看，`samples/out/office-known/photo-page.png`）。
 //! - 跨几张表的引用（`一:三!C5`）：只在其中一张表上增删行列时 Excel 改不改它，引擎照不照着做。
+//! - 排序：文字的先后（标点、数字、连字符、重音、全角、汉字）和 Excel 一样不一样。
 //!
 //! 样本都是 Excel 自己存的或引擎新建的：前两条先借槽位让 Excel 另存出带 `fileSharing` 的、建出模拟运算表的那份。
-//! 一共开 Excel 8 次。要装着 Excel，标 `#[ignore]`，跑之前问站主，串行：
+//! 一共开 Excel 9 次。要装着 Excel，标 `#[ignore]`，跑之前问站主，串行：
 //! `cargo test -p engine-excel --features samples --test office_known -- --ignored --test-threads=1`
 
 #![cfg(all(target_os = "macos", feature = "samples"))]
@@ -580,4 +581,172 @@ fn spans_when_one_sheet_gains_or_loses_lines() {
             );
         }
     }
+}
+
+/// 每一列各排各的（都没有表头），排完存回原处。参数：文件名、几列、几行。
+const SORT_COLUMNS: &str = r#"on run argv
+set bookName to item 1 of argv
+set wide to (item 2 of argv) as integer
+set tall to (item 3 of argv) as integer
+tell application "Microsoft Excel"
+with timeout of 100 seconds
+repeat 200 times
+try
+if exists workbook bookName then exit repeat
+end try
+delay 0.2
+end repeat
+set b to workbook bookName
+set s to worksheet 1 of b
+repeat with c from 1 to wide
+set top to cell 1 of column c of s
+set area to get resize top row size tall column size 1
+sort area key1 top order1 sort ascending header header no match case false
+end repeat
+save b
+close b saving no
+end timeout
+end tell
+return "ok"
+end run"#;
+
+/// 排序的文字先后：每一组先打乱，交给 Excel 排、引擎排，再比。「一定要一样」的组不一样就失败，话里有 Excel 排出来的
+/// 次序：标点或数字不对改 `src/value.rs` 的 `SORT_ORDER`；汉字那几组只打印（引擎没有拼音表）。
+#[test]
+#[ignore = "要本机装着 Excel"]
+fn text_sorts_in_excels_order() {
+    if !excel() {
+        return;
+    }
+    // (名字, 一定要一样吗, 字)
+    let marks: Vec<String> = " !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>"
+        .chars()
+        .map(|c| format!("x{c}y"))
+        .collect();
+    let words = |all: &[&str]| all.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let groups = [
+        ("标点之间", true, marks),
+        (
+            "标点、数字、字母",
+            true,
+            words(&["xa", "x1", "x!", "x~", "x=", "x", "x9", "xz", "x y"]),
+        ),
+        (
+            "连字符和撇号",
+            true,
+            words(&[
+                "co-op", "coop", "coops", "co", "it's", "its", "itt", "x-1", "x1", "x2",
+            ]),
+        ),
+        (
+            "大小写和重音",
+            true,
+            words(&["Eb", "éa", "ea", "é", "e", "F", "ec", "f1"]),
+        ),
+        ("全角", true, words(&["ｂ1", "a2", "ａ1", "b2", "c"])),
+        (
+            "种类",
+            true,
+            words(&["TRUE", "b", "10", "'10", "", "FALSE", "2", "a"]),
+        ),
+        (
+            "常用汉字",
+            false,
+            words(&["张", "李", "王", "赵", "阿", "陈", "林", "大", "z", "1"]),
+        ),
+        (
+            "多音字、二级字、繁体",
+            false,
+            words(&[
+                "重庆", "长沙", "鑫", "淼", "車", "车", "陳", "陈", "行", "银",
+            ]),
+        ),
+    ];
+    let tall = groups.iter().map(|g| g.2.len()).max().unwrap();
+    let rows: Vec<Vec<String>> = (0..tall)
+        .map(|r| {
+            groups
+                .iter()
+                .map(|g| {
+                    // 隔着取，打乱原来的次序
+                    let n = g.2.len();
+                    let step = if n % 7 == 0 { 5 } else { 7 };
+                    if r < n {
+                        g.2[(r * step + 3) % n].clone()
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    std::fs::create_dir_all(DIR).unwrap();
+    let start = create(
+        &[NewSheet {
+            name: "排".into(),
+            rows,
+        }],
+        None,
+    )
+    .unwrap()
+    .bytes
+    .unwrap();
+    let file = format!("{DIR}/sort.xlsx");
+    std::fs::write(&file, &start).unwrap();
+    let ops: Vec<_> = (0..groups.len())
+        .map(|c| {
+            let col = (b'A' + c as u8) as char;
+            json!({ "action": "sort", "range": format!("{col}1:{col}{tall}"), "header": false,
+                    "by": [{ "column": col.to_string() }] })
+        })
+        .collect();
+    let (ours, _) = step(
+        "excel_edit",
+        json!({ "file": file, "ops": ops }),
+        "sort-ours.xlsx",
+    );
+
+    let cancel = Cancel::new();
+    let mut slot = office::Slot::take(office::App::Excel, &cancel).unwrap();
+    let path = slot.put("xlsx", &start).unwrap();
+    slot.open(&path).unwrap();
+    let name = office::Slot::name(&path);
+    let (wide, high) = (groups.len().to_string(), tall.to_string());
+    slot.script(
+        SORT_COLUMNS,
+        &[name.as_str(), wide.as_str(), high.as_str()],
+        Duration::from_secs(110),
+    )
+    .unwrap();
+    let theirs = slot.read(&path).unwrap();
+    drop(slot);
+
+    let column = |bytes: &[u8], c: usize| -> Vec<String> {
+        let book = Book::open(bytes, &Open::new("表.xlsx")).unwrap();
+        let sheet = book.sheet("排").unwrap();
+        (1..=tall as u32)
+            .map(|r| {
+                sheet
+                    .cell(c as u32 + 1, r)
+                    .map_or(String::new(), |x| format!("{:?}", x.value))
+            })
+            .collect()
+    };
+    let ours = std::fs::read(&ours).unwrap();
+    let mut wrong = vec![];
+    for (c, (name, must, _)) in groups.iter().enumerate() {
+        let (excel, engine) = (column(&theirs, c), column(&ours, c));
+        let same = excel == engine;
+        eprintln!(
+            "{name}：{}\n  Excel {excel:?}\n  引擎  {engine:?}",
+            if same { "一样" } else { "不一样" }
+        );
+        if *must && !same {
+            wrong.push(*name);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "和 Excel 的次序不一样：{wrong:?}（上面打印了 Excel 的次序）"
+    );
 }

@@ -70,19 +70,21 @@ pub(crate) fn replaced_text(
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Key {
     Num(f64),
-    Text(Vec<u8>),
+    Text((Vec<u8>, Vec<u8>)),
     Bool(bool),
     Error,
     Blank,
 }
 
-/// 文字的排序键：不分大小写，ASCII 照字节，别的字照 GBK 编码（GB2312 一级字就是拼音序），GBK 写不出的排在后面。
-pub(super) fn text_key(text: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len() * 2);
-    for c in text.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii() {
-            out.push(c as u8);
-            continue;
+/// 文字的排序键：(先比的, 都一样再比的)。先比的不分大小写、重音、全角半角，没有连字符和撇号；ASCII 照
+/// `SORT_ORDER`，汉字照 GBK 编码（繁体先换成简体；GB2312 一级字就是拼音序），GBK 写不出的排在后面。再比的是原来的
+/// 写法，和先比的没有差别时为空，所以「coop」在「co-op」前面。
+pub(super) fn text_key(text: &str) -> (Vec<u8>, Vec<u8>) {
+    let mut first = Vec::with_capacity(text.len() * 2);
+    let mut plain = true;
+    let coded = |c: char, out: &mut Vec<u8>| {
+        if let Some(at) = crate::value::SORT_ORDER.find(c) {
+            return out.push(0x20 + at as u8);
         }
         let mut buf = [0u8; 4];
         let (bytes, _, bad) = encoding_rs::GBK.encode(c.encode_utf8(&mut buf));
@@ -92,8 +94,45 @@ pub(super) fn text_key(text: &str) -> Vec<u8> {
         } else {
             out.extend_from_slice(&bytes);
         }
+    };
+    for c in text.chars().flat_map(char::to_lowercase) {
+        match c {
+            '-' | '\'' => plain = false,
+            _ if c.is_ascii() || common_han(c) => coded(c, &mut first),
+            _ => {
+                let mut buf = [0u8; 4];
+                let folded = engine_core::find::normalize(c.encode_utf8(&mut buf)).text;
+                plain &= folded.chars().eq([c]);
+                match folded.as_str() {
+                    "" if c.is_whitespace() => coded(' ', &mut first),
+                    // 别的横线、撇号不是连字符，不能当它不存在
+                    "-" | "'" => coded(c, &mut first),
+                    _ => folded.chars().for_each(|c| coded(c, &mut first)),
+                }
+            }
+        }
     }
-    out
+    let second = if plain {
+        vec![]
+    } else {
+        text.chars()
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+            .into_bytes()
+    };
+    (first, second)
+}
+
+/// GB2312 一级字：编码的先后就是拼音的先后。
+fn common_han(c: char) -> bool {
+    let mut buf = [0u8; 4];
+    let (bytes, _, bad) = encoding_rs::GBK.encode(c.encode_utf8(&mut buf));
+    !bad && matches!(bytes[..], [0xB0..=0xD7, 0xA1..=0xFF])
+}
+
+/// 汉字（基本区、扩展 A、兼容区和增补平面）。
+fn han(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
 }
 
 /// `a` 排在 `b` 前面吗（`Less`）。
@@ -589,6 +628,12 @@ impl Workbook {
             }
             rows.push((r, row_keys));
         }
+        let chinese = keys.iter().any(|&(col, _, _)| {
+            (first..=r2).any(|r| {
+                self.cell_at(s, col, r)
+                    .is_some_and(|c| self.value_text(c).chars().any(han))
+            })
+        });
         rows.sort_by(|(_, a), (_, b)| {
             keys.iter()
                 .enumerate()
@@ -645,6 +690,13 @@ impl Workbook {
                 how.join("，再按 ")
             ),
         );
+        if chinese {
+            item.report.warn(
+                "",
+                0,
+                "排序的列里有汉字：按编码排，常用字就是拼音序，多音字、生僻字的先后可能和 Excel 不同",
+            );
+        }
         if !order.is_empty() {
             item.ops.push(Op::Sort {
                 sheet: s.name.clone(),
@@ -960,10 +1012,17 @@ mod tests {
         assert_eq!(compare_keys(&n, &t, true), Greater);
         assert_eq!(compare_keys(&Key::Blank, &n, true), Greater);
         assert_eq!(compare_keys(&Key::Bool(true), &Key::Error, false), Less);
-        // 不分大小写；汉字按 GBK（拼音序）：阿 < 波 < 车。
+        let sorted = |words: &[&str]| words.windows(2).all(|w| text_key(w[0]) < text_key(w[1]));
         assert_eq!(text_key("ABC"), text_key("abc"));
-        let (a, b, c) = (text_key("阿"), text_key("波"), text_key("车"));
-        assert!(a < b && b < c);
-        assert!(text_key("z") < text_key("阿"));
+        // 标点照文档的次序，都在数字、字母前面；连字符、撇号当没有，别的一样才排后面
+        assert!(sorted(&[
+            "a b", "a!b", "a_b", "a{b", "a~b", "a+b", "a>b", "a1b", "ab"
+        ]));
+        assert!(sorted(&[
+            "co", "coop", "co-op", "coops", "it", "its", "it's", "itt"
+        ]));
+        // 重音、全角、繁体跟着本来的字
+        assert!(sorted(&["e", "é", "ea", "f", "ｆ", "fa"]));
+        assert!(sorted(&["z", "阿", "波", "车", "車", "车a", "大"]));
     }
 }

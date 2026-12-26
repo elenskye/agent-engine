@@ -4,7 +4,7 @@
 //!   百分比、日期）就是数，不然是文字；formulas 只换公式（去掉 `_xlfn.` 再找），换完没有结果。
 //! - 填充：第一行（right 时第一列）抄满整块，公式的相对引用按挪的距离改（挪出表外的写成 `#REF!`），没有结果；
 //!   来源是空格子的，目标也空。样式照来源。
-//! - 排序：数 < 文字 < 逻辑值 < 错误值，空格子总在最后；文字不分大小写，汉字按 GBK 编码；稳定。
+//! - 排序：数 < 文字 < 逻辑值 < 错误值，空格子总在最后；文字的先后见 `text_key`；稳定。
 //!   整行（范围里的几列）连值、公式、样式一起挪，公式按挪的行数改相对引用，结果照留。
 //!
 //! 这几项和改格子点到的格子互不相交（写入器拒绝相交的），都按改之前读到的原值算。
@@ -311,30 +311,61 @@ pub(super) fn shifted(formula: &str, dc: i64, dr: i64, names: &[String]) -> Stri
 #[derive(Debug, Clone, PartialEq)]
 enum Key {
     Num(f64),
-    Text(Vec<u8>),
+    Text(TextKey),
     Bool(bool),
     Error,
     Blank,
 }
 
-/// 文字的排序键：先小写；ASCII 一个字节，别的照 GBK 的两个字节，GBK 没有的排在最后（按码位）。
-fn text_key(s: &str) -> Vec<u8> {
-    let mut out = vec![];
-    for c in s.chars().flat_map(char::to_lowercase) {
-        if c.is_ascii() {
-            out.push(c as u8);
+/// 文字的排序键：先比去掉重音、全角、繁体、连字符和撇号以后的字，再比原来的写法（没有这些时是空的）。
+type TextKey = (Vec<(u8, u32)>, String);
+
+/// 一个字排第几：ASCII 照 `SORT_ORDER`，别的照 GBK 的两个字节，GBK 没有的排在最后（按码位）。
+fn weight(c: char) -> (u8, u32) {
+    if let Some(at) = crate::value::SORT_ORDER.chars().position(|o| o == c) {
+        return (1, at as u32);
+    }
+    if c.is_ascii() {
+        return (0, c as u32);
+    }
+    let one = c.to_string();
+    let (bytes, _, bad) = encoding_rs::GBK.encode(&one);
+    if bad {
+        (3, c as u32)
+    } else {
+        (2, bytes.iter().fold(0, |n, b| n * 256 + u32::from(*b)))
+    }
+}
+
+fn text_key(s: &str) -> TextKey {
+    let lower: String = s.chars().flat_map(char::to_lowercase).collect();
+    let mut first = vec![];
+    let mut same = true;
+    for c in lower.chars() {
+        if c == '-' || c == '\'' {
+            same = false;
             continue;
         }
-        let one = c.to_string();
-        let (bytes, _, bad) = encoding_rs::GBK.encode(&one);
-        if bad {
-            out.push(0xFF);
-            out.extend((c as u32).to_be_bytes());
-        } else {
-            out.extend_from_slice(&bytes);
+        let whole = weight(c);
+        // GB2312 一级字（B0A1–D7FE）和 ASCII 不用归一化
+        if c.is_ascii()
+            || (whole.0 == 2 && (0xB0A1..=0xD7FE).contains(&whole.1) && whole.1 % 256 >= 0xA1)
+        {
+            first.push(whole);
+            continue;
         }
+        let mut base = engine_core::find::normalize(&c.to_string()).text;
+        if base.is_empty() && c.is_whitespace() {
+            base.push(' ');
+        }
+        if base == "-" || base == "'" {
+            first.push(whole);
+        } else {
+            first.extend(base.chars().map(weight));
+        }
+        same &= base == c.to_string();
     }
-    out
+    (first, if same { String::new() } else { lower })
 }
 
 fn key(cell: Option<&(Data, Option<String>)>) -> Key {
@@ -348,7 +379,7 @@ fn key(cell: Option<&(Data, Option<String>)>) -> Key {
             Data::Bool(b) => Key::Bool(*b),
             Data::Error(_) => Key::Error,
             // 公式存的结果是空的字。
-            Data::Empty if f.is_some() => Key::Text(vec![]),
+            Data::Empty if f.is_some() => Key::Text(text_key("")),
             _ => Key::Blank,
         },
     }
@@ -652,10 +683,14 @@ mod tests {
             Some("Abc x")
         );
         assert_eq!(swap("abc", "ab", "x", false, true), None);
-        assert!(text_key("阿") < text_key("波"));
+        let words = [
+            "a b", "a!b", "a>b", "a1b", "ab", "coop", "co-op", "e", "é", "ea", "阿", "车", "車",
+            "大",
+        ];
+        assert!(words.windows(2).all(|w| text_key(w[0]) < text_key(w[1])));
         assert_eq!(order(&Key::Blank, &Key::Num(1.0), true), Ordering::Greater);
         assert_eq!(
-            order(&Key::Num(1.0), &Key::Text(vec![]), false),
+            order(&Key::Num(1.0), &Key::Text(text_key("")), false),
             Ordering::Less
         );
     }

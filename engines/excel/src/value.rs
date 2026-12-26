@@ -2,6 +2,12 @@
 
 use serde::Serialize;
 
+/// 排序时 ASCII 字符的先后（写入器和核对共用的约定，要改只改这一处）。连字符和撇号不在里面：Excel 先当它们不存在，
+/// 别的都一样时有它们的排后面。标点之间照 Excel 的文档；文档说数字排在标点前面，和系统的排序规则相反，没用真 Excel
+/// 验过，这里照系统的（验的办法见 `tests/office_known.rs` 的 `text_sorts_in_excels_order`）。
+pub(crate) const SORT_ORDER: &str =
+    " !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>0123456789abcdefghijklmnopqrstuvwxyz";
+
 /// 一格的值。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
