@@ -5,7 +5,7 @@
 //! - 编号实例（`num`）指向 `abstractNum`（跟着 `numStyleLink` 走一层），起始值覆盖第一次碰到时从覆盖的值数；
 //! - 这一级加一，下面几级照 `lvlRestart` 重新数；`isLgl` 时上级都写成阿拉伯数字；
 //! - 段落样式（连同基于的）上的 `numPr` 各取最近写了的那一层（标题 2 常常只写 `ilvl`，`numId` 在标题 1）；
-//! - 中文计数、罗马数字、字母、全角数字、带圈数字照 Word 写；几种不常见的格式（天干、地支、日韩假名）只写一个占位字；
+//! - 中文计数、罗马数字、字母、全角数字、带圈数字照 Word 写；不常见的格式照真 Word 量过的写（[`number_text`]）；
 //! - 只显示分节符的空段不编号、不往下数（`section_mark_only`）。
 
 use std::collections::{BTreeMap, HashMap};
@@ -193,67 +193,105 @@ pub(crate) fn styles(doc: Option<&Document>) -> (HashMap<String, PStyle>, Option
     (map, default)
 }
 
-/// 中文计数（一、十一、二十三、一百零五）
-fn chinese(n: u32) -> String {
-    const D: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
-    if n < 10 {
-        return D[n as usize].into();
-    }
-    if n < 20 {
-        return format!(
-            "十{}",
-            if n.is_multiple_of(10) {
-                ""
-            } else {
-                D[(n % 10) as usize]
-            }
-        );
-    }
-    if n < 100 {
-        return format!(
-            "{}十{}",
-            D[(n / 10) as usize],
-            if n.is_multiple_of(10) {
-                ""
-            } else {
-                D[(n % 10) as usize]
-            }
-        );
-    }
-    if n < 1000 {
-        let rest = n % 100;
-        let tail = match rest {
-            0 => String::new(),
-            1..=9 => format!("零{}", D[rest as usize]),
-            10..=19 => format!("一{}", chinese(rest)),
-            _ => chinese(rest),
-        };
-        return format!("{}百{tail}", D[(n / 100) as usize]);
-    }
+/// 数字、十百千万的写法
+struct Cjk {
+    digits: [char; 10],
+    /// 十、百、千
+    units: [char; 3],
+    wan: char,
+    /// 中间空着的位补的字（「一百零五」）；日韩不补
+    gap: Option<char>,
+    /// 单位前面的「一」：打头的十省掉（十二）、都写（壹拾贰）、都省掉（日韩的百十）
+    one: One,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum One {
+    SkipFirstTen,
+    Always,
+    Never,
+}
+
+const HAN: [char; 10] = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+const HAN_UNITS: [char; 3] = ['十', '百', '千'];
+const HANGUL: [char; 10] = ['영', '일', '이', '삼', '사', '오', '육', '칠', '팔', '구'];
+
+const COUNTING: Cjk = Cjk {
+    digits: HAN,
+    units: HAN_UNITS,
+    wan: '万',
+    gap: Some('〇'),
+    one: One::SkipFirstTen,
+};
+
+/// 按位写（一〇五）
+fn by_digit(n: u32, digits: &[char; 10]) -> String {
     n.to_string()
         .chars()
-        .map(|c| D[c.to_digit(10).unwrap_or(0) as usize])
+        .map(|c| digits[c.to_digit(10).unwrap_or(0) as usize])
         .collect()
 }
 
-/// 天干、地支
-const STEMS: [&str; 10] = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"];
-const BRANCHES: [&str; 12] = [
-    "子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥",
-];
+/// 带单位写（一百〇五）；`n` 到 [`MAX_NUMBER`] 为止，万以上只有一位数
+fn by_unit(n: u32, k: &Cjk) -> String {
+    let mut s = String::new();
+    let mut gap = false;
+    for (value, unit) in [
+        (10_000, Some(k.wan)),
+        (1000, Some(k.units[2])),
+        (100, Some(k.units[1])),
+        (10, Some(k.units[0])),
+        (1, None),
+    ] {
+        let d = n / value % 10;
+        if d == 0 {
+            gap = !s.is_empty();
+            continue;
+        }
+        if gap && let Some(g) = k.gap {
+            s.push(g);
+        }
+        gap = false;
+        let skip = d == 1
+            && match (unit, k.one) {
+                (None, _) | (_, One::Always) => false,
+                (Some(_), One::SkipFirstTen) => value == 10 && s.is_empty(),
+                // 日文的「一万」照写，韩文的「만」不写；万后面的「一千」两家都写
+                (Some(_), One::Never) => match value {
+                    10_000 => k.wan == '만',
+                    1000 => s.is_empty(),
+                    _ => true,
+                },
+            };
+        if !skip {
+            s.push(k.digits[d as usize]);
+        }
+        s.extend(unit);
+    }
+    s
+}
 
-/// 大写中文数字（壹贰叁）：照 `chinese` 的写法换成大写的字（十 → 拾、百 → 佰）
-fn legal(n: u32) -> String {
-    const LOW: [char; 12] = [
-        '零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '百',
-    ];
-    const UP: [char; 12] = [
-        '零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖', '拾', '佰',
-    ];
-    chinese(n)
+/// 天干、地支（Word 把「戌」写成「戍」，照它）
+const STEMS: [char; 10] = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
+const BRANCHES: [char; 12] = [
+    '子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戍', '亥',
+];
+const GANADA: &str = "가나다라마바사아자차카타파하";
+const CHOSUNG: &str = "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ";
+const AIUEO: &str =
+    "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン";
+const AIUEO_HALF: &str = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ";
+const IROHA: &str = "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセスン";
+const IROHA_HALF: &str = "ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽﾝ";
+
+/// 用完从头来的一串字
+fn cycle(n: u32, chars: &str) -> String {
+    let len = chars.chars().count() as u32;
+    chars
         .chars()
-        .map(|c| LOW.iter().position(|x| *x == c).map_or(c, |i| UP[i]))
-        .collect()
+        .nth(((n - 1) % len) as usize)
+        .map(String::from)
+        .unwrap_or_default()
 }
 
 /// Word 的编号最大到这里；文件里写得更大的照阿拉伯数字写，不拼出几亿个字
@@ -298,89 +336,140 @@ pub(crate) fn roman(mut n: u64) -> String {
     s
 }
 
-/// 一级的编号按格式写出来（数字词只要个数对：中文计数、全角数字每个字都算词）
-fn format_number(n: u32, fmt: &str) -> String {
-    match fmt {
+/// 照 Word 显示的写一个编号；没量过的格式、写不准的数是 `None`。
+/// 每种写法都照真 Word 量过（`tests/fixtures/number-formats.tsv`）
+pub(crate) fn number_text(n: u32, fmt: &str) -> Option<String> {
+    if n == 0 || u64::from(n) > MAX_NUMBER {
+        return matches!(fmt, "decimal" | "decimalHalfWidth").then(|| n.to_string());
+    }
+    // 带圈、带括号的字只有前几个，后面写阿拉伯数字
+    let few = |first: u32, last: u32| {
+        (n <= last)
+            .then(|| char::from_u32(first + n - 1))
+            .flatten()
+            .map_or_else(|| n.to_string(), String::from)
+    };
+    let circle: [char; 10] = {
+        let mut d = HAN;
+        d[0] = '○';
+        d
+    };
+    Some(match fmt {
+        "decimal" | "decimalHalfWidth" => n.to_string(),
         "none" => String::new(),
         "upperRoman" => roman(n.into()),
         "lowerRoman" => roman(n.into()).to_lowercase(),
-        "upperLetter" => letters(n.max(1).into()),
-        "lowerLetter" => letters(n.max(1).into()).to_lowercase(),
+        // 同一个字母最多重复 30 个，再从一个开始
+        "upperLetter" | "lowerLetter" => {
+            let s = letters(u64::from((n - 1) % (26 * 30) + 1));
+            if fmt == "lowerLetter" {
+                s.to_lowercase()
+            } else {
+                s
+            }
+        }
         "decimalZero" => format!("{n:02}"),
-        "chineseCounting"
-        | "chineseCountingThousand"
-        | "japaneseCounting"
-        | "taiwaneseCounting"
-        | "koreanCounting"
-        | "japaneseLegal"
-        | "taiwaneseCountingThousand"
-        | "koreanDigital2" => chinese(n),
-        "ideographDigital" | "taiwaneseDigital" | "japaneseDigitalTenThousand" => n
-            .to_string()
-            .chars()
-            .map(|c| {
-                ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九']
-                    [c.to_digit(10).unwrap_or(0) as usize]
-            })
-            .collect(),
+        "numberInDash" => format!("- {n} -"),
         "decimalFullWidth" | "decimalFullWidth2" => n
             .to_string()
             .chars()
             .map(|c| char::from_u32(c as u32 - '0' as u32 + 0xFF10).unwrap_or(c))
             .collect(),
-        "chineseLegalSimplified" => legal(n),
-        "ideographTraditional" => STEMS[((n.max(1) - 1) % 10) as usize].into(),
-        "ideographZodiac" => BRANCHES[((n.max(1) - 1) % 12) as usize].into(),
-        "ideographZodiacTraditional" => {
-            let k = n.max(1) - 1;
-            format!(
-                "{}{}",
-                STEMS[(k % 10) as usize],
-                BRANCHES[(k % 12) as usize]
-            )
+        "chineseCounting" | "taiwaneseCounting" if n < 100 => by_unit(n, &COUNTING),
+        "chineseCounting" | "taiwaneseCounting" | "taiwaneseDigital" => by_digit(n, &circle),
+        "ideographDigital" => {
+            let mut d = HAN;
+            d[0] = '〇';
+            by_digit(n, &d)
         }
-        "aiueo" | "aiueoFullWidth" | "iroha" | "irohaFullWidth" | "ganada" | "chosung" => {
-            "甲".into()
-        }
-        "decimalEnclosedCircle"
-        | "decimalEnclosedCircleChinese"
-        | "decimalEnclosedFullstop"
-        | "decimalEnclosedParen"
-        | "ideographEnclosedCircle"
-            if (1..=20).contains(&n) =>
-        {
-            char::from_u32(0x245F + n)
-                .map(String::from)
-                .unwrap_or_default()
-        }
-        _ => n.to_string(),
+        "koreanDigital2" => by_digit(n, &HAN),
+        "koreanDigital" => by_digit(n, &HANGUL),
+        "chineseCountingThousand" => by_unit(n, &COUNTING),
+        "taiwaneseCountingThousand" => by_unit(
+            n,
+            &Cjk {
+                wan: '萬',
+                gap: Some('零'),
+                ..COUNTING
+            },
+        ),
+        "japaneseCounting" => by_unit(
+            n,
+            &Cjk {
+                gap: None,
+                one: One::Never,
+                ..COUNTING
+            },
+        ),
+        "koreanCounting" => by_unit(
+            n,
+            &Cjk {
+                digits: HANGUL,
+                units: ['십', '백', '천'],
+                wan: '만',
+                gap: None,
+                one: One::Never,
+            },
+        ),
+        "japaneseLegal" => by_unit(
+            n,
+            &Cjk {
+                digits: ['零', '壱', '弐', '参', '四', '伍', '六', '七', '八', '九'],
+                units: ['拾', '百', '阡'],
+                wan: '萬',
+                gap: None,
+                one: One::Always,
+            },
+        ),
+        "chineseLegalSimplified" | "ideographLegalTraditional" => by_unit(
+            n,
+            &Cjk {
+                digits: if fmt == "chineseLegalSimplified" {
+                    ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖']
+                } else {
+                    ['零', '壹', '貳', '參', '肆', '伍', '陸', '柒', '捌', '玖']
+                },
+                units: ['拾', '佰', '仟'],
+                wan: '萬',
+                gap: Some('零'),
+                one: One::Always,
+            },
+        ),
+        "ideographTraditional" if n <= 10 => STEMS[n as usize - 1].into(),
+        "ideographZodiac" if n <= 12 => BRANCHES[n as usize - 1].into(),
+        "ideographTraditional" | "ideographZodiac" => n.to_string(),
+        "ideographZodiacTraditional" => [
+            STEMS[(n as usize - 1) % 10],
+            BRANCHES[(n as usize - 1) % 12],
+        ]
+        .iter()
+        .collect(),
+        "aiueo" => cycle(n, AIUEO_HALF),
+        "aiueoFullWidth" => cycle(n, AIUEO),
+        "iroha" => cycle(n, IROHA_HALF),
+        "irohaFullWidth" => cycle(n, IROHA),
+        "ganada" => cycle(n, GANADA),
+        "chosung" => cycle(n, CHOSUNG),
+        "decimalEnclosedCircle" => few(0x2460, 20),
+        "decimalEnclosedCircleChinese" => few(0x2460, 10),
+        "decimalEnclosedParen" => few(0x2474, 20),
+        "decimalEnclosedFullstop" => few(0x2488, 20),
+        "ideographEnclosedCircle" => few(0x3220, 10),
+        _ => return None,
+    })
+}
+
+/// 一级的编号按格式写出来；不认的格式写阿拉伯数字
+fn format_number(n: u32, fmt: &str) -> String {
+    match number_text(n, fmt) {
+        Some(s) => s,
+        None => n.to_string(),
     }
 }
 
-/// 这个数照这种格式写出来和 Word 显示的一字不差（`format_number` 只为字数写个数对的那几种不算）
+/// 这个数照这种格式写出来和 Word 显示的一字不差
 fn exact(n: u32, fmt: &str) -> bool {
-    match fmt {
-        "none"
-        | "decimal"
-        | "decimalZero"
-        | "upperRoman"
-        | "lowerRoman"
-        | "upperLetter"
-        | "lowerLetter"
-        | "chineseCounting"
-        | "chineseCountingThousand"
-        | "taiwaneseCounting"
-        | "taiwaneseCountingThousand"
-        | "ideographDigital"
-        | "decimalFullWidth"
-        | "decimalFullWidth2" => n < 1000,
-        "decimalEnclosedCircle" | "decimalEnclosedCircleChinese" => (1..=20).contains(&n),
-        // 天干、地支只在一轮之内准；大写中文数字只认个位（十起 Word 怎么写没验）
-        "ideographTraditional" => (1..=10).contains(&n),
-        "ideographZodiac" => (1..=12).contains(&n),
-        "chineseLegalSimplified" => (1..=9).contains(&n),
-        _ => false,
-    }
+    fmt == "none" || number_text(n, fmt).is_some()
 }
 
 /// 一份文档里的编号：照文档顺序数，交回每段编号的字（带 hint）和后面跟的分隔
@@ -649,34 +738,31 @@ mod tests {
 
     #[test]
     fn numbers_render_like_word() {
-        assert_eq!(chinese(1), "一");
-        assert_eq!(chinese(10), "十");
-        assert_eq!(chinese(12), "十二");
-        assert_eq!(chinese(20), "二十");
-        assert_eq!(chinese(35), "三十五");
-        assert_eq!(chinese(105), "一百零五");
-        assert_eq!(chinese(110), "一百一十");
-        assert_eq!(roman(14), "XIV");
-        assert_eq!(letters(28), "BB");
         assert_eq!(format_number(u32::MAX, "upperLetter"), "4294967295");
         assert_eq!(roman(u64::MAX), u64::MAX.to_string());
-        assert_eq!(format_number(12, "decimalFullWidth"), "１２");
-        assert_eq!(format_number(3, "decimalEnclosedCircleChinese"), "③");
-        assert_eq!(format_number(1, "ideographTraditional"), "甲");
-        assert_eq!(format_number(10, "ideographTraditional"), "癸");
-        assert!(exact(10, "ideographTraditional") && !exact(11, "ideographTraditional"));
-        assert_eq!(format_number(12, "ideographZodiac"), "亥");
-        assert!(exact(12, "ideographZodiac") && !exact(13, "ideographZodiac"));
-        assert_eq!(format_number(3, "ideographZodiacTraditional"), "丙寅");
-        assert!(!exact(3, "ideographZodiacTraditional"));
-        assert_eq!(format_number(3, "chineseLegalSimplified"), "叁");
-        assert_eq!(format_number(9, "chineseLegalSimplified"), "玖");
-        assert_eq!(format_number(12, "chineseLegalSimplified"), "拾贰");
-        assert!(exact(9, "chineseLegalSimplified") && !exact(10, "chineseLegalSimplified"));
+        assert_eq!(format_number(3, "没见过的"), "3");
+        assert!(!exact(3, "没见过的") && !exact(0, "chineseCounting"));
+        let chapter = format!("第{}章", format_number(12, "chineseCounting"));
         // 「第十二章」4 个词，「1.1」1 个
         assert_eq!(
-            crate::wordcount::count(format!("第{}章", chinese(12)).chars().map(|c| (c, false))),
+            crate::wordcount::count(chapter.chars().map(|c| (c, false))),
             4
         );
+    }
+
+    #[test]
+    fn number_formats_match_word() {
+        let table = include_str!("../tests/fixtures/number-formats.tsv");
+        for line in table.lines().filter(|l| !l.starts_with('#')) {
+            let mut cells = line.split('\t');
+            let fmt = cells.next().unwrap();
+            if fmt == "ordinal" {
+                continue;
+            }
+            for (n, word) in cells.map(|c| c.split_once('=').unwrap()) {
+                let n: u32 = n.parse().unwrap();
+                assert_eq!(number_text(n, fmt).as_deref(), Some(word), "{fmt} {n}");
+            }
+        }
     }
 }

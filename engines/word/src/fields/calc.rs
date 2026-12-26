@@ -279,12 +279,6 @@ fn picture(n: i64, pic: &str) -> Option<String> {
 /// 脚注、尾注编号格式（`w:numFmt`）
 pub(crate) fn note_format(n: i64, fmt: &str) -> Option<String> {
     match fmt {
-        "decimal" => Some(n.to_string()),
-        "upperRoman" => roman(n),
-        "lowerRoman" => roman(n).map(|s| s.to_lowercase()),
-        "upperLetter" => letters(n, true),
-        "lowerLetter" => letters(n, false),
-        "decimalZero" => Some(format!("{n:02}")),
         "chicago" => {
             if !(1..=numbering::MAX_NUMBER as i64).contains(&n) {
                 return None;
@@ -293,27 +287,7 @@ pub(crate) fn note_format(n: i64, fmt: &str) -> Option<String> {
             let c = marks[((n - 1) % 4) as usize];
             Some(std::iter::repeat_n(c, ((n - 1) / 4 + 1) as usize).collect())
         }
-        "decimalEnclosedCircle" | "decimalEnclosedCircleChinese" if (1..=20).contains(&n) => {
-            char::from_u32(0x245F + n as u32).map(String::from)
-        }
-        "chineseCounting" | "chineseCountingThousand" => chinese(n, false),
-        "chineseLegalSimplified" => chinese(n, true),
-        "ideographDigital" => Some(
-            n.to_string()
-                .chars()
-                .map(|c| {
-                    ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九']
-                        [c.to_digit(10).unwrap_or(0) as usize]
-                })
-                .collect(),
-        ),
-        "decimalFullWidth" | "decimalFullWidth2" => Some(
-            n.to_string()
-                .chars()
-                .map(|c| char::from_u32(c as u32 - '0' as u32 + 0xFF10).unwrap_or(c))
-                .collect(),
-        ),
-        _ => None,
+        _ => numbering::number_text(u32::try_from(n).ok()?, fmt),
     }
 }
 

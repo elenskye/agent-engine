@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use roxmltree::Node;
 
 use super::{NoteKind, RefSpot, is_w, notes_in, order, ref_spots};
-use crate::numbering::{MAX_NUMBER, letters, roman};
+use crate::numbering::{MAX_NUMBER, number_text};
 use crate::package::{Package, relationships};
 use crate::patch::{rels_path, resolve_target};
 use crate::{NS_W, Result, outline};
@@ -198,71 +198,15 @@ pub(crate) fn format(n: i64, fmt: &str) -> String {
         return n.to_string();
     }
     let u = n as u64;
-    match fmt {
-        "upperRoman" => roman(u),
-        "lowerRoman" => roman(u).to_lowercase(),
-        "upperLetter" => letters(u),
-        "lowerLetter" => letters(u).to_lowercase(),
-        "decimalEnclosedCircle" | "decimalEnclosedCircleChinese" if (1..=20).contains(&u) => {
-            char::from_u32(0x2460 + u as u32 - 1).map_or(n.to_string(), String::from)
-        }
-        "decimalEnclosedParen" if (1..=20).contains(&u) => {
-            char::from_u32(0x2474 + u as u32 - 1).map_or(n.to_string(), String::from)
-        }
-        "decimalFullWidth" | "decimalFullWidth2" => n
-            .to_string()
-            .chars()
-            .map(|c| char::from_u32(c as u32 - '0' as u32 + 0xFF10).unwrap_or(c))
-            .collect(),
-        "decimalZero" if u < 10 => format!("0{u}"),
-        "chicago" if u <= MAX_NUMBER => {
-            let marks = ['*', '†', '‡', '§'];
-            let k = ((u - 1) / 4 + 1) as usize;
-            marks[((u - 1) % 4) as usize].to_string().repeat(k)
-        }
-        "chineseCounting"
-        | "chineseCountingThousand"
-        | "chineseLegalSimplified"
-        | "ideographDigital" => chinese(u, fmt),
-        "ideographTraditional" if (1..=10).contains(&u) => {
-            ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"][(u - 1) as usize].into()
-        }
-        "ideographZodiac" if (1..=12).contains(&u) => [
-            "子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥",
-        ][(u - 1) as usize]
-            .into(),
-        _ => n.to_string(),
+    if fmt == "chicago" && u <= MAX_NUMBER {
+        let marks = ['*', '†', '‡', '§'];
+        let k = ((u - 1) / 4 + 1) as usize;
+        return marks[((u - 1) % 4) as usize].to_string().repeat(k);
     }
-}
-
-fn chinese(n: u64, fmt: &str) -> String {
-    let digits: [&str; 10] = if fmt == "chineseLegalSimplified" {
-        ["零", "壹", "贰", "叁", "肆", "伍", "陆", "柒", "捌", "玖"]
-    } else {
-        ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
-    };
-    if fmt == "ideographDigital" {
-        return n
-            .to_string()
-            .chars()
-            .map(|c| digits[c.to_digit(10).unwrap_or(0) as usize])
-            .collect();
-    }
-    if n >= 100 {
-        return n.to_string();
-    }
-    let ten = if fmt == "chineseLegalSimplified" {
-        "拾"
-    } else {
-        "十"
-    };
-    match (n / 10, n % 10) {
-        (0, d) => digits[d as usize].into(),
-        (1, 0) => ten.into(),
-        (1, d) => format!("{ten}{}", digits[d as usize]),
-        (t, 0) => format!("{}{ten}", digits[t as usize]),
-        (t, d) => format!("{}{ten}{}", digits[t as usize], digits[d as usize]),
-    }
+    u32::try_from(n)
+        .ok()
+        .and_then(|k| number_text(k, fmt))
+        .unwrap_or_else(|| n.to_string())
 }
 
 #[cfg(test)]
