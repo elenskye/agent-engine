@@ -59,6 +59,9 @@ pub struct TocReport {
     /// 中间夹着、留下来的分节符个数
     #[serde(skip_serializing_if = "is_zero")]
     pub section_breaks: usize,
+    /// `\t` 里的「标题 N」（中文版 Word 才认）改成了不随界面语言变的写法
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub headings_neutral: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -135,6 +138,119 @@ pub(crate) fn with_depth(code: &str, depth: u8) -> String {
     } else {
         format!("{} \\o \"1-{depth}\" ", code.trim_end())
     }
+}
+
+fn styles_re() -> Regex {
+    Regex::new(r#"\s*\\t\s*"([^"]*)""#).expect("正则")
+}
+
+/// 中文版 Word 里内置标题的名字「标题 N」的 N（中间的空白不管）
+pub(crate) fn chinese_heading(name: &str) -> Option<u8> {
+    let d: String = name
+        .trim()
+        .strip_prefix("标题")?
+        .split_whitespace()
+        .collect();
+    d.parse().ok().filter(|n| d.len() == 1 && *n > 0)
+}
+
+/// 文档里真有个样式就叫「标题 N」的几个 N（Word 自己存的内置标题叫 heading N）
+pub(crate) fn literal_headings(pkg: &Package) -> Result<BTreeSet<u8>> {
+    let (styles, _) = crate::outline::read_styles(pkg)?;
+    Ok(styles
+        .values()
+        .filter_map(|s| chinese_heading(&s.name))
+        .collect())
+}
+
+/// `\t "标题 1,1,…"`：「标题 N」只有中文版 Word 认得是内置标题，换成别的界面也认的写法。
+/// 级别照它自己的（标题 N 收成第 N 级）并进 `\o`；并不进的（收成别的级、和原来的范围不挨着、条目会变）
+/// 后面补一份英文内置名，两种界面各认各的。别的样式原样。没有「标题 N」的交回 `None`。
+/// - `literal(n)`：文档里真有个样式就叫「标题 n」，不是内置标题，不动；
+/// - `depth`：规范要改收到几级（原来不是）：范围就是 1–depth，照自己级别的「标题 N」不另写；
+/// - `same(新代码)`：按新代码挑的条目和原来一样。
+pub(crate) fn neutral_code(
+    code: &str,
+    depth: Option<u8>,
+    literal: &dyn Fn(u8) -> bool,
+    same: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let caps = styles_re().captures(code)?;
+    let (whole, list) = (caps.get(0)?, caps.get(1)?.as_str());
+    let sep = list.chars().find(|c| matches!(c, ',' | ';' | '，'))?;
+    let parts: Vec<&str> = list.split([',', ';', '，']).collect();
+    // 已经补过英文名的不再补
+    let paired = |n: u8, l: u8| {
+        parts.chunks(2).any(|x| {
+            matches!(x, [name, level] if name.trim().eq_ignore_ascii_case(&format!("heading {n}"))
+                && level.trim().parse() == Ok(l))
+        })
+    };
+    // (原来的写法, 「标题 N」的 N 和收成第几级)
+    let pairs: Vec<(String, Option<(u8, u8)>)> = parts
+        .chunks(2)
+        .map(|x| {
+            let head = match x {
+                [name, level] => chinese_heading(name)
+                    .filter(|n| !literal(*n))
+                    .zip(level.trim().parse::<u8>().ok())
+                    .filter(|(n, l)| !paired(*n, *l)),
+                _ => None,
+            };
+            (x.join(&sep.to_string()), head)
+        })
+        .collect();
+    if pairs.iter().all(|(_, h)| h.is_none()) {
+        return None;
+    }
+    // `\t` 重写一遍：`merged` 时照自己级别的不写了，别的「标题 N」后面补英文名；一对都不剩就整个去掉
+    let rewrite = |merged: bool| {
+        let left: Vec<String> = pairs
+            .iter()
+            .filter(|(_, h)| !(merged && h.is_some_and(|(n, l)| n == l)))
+            .map(|(raw, h)| match h {
+                Some((n, l)) => format!("{raw}{sep}heading {n}{sep}{l}"),
+                None => raw.clone(),
+            })
+            .collect();
+        let new = if left.is_empty() {
+            String::new()
+        } else {
+            format!(" \\t \"{}\"", left.join(&sep.to_string()))
+        };
+        format!("{}{new}{}", &code[..whole.start()], &code[whole.end()..])
+    };
+    if let Some(d) = depth {
+        return Some(with_depth(&rewrite(true), d));
+    }
+    let own: BTreeSet<u8> = pairs
+        .iter()
+        .filter_map(|(_, h)| h.filter(|(n, l)| n == l).map(|(n, _)| n))
+        .collect();
+    let rule = rule_of(code);
+    let mut all = own.clone();
+    all.extend(rule.range.iter().flat_map(|(a, b)| *a..=*b));
+    if let (Some(&lo), Some(&hi)) = (all.first(), all.last())
+        && !own.is_empty()
+        && all.len() == usize::from(hi - lo) + 1
+    {
+        let widened = rule.range != Some((lo, hi));
+        let merged = rewrite(true);
+        let range = format!("\\o \"{lo}-{hi}\"");
+        let new = match levels_re().find(&merged) {
+            Some(m) => format!("{}{range}{}", &merged[..m.start()], &merged[m.end()..]),
+            // `\o` 放在 TOC 后面，照 Word 平常的写法
+            None => {
+                let at = merged.to_ascii_uppercase().find("TOC").map_or(0, |i| i + 3);
+                format!("{} {range}{}", &merged[..at], &merged[at..])
+            }
+        };
+        // 范围大了，`\u` 收的大纲级别也跟着多：那样的不并
+        if !(widened && rule.outline) && same(&new) {
+            return Some(new);
+        }
+    }
+    Some(rewrite(false))
 }
 
 /// 目录域收哪些段：`\o "a-b"` 内置标题的级别范围，`\t "样式,级别,…"` 另加的样式，`\u` 大纲级别
@@ -666,12 +782,17 @@ fn place_mids(
     Some(out)
 }
 
-/// 留着的第一段里的域代码改成 `code`（第一个 instrText 写新代码，别的清空）
+/// 留着的第一段里的域代码改成 `code`：从 `TOC` 开头的那个 instrText 起写新代码，后面的清空；
+/// 前面别的域（索引项 `XE` 这类）不动
 fn set_code(p: &mut El, w: &str, code: &str) {
     let mut first = true;
     fn walk(el: &mut El, w: &str, code: &str, first: &mut bool) {
         for c in el.els_mut() {
             if c.name == q(w, "instrText") {
+                let own = text_of(c).trim_start().to_ascii_uppercase();
+                if *first && !own.starts_with("TOC") {
+                    continue;
+                }
                 let text = if *first { code } else { "" };
                 c.children = vec![Node::Raw(escape_text(text))];
                 c.set_attr("xml:space", "preserve");
@@ -1122,7 +1243,10 @@ struct Target {
     /// 第一段留着（域开始在「目录」那一段末尾）
     host: Option<usize>,
     code: String,
+    /// 规范要改成收到几级（原来不是）
+    depth: Option<u8>,
     code_changed: bool,
+    headings_neutral: bool,
     title: Option<String>,
     action: &'static str,
     flow_path: Vec<usize>,
@@ -1368,10 +1492,8 @@ pub(crate) fn apply(
                     continue;
                 }
             };
-            let (code, code_changed) = match tb.depth {
-                Some(d) if depth_of(&span.code) != Some(d) => (with_depth(&span.code, d), true),
-                _ => (span.code.clone(), false),
-            };
+            // 规范要改收到几级：下面定好条目怎么挑以后再改域代码
+            let depth = tb.depth.filter(|d| depth_of(&span.code) != Some(*d));
             let last = at(body, &paths[span.last - 1]).expect("段落");
             let sect = last
                 .child(&q(w, "pPr"))
@@ -1389,8 +1511,10 @@ pub(crate) fn apply(
                 first_para,
                 removed: span.last - first_para + 1,
                 host: place.host.then_some(span.first),
-                code,
-                code_changed,
+                code: span.code.clone(),
+                depth,
+                code_changed: false,
+                headings_neutral: false,
                 title: None,
                 action: "updated",
                 flow_path: paths[first_para - 1].clone(),
@@ -1426,7 +1550,9 @@ pub(crate) fn apply(
             removed: 0,
             host: None,
             code: field_code(tb.depth.unwrap_or(DEFAULT_DEPTH)),
+            depth: None,
             code_changed: false,
+            headings_neutral: false,
             title: tb.title().map(String::from),
             action: "generated",
             flow_path: path.clone(),
@@ -1458,6 +1584,18 @@ pub(crate) fn apply(
         })
         .collect();
     let skip = |n: usize| own.iter().any(|r| r.contains(&n));
+    // 域代码：「标题 N」换成哪种界面都认的写法；规范写了级数的改成那几级
+    let literal = literal_headings(pkg)?;
+    for t in targets.iter_mut().filter(|t| t.action == "updated") {
+        let before = entries_numbered(o, &rule_of(&t.code), &skip, &pre);
+        let same = |code: &str| entries_numbered(o, &rule_of(code), &skip, &pre) == before;
+        let neutral = neutral_code(&t.code, t.depth, &|n| literal.contains(&n), &same);
+        t.headings_neutral = neutral.is_some();
+        if let Some(code) = neutral.or_else(|| t.depth.map(|d| with_depth(&t.code, d))) {
+            t.code = code;
+            t.code_changed = true;
+        }
+    }
     let mut next = MARK_BASE;
     let mut lists: Vec<(Vec<Item>, usize, usize)> = Vec::new();
     for t in &targets {
@@ -1649,6 +1787,7 @@ pub(crate) fn apply(
             numbered_headings: *numbered,
             converted: t.simple,
             section_breaks: t.mids.len(),
+            headings_neutral: t.headings_neutral,
         });
         done.shifts.push(shift);
         done.edits.push(ParaEdit {

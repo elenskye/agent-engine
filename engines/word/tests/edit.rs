@@ -54,6 +54,7 @@ fn sample_files() -> Vec<(String, Vec<u8>)> {
             &Options {
                 media: media.clone(),
                 template,
+                ..Default::default()
             },
         )
         .unwrap()

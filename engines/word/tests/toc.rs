@@ -11,6 +11,7 @@ use engine_word::plan::Plan;
 use engine_word::samples;
 use engine_word::spec::Spec;
 use engine_word::verify;
+use regex::Regex;
 use roxmltree::{Document as Xml, Node};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -459,6 +460,173 @@ fn heading_rules_follow_word() {
     );
 }
 
+// ---------- 「标题 N」：只有中文界面的 Word 认 ----------
+
+/// 第一个正文目录的域代码（空白并成一个）
+fn first_code(pkg: &Package) -> String {
+    let doc = pkg.get_str("word/document.xml").unwrap();
+    let x = Xml::parse(&doc).unwrap();
+    let code = x
+        .descendants()
+        .filter(|n| is(n, "instrText"))
+        .filter_map(|n| n.text())
+        .find(|t| t.trim_start().starts_with("TOC"))
+        .unwrap();
+    code.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 三个目录的样本，第一个目录的域代码换成 `code`
+fn with_code(code: &str) -> Package {
+    let mut pkg = samples::build_tocs();
+    let x = pkg.get_str("word/document.xml").unwrap();
+    let old = Regex::new(r#"TOC \\o (&quot;|")1-3(&quot;|") \\h \\z \\u"#).unwrap();
+    assert!(old.is_match(&x));
+    let new = code.replace('"', "&quot;");
+    pkg.set(
+        "word/document.xml",
+        old.replace(&x, regex::NoExpand(&new))
+            .into_owned()
+            .into_bytes(),
+    );
+    read(pkg)
+}
+
+#[test]
+fn chinese_heading_names_become_neutral() {
+    for (code, want) in [
+        // 照自己级别的并进 \o，自定义样式留在 \t
+        (
+            r#"TOC \h \z \t "标题 1,1,标题 2,2,目录索引标题,1""#,
+            r#"TOC \o "1-2" \h \z \t "目录索引标题,1""#,
+        ),
+        (
+            r#"TOC \o "2-3" \h \z \t "标题 1,1""#,
+            r#"TOC \o "1-3" \h \z"#,
+        ),
+        // 收成别的级的、不挨着的、会让 \u 多收的：后面补英文内置名，分隔符照原来的
+        (
+            r#"TOC \o "1-1" \h \z \t "标题 2;1""#,
+            r#"TOC \o "1-1" \h \z \t "标题 2;1;heading 2;1""#,
+        ),
+        (
+            r#"TOC \h \z \t "标题 1,1,标题 3,3""#,
+            r#"TOC \h \z \t "标题 1,1,heading 1,1,标题 3,3,heading 3,3""#,
+        ),
+        (
+            r#"TOC \o "1-1" \h \u \t "标题 2,2""#,
+            r#"TOC \o "1-1" \h \u \t "标题 2,2,heading 2,2""#,
+        ),
+    ] {
+        let before = with_code(code);
+        let (after, rep) = run(&before);
+        assert_eq!(first_code(&after), want);
+        assert_eq!(failed(&before, &after), (vec![], vec![]), "{code}");
+        assert!(
+            rep.structure
+                .as_ref()
+                .unwrap()
+                .toc
+                .as_ref()
+                .unwrap()
+                .headings_neutral
+        );
+        let md = engine_word::report::markdown(Some(&rep), &[], &[]);
+        assert!(md.contains("英文界面的 Word 不认"), "{md}");
+        assert!(!toc_entries(&after)[0].is_empty());
+        // 再排一遍不再变
+        let (twice, _) = run(&after);
+        assert_eq!(toc_entries(&twice), toc_entries(&after));
+        assert_eq!(first_code(&twice), want);
+        // 核对：中文名原样留着、级别写错、丢了自定义样式都查得出
+        let wrong = |to: &str| {
+            let mut pkg = after.clone();
+            let x = pkg.get_str("word/document.xml").unwrap();
+            let raw = Xml::parse(&x)
+                .unwrap()
+                .descendants()
+                .find(|n| {
+                    is(n, "instrText") && n.text().unwrap_or("").trim_start().starts_with("TOC")
+                })
+                .unwrap()
+                .range();
+            let el = format!(
+                "<w:instrText xml:space=\"preserve\"> {} </w:instrText>",
+                to.replace('"', "&quot;")
+            );
+            let new = format!("{}{el}{}", &x[..raw.start], &x[raw.end..]);
+            pkg.set("word/document.xml", new.into_bytes());
+            failed(&before, &read(pkg)).1
+        };
+        for bad in [code, r#"TOC \o "1-9" \h \z"#] {
+            assert!(
+                wrong(bad).contains(&"目录：域代码".to_string()),
+                "{code} → {bad}"
+            );
+        }
+    }
+}
+
+/// 目录域接在标题那一段后面、前面还有索引项的域：只改目录的域代码
+#[test]
+fn other_fields_before_the_toc_are_kept() {
+    let mut pkg = with_code(r#"TOC \h \z \t "标题 1,1""#);
+    let x = pkg.get_str("word/document.xml").unwrap();
+    // 「目录」标题段和目录第一段合成：标题的字、索引项、目录域开始
+    let toc = x.find(r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">TOC \h"#);
+    let at = toc.or_else(|| x.find(r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \h"#)).unwrap();
+    let sep = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let end = at + x[at..].find(sep).unwrap() + sep.len();
+    let begin = x[at..end].to_string();
+    let mut d = format!("{}{}", &x[..at], &x[end..]);
+    let title = d.find(">目录</w:t></w:r>").unwrap() + ">目录</w:t></w:r>".len();
+    let xe = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> XE "目录" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    d.insert_str(title, &format!("{xe}{begin}"));
+    pkg.set("word/document.xml", d.into_bytes());
+    let before = read(pkg);
+    let (after, rep) = run(&before);
+    let doc = after.get_str("word/document.xml").unwrap();
+    assert!(
+        doc.contains(r#"XE "目录""#) || doc.contains("XE &quot;目录&quot;"),
+        "{:?}",
+        rep.structure
+    );
+    assert_eq!(first_code(&after), r#"TOC \o "1-1" \h \z"#);
+    assert_eq!(failed(&before, &after), (vec![], vec![]));
+}
+
+#[test]
+fn neutral_codes_follow_the_asked_depth_and_leave_real_styles_alone() {
+    let before = with_code(r#"TOC \h \z \t "标题 1,1,标题 2,2,标题 3,3""#);
+    let spec =
+        Spec::from_json(r#"{ "name": "目录", "structure": { "toc": { "depth": 2 } } }"#).unwrap();
+    let mut pkg = before.clone();
+    format::apply_with_plan(&mut pkg, &spec, &Plan::default()).unwrap();
+    let after = read(pkg);
+    assert_eq!(first_code(&after), r#"TOC \h \z \o "1-2""#);
+    let (p, c) = verify::verify_all(&before, &after, &spec, &Plan::default()).unwrap();
+    assert!(p.is_empty() && c.iter().all(|c| c.ok), "{p:?} {c:?}");
+
+    // 文档里真有个样式叫「标题 1」：不是中文版的内置名，不动
+    let mut own = with_code(r#"TOC \h \z \t "标题 1,1""#);
+    edit(
+        &mut own,
+        "word/styles.xml",
+        &[(
+            "</w:styles>",
+            r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="own1"><w:name w:val="标题 1"/></w:style></w:styles>"#,
+        )],
+    );
+    let own = read(own);
+    let (after, rep) = run(&own);
+    assert_eq!(first_code(&after), r#"TOC \h \z \t "标题 1,1""#);
+    assert!(!rep.structure.unwrap().toc.unwrap().headings_neutral);
+    assert_eq!(failed(&own, &after), (vec![], vec![]));
+
+    // 没有中文名的代码一个字不变
+    let plain = with_code(r#"TOC \o "1-2" \h \z \t "目录索引标题,1""#);
+    assert_eq!(first_code(&run(&plain).0), first_code(&plain));
+}
+
 // ---------- 借 Word ----------
 
 /// 借 Word 更新目录要交的副本：去掉「打开时更新域」（`word_update` 也这样做）
@@ -540,12 +708,11 @@ fn word_agrees_with_toc_entries() {
         };
         let word = saved.updated.unwrap();
         std::fs::write(keep.join(format!("{short}-word.docx")), &word).unwrap();
-        let (mut a, mut b) = (
+        let (a, mut b) = (
             toc_entries(&Package::read(&ours).unwrap()),
             toc_entries(&Package::read(&word).unwrap()),
         );
-        // 不怪引擎的两处，先拿掉、照实打出来：
-        // - 标题里没有字（只放了文本框、占位的域）：Word 照样列一条空的，引擎不列
+        // 不怪引擎的一处，先拿掉、照实打出来：标题里没有字（只放了文本框、占位的域）：Word 照样列一条空的，引擎不列
         let empty: usize = b
             .iter_mut()
             .map(|l| {
@@ -554,24 +721,8 @@ fn word_agrees_with_toc_entries() {
                 n - l.len()
             })
             .sum();
-        // - `\t "标题 1,1"`：中文版 Word 认「标题 1」是 heading 1（引擎照它），本机 Word 是英文界面、不认
-        let main = Package::read(&ours)
-            .unwrap()
-            .get_str("word/document.xml")
-            .unwrap();
-        let localized = main.contains("\\t &quot;标题") || main.contains("\\t \"标题");
-        let mut dropped = 0;
-        if localized {
-            for (x, y) in a.iter_mut().zip(&b) {
-                let n = x.len();
-                x.retain(|e| y.contains(e));
-                dropped += n - x.len();
-            }
-        }
-        if empty + dropped > 0 {
-            println!(
-                "  {name}：Word 多列的空标题 {empty} 条；英文界面不认「标题 N」少列 {dropped} 条"
-            );
+        if empty > 0 {
+            println!("  {name}：Word 多列的空标题 {empty} 条");
         }
         let st = out.report.structure.as_ref().unwrap();
         let numbered: usize = st

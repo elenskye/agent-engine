@@ -107,7 +107,7 @@ mod on_samples {
     fn opts() -> Options {
         Options {
             media: samples::neutral_media(),
-            template: None,
+            ..Options::default()
         }
     }
 
@@ -262,6 +262,7 @@ mod on_samples {
             &Options {
                 media: samples::neutral_media(),
                 template: Some(template.clone()),
+                ..Options::default()
             },
         )
         .unwrap();
@@ -308,6 +309,7 @@ mod on_samples {
             &Options {
                 media: samples::neutral_media(),
                 template: Some(samples::build_polish().write().unwrap()),
+                ..Options::default()
             },
         )
         .unwrap();
@@ -333,7 +335,7 @@ fn wrong_documents_are_refused() {
             &doc,
             &Options {
                 media,
-                template: None,
+                ..Options::default()
             },
         )
         .unwrap_err()
@@ -474,7 +476,7 @@ fn wrong_documents_are_refused() {
         &bad_size,
         &Options {
             media: BTreeMap::from([("p".into(), png())]),
-            template: None,
+            ..Options::default()
         },
     )
     .unwrap_err();
@@ -526,6 +528,7 @@ fn not_a_template() {
         &Options {
             media: BTreeMap::new(),
             template: Some(b"plain text".to_vec()),
+            ..Options::default()
         },
     )
     .unwrap_err();

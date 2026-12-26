@@ -137,6 +137,7 @@ fn word_opens_what_we_make() {
             &Options {
                 media: media.clone(),
                 template,
+                ..Options::default()
             },
         )
         .unwrap()

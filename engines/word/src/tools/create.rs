@@ -10,6 +10,7 @@ use super::{DOCX_MIME, file_name, paper, tool_error};
 use crate::Error;
 use crate::create::{self, Created};
 use crate::error::json_why;
+use crate::lang::Lang;
 use crate::neutral::{self, Block, Doc, Inline, Look};
 
 fn bad_doc(why: impl Into<String>) -> ToolError {
@@ -69,6 +70,10 @@ pub(super) fn word_create(
 ) -> Result<Output, ToolError> {
     let given = |k: &str| args.get(k).filter(|v| !v.is_null());
     let mut warnings = Vec::new();
+    let lang = match args["lang"].as_str() {
+        Some("en") => Lang::En,
+        _ => Lang::Zh,
+    };
     let mut doc = match (args["markdown"].as_str(), given("doc")) {
         (Some(_), Some(_)) => return Err(bad_doc("markdown 和 doc 只给一样")),
         (None, None) => return Err(bad_doc("要给 markdown 或 doc")),
@@ -82,7 +87,7 @@ pub(super) fn word_create(
                         .collect()
                 })
                 .unwrap_or_default();
-            let (doc, notes) = neutral::from_markdown_noted(md, &sources);
+            let (doc, notes) = neutral::from_markdown_in(md, &sources, lang);
             warnings = notes;
             doc
         }
@@ -123,9 +128,16 @@ pub(super) fn word_create(
         None => None,
     };
     ctx.cancel.check()?;
-    let mut created: Created =
-        create::docx_cancellable(&doc, &create::Options { media, template }, ctx.cancel)
-            .map_err(tool_error)?;
+    let mut created: Created = create::docx_cancellable(
+        &doc,
+        &create::Options {
+            media,
+            template,
+            lang,
+        },
+        ctx.cancel,
+    )
+    .map_err(tool_error)?;
     // 图片的提醒和没写成的公式分开说，data.warnings 里都有
     let formulas = warnings.len();
     warnings.append(&mut created.warnings);

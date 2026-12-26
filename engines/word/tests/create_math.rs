@@ -389,6 +389,7 @@ fn with_a_template() {
         &Options {
             media: std::collections::BTreeMap::new(),
             template: Some(tpl),
+            ..Default::default()
         },
     )
     .unwrap();

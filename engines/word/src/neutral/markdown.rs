@@ -25,6 +25,7 @@ use std::ops::Range;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::{Block, Doc, Inline, ListItem, Row};
+use crate::lang::Lang;
 
 /// Markdown（模型的回复）→ 中性文档；`sources` 是文末「出处」里的几条（空的就不加这一节）。
 /// 写不成 Word 公式的几处留成字；要知道是哪几处用 [`from_markdown_noted`]。
@@ -34,6 +35,11 @@ pub fn from_markdown(md: &str, sources: &[String]) -> Doc {
 
 /// 同 [`from_markdown`]，另交提醒：哪几处公式没写成 Word 公式、为什么（一条一句）
 pub fn from_markdown_noted(md: &str, sources: &[String]) -> (Doc, Vec<String>) {
+    from_markdown_in(md, sources, Lang::Zh)
+}
+
+/// 同 [`from_markdown_noted`]，自己添的字（「出处」、图片留成的「[图：说明]」）用 `lang`；提醒照旧中文
+pub fn from_markdown_in(md: &str, sources: &[String], lang: Lang) -> (Doc, Vec<String>) {
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -45,6 +51,7 @@ pub fn from_markdown_noted(md: &str, sources: &[String]) -> (Doc, Vec<String>) {
         ev: events,
         spans,
         md,
+        lang,
         i: 0,
         defs: HashMap::new(),
         in_note: false,
@@ -74,7 +81,7 @@ pub fn from_markdown_noted(md: &str, sources: &[String]) -> (Doc, Vec<String>) {
     if !sources.is_empty() {
         blocks.push(Block::Heading {
             level: 1,
-            inlines: vec![Inline::text("出处")],
+            inlines: vec![Inline::text(lang.sources())],
             bookmark: None,
         });
         for s in sources {
@@ -244,6 +251,7 @@ struct P<'a> {
     /// 每个事件在原文里的位置
     spans: Vec<Range<usize>>,
     md: &'a str,
+    lang: Lang,
     i: usize,
     /// 脚注的注文（按标签）
     defs: HashMap<String, Vec<Inline>>,
@@ -788,11 +796,7 @@ impl<'a> P<'a> {
                 self.inline_into(&mut inner, Marks::default());
                 let alt = super::plain(&inner);
                 let alt = alt.trim();
-                let shown = if alt.is_empty() {
-                    "[图]".to_string()
-                } else {
-                    format!("[图：{alt}]")
-                };
+                let shown = self.lang.image_note(alt);
                 push_text(out, &shown, m);
             }
             Event::Start(Tag::Superscript | Tag::Subscript) => self.inline_into(out, m),

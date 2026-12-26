@@ -187,6 +187,9 @@ pub fn markdown(rep: Option<&Report>, problems: &[Problem], checks: &[Check]) ->
                 if t.converted {
                     s.push_str("- 原来是简单域的目录，换成了 Word 平常写的复杂域\n");
                 }
+                if t.headings_neutral {
+                    s.push_str("- 目录域里的「标题 1」这类中文样式名（英文界面的 Word 不认）换成了哪种界面都认的写法\n");
+                }
                 if t.section_breaks > 0 {
                     s.push_str(&format!(
                         "- 目录中间的分节符 {} 个：放回链到同一个标题的那一条\n",

@@ -42,6 +42,7 @@ pub mod fill;
 pub mod find;
 pub mod format;
 pub mod images;
+pub mod lang;
 pub mod legacy;
 pub mod math;
 pub mod neutral;

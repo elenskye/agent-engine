@@ -45,7 +45,7 @@ fn samples_count_like_word() {
         &doc,
         &Options {
             media: samples::neutral_media(),
-            template: None,
+            ..Default::default()
         },
     )
     .unwrap();

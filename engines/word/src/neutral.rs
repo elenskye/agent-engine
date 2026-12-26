@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 mod markdown;
 
-pub use markdown::{from_markdown, from_markdown_noted};
+pub use markdown::{from_markdown, from_markdown_in, from_markdown_noted};
 
 fn is_false(b: &bool) -> bool {
     !*b

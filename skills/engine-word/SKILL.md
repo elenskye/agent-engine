@@ -14,7 +14,7 @@ description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、
 | 找一个词、一句话在第几段 | `word_find` | `file`、`query` |
 | 公式读成 LaTeX（带编号） | `word_math` | `file` |
 | 写公式：加独立公式（可带编号）、段里插行内公式、换、删、改编号 | `word_math_edit` | `file`、`ops`：`insert`（`para`、`starts_with`、`latex`，可加 `number`；行内加 `display: false`、`after`）、`replace` / `delete` / `number`（`math`、`was`…） |
-| 从 Markdown 写一份新的 .docx（`$…$`、`$$…$$` 写成真公式） | `word_create` | `markdown`、`title`、`name`（文件名） |
+| 从 Markdown 写一份新的 .docx（`$…$`、`$$…$$` 写成真公式） | `word_create` | `markdown`、`title`、`name`（文件名）；英文文档加 `lang: "en"`（目录标题这几个字写成英文） |
 | 改几段的字（只改不同的字，格式、图片、引文、批注原样）；要留痕写成修订 | `word_edit` | `file`、`edits`：每处 `para`（段落编号）、`starts_with`（这段开头几个字，照读出来的写）、`text`（新文字）；`track: true` 写成修订 |
 | 加批注、回复、标已解决、删批注 | `word_comment` | `file`、`ops`：`add`（`para`、`starts_with`、`text`，可加 `quote`）、`reply` / `resolve` / `delete`（`comment`：批注几） |
 | 接受、拒绝修订（只动修订，批注留着；「全部接受」写 `all: accept`） | `word_revise` | `file`、`accept` / `reject`（修订编号）、`all`（`accept` 或 `reject`，可配 `only_author`、`paras`） |

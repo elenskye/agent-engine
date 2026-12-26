@@ -218,7 +218,7 @@ fn a_photo_goes_in_without_its_location() {
         &pictures(&["gps.jpg", "photo.png"]),
         &Options {
             media: media().clone(),
-            template: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -413,7 +413,7 @@ fn what_cannot_be_converted_is_named() {
         &pictures(&["a/图.emf"]),
         &Options {
             media: m,
-            template: None,
+            ..Default::default()
         },
     )
     .unwrap_err();
@@ -483,7 +483,7 @@ fn create_takes_every_format_wherever_a_picture_can_be() {
         &doc,
         &Options {
             media: media().clone(),
-            template: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -656,7 +656,7 @@ fn files_for_real_word() {
         &made,
         &Options {
             media: m.clone(),
-            template: None,
+            ..Default::default()
         },
     )
     .unwrap();

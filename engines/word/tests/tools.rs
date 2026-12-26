@@ -318,6 +318,22 @@ fn create_hands_back_a_file_that_reads_back() {
 }
 
 #[test]
+fn create_writes_its_own_words_in_english() {
+    let args = |lang: &str| json!({ "markdown": "# One\n\ntext", "sources": ["[1] A"], "look": { "toc": true }, "lang": lang });
+    let text = |out: Output| match &out.attachments[0].content {
+        engine_core::call::AttachmentContent::Bytes(b) => {
+            engine_word::Document::open(b).unwrap().text().unwrap()
+        }
+        _ => panic!("附件应是字节"),
+    };
+    let en = text(call("word_create", args("en")).unwrap());
+    assert!(en.contains("Contents") && en.contains("Sources"), "{en}");
+    let zh = text(call("word_create", args("zh")).unwrap());
+    assert!(zh.contains("目录") && zh.contains("出处"), "{zh}");
+    assert!(call("word_create", args("fr")).is_err());
+}
+
+#[test]
 fn create_reports_what_is_wrong() {
     let err = |args: Value| call("word_create", args).unwrap_err();
     let e = err(json!({ "markdown": "a", "doc": { "blocks": [] } }));

@@ -24,6 +24,7 @@ use engine_image::sniff::Format;
 use roxmltree::Node;
 use serde::Serialize;
 
+use crate::lang::Lang;
 use crate::math::{self, edit as math_edit, omml_write};
 use crate::neutral::{self, Align, Block, Doc, Inline, ListItem, Look};
 use crate::package::{Package, relationships};
@@ -72,6 +73,8 @@ pub struct Options {
     pub media: BTreeMap<String, Vec<u8>>,
     /// 模板 .docx：用它的样式、编号、主题、页面和页眉页脚
     pub template: Option<Vec<u8>>,
+    /// 引擎自己写的字（默认的目录标题、没有标题时目录里的一句、图片的名字）用中文还是英文；默认中文
+    pub lang: Lang,
 }
 
 /// 生成的结果
@@ -959,6 +962,7 @@ struct WantPicture {
 
 struct Writer<'a> {
     look: &'a Look,
+    lang: Lang,
     pal: Palette,
     ids: Ids,
     media: &'a BTreeMap<String, Vec<u8>>,
@@ -1343,8 +1347,9 @@ impl<'a> Writer<'a> {
         let descr = alt
             .map(|a| format!(r#" descr="{}""#, escape_attr(&clean(a))))
             .unwrap_or_default();
+        let name = self.lang.picture();
         Ok(format!(
-            r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{n}" name="图片 {n}"{descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{n}" name="图片 {n}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>{blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+            r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{n}" name="{name} {n}"{descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{n}" name="{name} {n}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>{blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
         ))
     }
 
@@ -1410,7 +1415,7 @@ impl<'a> Writer<'a> {
     /// 目录：目录标题 + 目录域，域的结果先写好各标题（跳到标题的书签）
     fn toc(&mut self, title: Option<&str>) -> String {
         let mut out = String::new();
-        let t = clean(title.unwrap_or("目录"));
+        let t = clean(title.unwrap_or(self.lang.contents()));
         out.push_str(&self.para(
             K::TocHeading,
             PPr::default(),
@@ -1421,7 +1426,7 @@ impl<'a> Writer<'a> {
         let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
         let entries = self.toc_entries.clone();
         if entries.is_empty() {
-            let text = "（没有标题；在 Word 里更新域后显示目录）";
+            let text = self.lang.no_headings();
             let inner = format!("{begin}{}{end}", run(text, ""));
             out.push_str(&self.para(K::Toc(1), PPr::default(), &inner, Self::wanted(text)));
             return out;
@@ -1815,6 +1820,7 @@ pub fn docx_cancellable(doc: &Doc, opts: &Options, cancel: &Cancel) -> Result<Cr
 
     let mut w = Writer {
         look,
+        lang: opts.lang,
         pal,
         ids,
         media: &opts.media,

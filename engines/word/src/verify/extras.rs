@@ -544,6 +544,109 @@ fn push(out: &mut Vec<Check>, item: &str, problem: Option<String>, good: String)
     });
 }
 
+/// 样式名是「标题 N」的 N
+fn chinese(name: &str) -> Option<u8> {
+    let bare: String = name.chars().filter(|c| !c.is_whitespace()).collect();
+    match bare.strip_prefix("标题")?.as_bytes() {
+        [d @ b'1'..=b'9'] => Some(d - b'0'),
+        _ => None,
+    }
+}
+
+/// 域代码里 `\t` 的那几对，照写的先后：(样式名, 收成第几级)
+fn code_styles(code: &str) -> Vec<(String, u8)> {
+    let mut quoted = code.split('"');
+    while let Some(plain) = quoted.next() {
+        let inside = quoted.next().unwrap_or("");
+        if plain.trim_end().ends_with("\\t") {
+            let mut parts = inside.split([',', ';', '，']);
+            let mut out = Vec::new();
+            while let (Some(name), Some(level)) = (parts.next(), parts.next()) {
+                if let Ok(l) = level.trim().parse() {
+                    out.push((name.trim().to_string(), l));
+                }
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+/// 带「标题 N」的域代码换了写法，收的还是那些吗：逐级看内置标题、别的样式、大纲级别、别的开关，
+/// 剩下的「标题 N」都要有一对同级的英文名。`depth` 是规范写的级数。不对的交回说明
+fn neutral_problem(
+    before: &str,
+    after: &str,
+    depth: Option<u8>,
+    literal: &BTreeSet<u8>,
+) -> Option<String> {
+    let (old, new) = (toc::rule_of(before), toc::rule_of(after));
+    let (sb, sa) = (code_styles(before), code_styles(after));
+    let english = |n: &str| {
+        n.to_lowercase()
+            .strip_prefix("heading ")
+            .and_then(|d| d.trim().parse::<u8>().ok())
+    };
+    let depth = depth.filter(|d| toc::depth_of(before) != Some(*d));
+    for n in 1..=9u8 {
+        // 写在 `\t` 里、收成别的级的（英文名写的照自己级别的也算）照写的；别的照范围
+        let named = sb.iter().find(|(s, l)| {
+            chinese(s).or(english(s)) == Some(n)
+                && (*l != n || english(s).is_some() || literal.contains(&n))
+        });
+        let want = match (named, depth) {
+            (Some((_, l)), _) => Some(*l),
+            (None, Some(d)) => (n <= d).then_some(n),
+            (None, None) => old.level(&format!("heading {n}"), None),
+        };
+        let got = new.level(&format!("heading {n}"), None);
+        if got != want {
+            let say = |l: Option<u8>| l.map_or("不收".into(), |l| format!("收成第 {l} 级"));
+            return Some(format!("{n} 级标题{}的（实际{}）", say(want), say(got)));
+        }
+        let want = match depth {
+            Some(d) => (old.outline && n <= d).then_some(n),
+            None => old.level("\u{0}", Some(n)),
+        };
+        if new.level("\u{0}", Some(n)) != want {
+            return Some(format!("大纲级别 {n} 照原来收或不收的"));
+        }
+        if !literal.contains(&n)
+            && sa.iter().any(|(s, l)| {
+                chinese(s) == Some(n) && !sa.iter().any(|(e, m)| english(e) == Some(n) && m == l)
+            })
+        {
+            return Some(format!("「标题 {n}」另有英文名 heading {n} 的"));
+        }
+    }
+    let own = |list: &[(String, u8)]| -> Vec<(String, u8)> {
+        list.iter()
+            .filter(|(s, _)| chinese(s).or(english(s)).is_none())
+            .cloned()
+            .collect()
+    };
+    if own(&sb) != own(&sa) {
+        return Some("别的样式照原来的".into());
+    }
+    // `\o`、`\t` 以外的开关
+    let rest = |code: &str| -> Vec<String> {
+        let mut words = Vec::new();
+        for (i, part) in code.split('"').enumerate() {
+            if i % 2 == 0 {
+                words.extend(part.split_whitespace().map(String::from));
+            } else if !matches!(words.last().map(String::as_str), Some("\\t" | "\\o")) {
+                words.push(format!("\"{part}\""));
+            }
+        }
+        // `\o 1-3` 不加引号也行
+        words.retain(|w| {
+            w != "\\t" && w != "\\o" && !matches!(w.as_bytes(), [b'1'..=b'9', b'-', b'1'..=b'9'])
+        });
+        words
+    };
+    (rest(before) != rest(after)).then(|| "别的开关照原来的".into())
+}
+
 fn toc_checks(
     before: &Package,
     after: &Package,
@@ -586,6 +689,8 @@ fn toc_checks(
         })
         .collect();
 
+    // 文档里真有样式叫「标题 N」的，不是中文版 Word 的内置名
+    let literal: BTreeSet<u8> = names.values().filter_map(|n| chinese(n)).collect();
     for (k, (b, a)) in ex.tocs().into_iter().enumerate() {
         // 第一个目录的几项照原来的名字，第二个起加上第几个
         let name = |item: &str| {
@@ -646,7 +751,28 @@ fn toc_checks(
         );
 
         // 域代码：新生成的收 1–N 级、带链接；更新的照原来的（规范改了级数就只改 \o）
+        let localized = b.is_some_and(|b| {
+            code_styles(&b.code).iter().any(|(s, l)| {
+                // 已经有同级英文名的不用换，域代码该一字不变
+                chinese(s).is_some_and(|n| {
+                    !literal.contains(&n)
+                        && !code_styles(&b.code)
+                            .iter()
+                            .any(|(e, m)| e.to_lowercase() == format!("heading {n}") && m == l)
+                })
+            })
+        });
         let (code_ok, want_code) = match b {
+            Some(b) if localized => {
+                let why = neutral_problem(&b.code, &a.code, tb.depth, &literal);
+                let ok = why.is_none();
+                (
+                    ok,
+                    why.unwrap_or_else(|| {
+                        format!("「{}」，标题样式用哪种界面都认的写法", norm(&a.code))
+                    }),
+                )
+            }
             None => {
                 let d = tb.depth.unwrap_or(toc::DEFAULT_DEPTH);
                 (

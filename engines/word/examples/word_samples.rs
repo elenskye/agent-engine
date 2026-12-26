@@ -70,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let opts = engine_word::create::Options {
             media: media.clone(),
             template,
+            ..Default::default()
         };
         engine_word::create::docx(&d, &opts)
     };

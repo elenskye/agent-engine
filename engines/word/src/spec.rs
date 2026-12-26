@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::Lang;
 use crate::{Error, Result};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -434,6 +435,9 @@ pub struct TocBuild {
     pub depth: Option<u8>,
     /// 新生成目录时加在前面的标题（用「TOC Heading」样式，不进目录）。不写是「目  录」，写空字符串就不加
     pub title: Option<String>,
+    /// 没写 `title` 时默认的标题用中文（「目  录」，不写就是它）还是英文（「Contents」）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<Lang>,
 }
 
 /// 新生成目录时默认的标题
@@ -442,7 +446,10 @@ pub const TOC_TITLE: &str = "目  录";
 impl TocBuild {
     pub fn title(&self) -> Option<&str> {
         match self.title.as_deref() {
-            None => Some(TOC_TITLE),
+            None => Some(match self.lang.unwrap_or_default() {
+                Lang::Zh => TOC_TITLE,
+                Lang::En => Lang::En.contents(),
+            }),
             Some(t) if t.trim().is_empty() => None,
             Some(t) => Some(t),
         }
