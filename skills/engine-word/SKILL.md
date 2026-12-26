@@ -46,7 +46,7 @@ description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、
   | 题注、书签、超链接 N | `word_outline` | `para`、`bookmark`、`link` |
 
 - 用户说的「表 2」「图 4」「式 (3.2)」是题注号、编号，不是引擎的「表格 2」「图片 4」「公式 2」（前面有没题注的表、套着的表、行内公式时两个数不一样）：先在 `word_outline`（公式在 `word_math`）里按表题、图题、编号找到对应的「X N」；`word_table`、`word_image` 再写上 `was`（表题、图题开头），对不上会拒绝并说现在是什么。
-- 改正文以外的地方：`word_edit`、`word_table`（`create`）、`word_image`（`insert`）、`word_ref`、`word_comment`（`add`，页眉页脚里 Word 不收批注）的每一处可加 `in`（`footnote`、`endnote`、`header`、`footer`），脚注尾注写 `note`（第几条），页眉页脚写 `section`、`kind`，这时 `para` 是那一条自己的第几段；文本框里的段照读到的段号写就行。已有的表格、图片、超链接在哪都用 `word_outline` 列的号。几节共用的页眉改一次几节都变，结果里会提醒，先问用户。
+- 改正文以外的地方：`word_edit`、`word_table`（`create`）、`word_image`（`insert`）、`word_ref`、`word_comment`（`add`，页眉页脚里 Word 不收批注）的每一处可加 `in`（`footnote`、`endnote`、`header`、`footer`），脚注尾注写 `note`（第几条），页眉页脚写 `section`、`kind`，这时 `para` 是那一条自己的第几段；文本框里的段照读到的段号写就行（`word_edit` 除外，它不改文本框里的字）。已有的表格、图片、超链接在哪都用 `word_outline` 列的号。几节共用的页眉改一次几节都变，结果里会提醒，先问用户。
 - 写工具的 `ops` 每项只写这种 op 用得上的字段：多写的、写错名字的报 `bad_args`，照错误里说的写法改。
 - 想把某一段居中、改字体颜色这类「只改这一段」的格式，没有工具能做：请用户在 Word 里改，或给它换一个样式（`word_edit` 能把段改成标题、列表）；`word_style` 改的是整个样式（所有用这个样式的段），设固定行距会裁掉段里的图时会在「注意」里说哪几段，要转告用户，`word_format` 是整套规范。
 - 段落编号从 1 起，按文档顺序，表格格子、文本框里的段落也编。改之前先 `word_read` 那几段，照读到的编号和开头几个字写 `edits`；文档改过以后编号要重读。

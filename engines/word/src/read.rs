@@ -2174,6 +2174,8 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
                 .collect::<Vec<_>>()
                 .join("、")
         )),
+        // 别的写工具能改文本框，只有换字不行
+        Some("文本框") => m.push("字不能用 word_edit 改：文本框".into()),
         Some(why) => m.push(format!("不能改：{why}")),
         None => {}
     }

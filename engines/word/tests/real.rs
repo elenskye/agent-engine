@@ -2932,7 +2932,12 @@ fn real_places() {
         let mut seen: Vec<Container> = Vec::new();
         let mut last_box = 0;
         for p in r.notes.iter().chain(&r.headers).chain(&r.paras) {
-            if p.copy || p.fixed.is_some() || p.plain.trim().is_empty() {
+            // 文本框、页脚的页码段标着「不能改」（换字），这几件工具能做
+            let able = match p.fixed {
+                None => true,
+                Some(f) => f == "文本框" || matches!(p.container, Container::Footer { .. }),
+            };
+            if p.copy || !able || p.plain.trim().is_empty() {
                 continue;
             }
             let kind = |k: &engine_word::read::HeaderKind| json!(k);
@@ -2977,6 +2982,7 @@ fn real_places() {
                 .collect()
         };
         let was = words(&doc);
+        let t = std::time::Instant::now();
         for (name, place, label) in &at {
             *spots.entry(name).or_default() += 1;
             let op = |more: Value| -> Value {
@@ -3044,6 +3050,7 @@ fn real_places() {
                 }
             }
         }
+        println!("{rel}：{} 处，{} ms", at.len(), t.elapsed().as_millis());
     }
     println!("{docs} 份；挑的地方 {spots:?}\n做了 {done:?}\n没做 {said:?}");
     for b in &bad {
