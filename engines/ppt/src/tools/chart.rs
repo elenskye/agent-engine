@@ -13,6 +13,16 @@ pub(super) fn run(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let file = args["file"].as_str().unwrap_or_default();
+    for (i, item) in args["edits"].as_array().into_iter().flatten().enumerate() {
+        engine_excel::chart::part::check_open(&item["chart"]).map_err(|e| {
+            ToolError::new(
+                "bad_args",
+                format!("edits[{i}]：{e}"),
+                "照参数说明改参数后重试。",
+                true,
+            )
+        })?;
+    }
     let spec: ChartEdits = serde_json::from_value(json!({"edits": args["edits"]}))
         .map_err(|_| ToolError::of("bad_args"))?;
     let bytes = super::read_file(limits, ctx, file)?;

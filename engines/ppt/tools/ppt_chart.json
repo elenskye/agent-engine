@@ -3,7 +3,7 @@
   "title": "加和改图表",
   "summary": "在演示文稿里加原生图表，改数据、图型和样子",
   "description": "加、改、换 .pptx 原生图表（含组合图），可编辑数据。挪、删图表用 ppt_object。",
-  "details": "图表是原生的：部件、缓存和内嵌工作簿从同一份数据出，三处一致。原来没有内嵌工作簿的图，改数据时补一份。缓存和工作簿不一致的图，读出来的是画面上看到的（缓存），改数据后两处都是新的。外链数据的图、新式图表（瀑布、树状、直方这些）只读，改它拒绝。复制页时图表和工作簿各复制一份，改副本不动原页。换图型：column、bar、line、area、pie 之间互换，scatter 只和 scatter 换，组合图不能直接换成饼图。 set_data 检查其他图表的标题、隐藏系列、标签、误差线等引用；范围无法确定时也拒绝，可用 replace 整张重做，会换成仅含新数据的工作簿。缓存展开前按转义后大小估算图表 XML，超过 64 MiB 报 too_large。",
+  "details": "图表是原生的：部件、缓存和内嵌工作簿从同一份数据出，三处一致。原来没有内嵌工作簿的图，改数据时补一份。缓存和工作簿不一致的图，读出来的是画面上看到的（缓存），改数据后两处都是新的。外链数据的图只读，改它拒绝。新式图表（waterfall、funnel、sunburst、treemap、histogram、pareto、box_whisker）能新建，要 PowerPoint 2016 以后才看得到，老版本里是一块灰底；已有的只读，要改就删掉重建；series 不收 type、secondary，图例没有 top_right，标签位置只有瀑布图能设 outside_end，旭日图、树状图没有坐标轴，漏斗图只有分类轴；瀑布图用 subtotals 标小计，直方图、一列原始数的排列图用 binning 分箱，箱线图的画法在 series 的 box_whisker。复制页时图表和工作簿各复制一份，改副本不动原页。换图型：column、bar、line、area、pie 之间互换，scatter 只和 scatter 换，组合图不能直接换成饼图。 set_data 检查其他图表的标题、隐藏系列、标签、误差线等引用；范围无法确定时也拒绝，可用 replace 整张重做，会换成仅含新数据的工作簿。缓存展开前按转义后大小估算图表 XML，超过 64 MiB 报 too_large。",
   "params": {
     "type": "object",
     "properties": {
@@ -18,14 +18,14 @@
           "properties": {
             "action": {
               "type": "string",
-              "description": "add 新建；edit 改样子；set_data 换数据；replace 重做",
+              "description": "replace 整张重做",
               "enum": [
                 "add",
                 "edit",
                 "set_data",
                 "replace"
               ],
-              "details": "add：page、chart（要有 type 和 data）和位置。edit：只改 chart 里写了的几样，没写的不动；不收 data。set_data：只收 chart.data，是改完以后的整份；系列先按名字对上：名字唯一的直接对，两边有一样多个同名的照先后一一对；剩下的两边各只有一个时当改名沿用，再多就都算新系列、用主题色、走主轴；标题、图例、坐标轴不动，走次轴的系列都没了时次轴跟着去掉。replace：按 chart 重做（要有 type 和 data），旧的样式不留，位置、层叠、名字不写就沿用。又改样子又改数据，写成两条。"
+              "details": "add 新建；edit 改样子；set_data 换数据；replace 重做。add：page、chart（要有 type 和 data）和位置。edit：只改 chart 里写了的几样，没写的不动；不收 data。set_data：只收 chart.data，是改完以后的整份；系列先按名字对上：名字唯一的直接对，两边有一样多个同名的照先后一一对；剩下的两边各只有一个时当改名沿用，再多就都算新系列、用主题色、走主轴；标题、图例、坐标轴不动，走次轴的系列都没了时次轴跟着去掉。replace：按 chart 重做（要有 type 和 data），旧的样式不留，位置、层叠、名字不写就沿用。又改样子又改数据，写成两条。"
             },
             "page": {
               "type": "integer",
@@ -70,16 +70,22 @@
               "properties": {
                 "type": {
                   "type": "string",
-                  "description": "column 竖柱、bar 横条",
                   "enum": [
                     "column",
                     "bar",
                     "line",
                     "area",
                     "pie",
-                    "scatter"
+                    "scatter",
+                    "waterfall",
+                    "funnel",
+                    "sunburst",
+                    "treemap",
+                    "histogram",
+                    "pareto",
+                    "box_whisker"
                   ],
-                  "details": "column 竖柱、bar 横条、line 折线、area 面积、pie 饼、scatter 散点。新建必填。组合图写主要的类型，别的系列在 series 里另设：column、line、area 任意搭配；bar 只和 bar；饼图、散点图不能组合。"
+                  "details": "column 竖柱、bar 横条、line 折线、area 面积、pie 饼、scatter 散点。新建必填。组合图写主要的类型，别的系列在 series 里另设：column、line、area 任意搭配；bar 只和 bar；饼图、散点图不能组合。waterfall 瀑布、funnel 漏斗、sunburst 旭日、treemap 树状、histogram 直方、pareto 排列、box_whisker 箱线：不能组合。"
                 },
                 "data": {
                   "type": "array",
@@ -90,7 +96,7 @@
                     }
                   },
                   "description": "首行系列名，首列分类或 x；数用字符串，缺值写空串",
-                  "details": "新建必填；改数据（set_data）时给的是改完以后的整份。第一行第一格留空或写分类的名字。散点图首列是 x，要全是数。数字写 1234.5，不带千分位和单位（单位写进轴标题，样子写 number_format）。空字符串是缺值，不当 0。饼图只能有一个系列。最多 500 行、64 列。"
+                  "details": "新建必填；改数据（set_data）时给的是改完以后的整份。第一行第一格留空或写分类的名字。散点图首列是 x，要全是数。数字写 1234.5，不带千分位和单位（单位写进轴标题，样子写 number_format）。空字符串是缺值，不当 0。饼图只能有一个系列。最多 500 行、64 列。waterfall、funnel：一列分类加一列数；sunburst、treemap：几列分类（上级在左，重复的可以空着）加最后一列非负的权重；histogram：一列原始数；pareto：一列原始数，或分类加数；box_whisker：每列一组数，第一列可以是分类。"
                 },
                 "title": {
                   "type": "string",
@@ -134,8 +140,7 @@
                       "axis"
                     ]
                   },
-                  "description": "每根轴一条",
-                  "details": "坐标轴，每根一条；同一根写两条拒绝；没写的轴不动。饼图没有坐标轴。"
+                  "details": "每根轴一条，同一根写两条拒绝；没写的轴不动。饼图没有坐标轴。"
                 },
                 "series": {
                   "type": "array",
@@ -148,13 +153,13 @@
                       },
                       "type": {
                         "type": "string",
-                        "description": "组合图用",
                         "enum": [
                           "column",
                           "bar",
                           "line",
                           "area"
-                        ]
+                        ],
+                        "details": "组合图用。"
                       },
                       "secondary": {
                         "type": "boolean",
@@ -164,14 +169,18 @@
                         "type": "string",
                         "description": "主题色（accent1 等）或 #RRGGBB",
                         "details": "主题色名：accent1–6、text1、text2、bg1、bg2。优先用主题色，换模板会跟着变。空字符串恢复默认。饼图不能设（每块一种颜色）。"
+                      },
+                      "box_whisker": {
+                        "type": "object",
+                        "description": "箱线图：mean_line、mean_marker、inner_points、outliers、quartile",
+                        "details": "写了的才改。mean_line 平均值连线、mean_marker 平均值标记（新建默认有）、inner_points 箱须之间的点、outliers 离群点（新建默认有）写 true 或 false；quartile 四分位数含不含中位数，写 inclusive 或 exclusive（新建默认）。"
                       }
                     },
                     "required": [
                       "name"
                     ]
                   },
-                  "description": "单独设置的系列",
-                  "details": "不写的系列按顺序用主题的 accent1–6。新建最多 64 条。"
+                  "details": "单独设置的系列。不写的系列按顺序用主题的 accent1–6。新建最多 64 条。"
                 },
                 "labels": {
                   "type": "array",
@@ -212,12 +221,25 @@
                       },
                       "number_format": {
                         "type": "string",
-                        "description": "如 #,##0、0%"
+                        "details": "如 #,##0、0%。"
                       }
                     }
                   },
                   "description": "整图一条，个别系列可另写；show 空数组关闭",
                   "details": "整张图那条不写 series。"
+                },
+                "subtotals": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "瀑布图第几个点是小计",
+                  "details": "从 1 数；[] 清掉。"
+                },
+                "binning": {
+                  "type": "object",
+                  "description": "分箱：size、count、auto 选一；另有 closed、underflow、overflow",
+                  "details": "直方图、一列原始数的排列图用。size 每箱多宽（大于 0），count 分几箱，auto 写 true 改回自动；closed 区间哪边闭，left 或 right（默认）；underflow 不大于它的归一箱，overflow 大于它的归一箱，写数或 auto。"
                 }
               },
               "description": "add、replace 必须有 type 和 data；edit 不收 data",
@@ -230,18 +252,17 @@
             "chart"
           ]
         },
-        "description": "几处改动，一起过或一起不过",
-        "details": "1 到 50 处。"
+        "details": "几处改动，一起过或一起不过。1 到 50 处。"
       },
       "name": {
         "type": "string",
-        "description": "交回的文件名",
-        "details": "不带目录；没写 .pptx 会补上。"
+        "details": "交回的文件名。不带目录；没写 .pptx 会补上。"
       },
       "check_only": {
         "type": "boolean",
-        "description": "只预览：照样生成并核对，不交文件",
-        "default": false
+        "description": "只预览",
+        "default": false,
+        "details": "照样生成并核对，不交文件。"
       }
     },
     "required": [
@@ -374,7 +395,7 @@
     {
       "kind": "refused",
       "message": "有几处做不了，整批没改。",
-      "hint": "照逐条原因改参数；外链数据、新式图表和其他不支持的图型请用户在 PowerPoint 里改。",
+      "hint": "照逐条原因改参数；外链数据和其他不支持的图型请用户在 PowerPoint 里改。",
       "retry": true
     },
     {

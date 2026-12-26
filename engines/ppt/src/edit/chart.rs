@@ -20,7 +20,10 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+const CX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
 const CHART_TYPE: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+const CHART_EX_TYPE: &str = "application/vnd.ms-office.chartex+xml";
+const CHART_EX_REL: &str = "http://schemas.microsoft.com/office/2014/relationships/chartEx";
 const BOOK_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -430,6 +433,12 @@ fn apply(
     }
     names.push(name.clone());
     let create = matches!(e.action, ChartAction::Add | ChartAction::Replace);
+    let extended = create && kind.as_deref().is_some_and(|k| part::is_extended(k.trim()));
+    if extended && target.is_some() {
+        return Err(refused(
+            "普通图表不能原位换成新式图表：先用 ppt_object 删掉它，再用 add 在原处新建",
+        ));
+    }
     let mut old_info = None;
     let mut old_xml = None;
     let mut old_chart = None;
@@ -568,7 +577,8 @@ fn apply(
             .and_then(|r| r.part.clone());
         part
     } else if create {
-        s.package.free("ppt/charts/chart", "xml")
+        let stem = if extended { "chartEx" } else { "chart" };
+        s.package.free(&format!("ppt/charts/{stem}"), "xml")
     } else {
         old_chart.clone().unwrap()
     };
@@ -606,7 +616,20 @@ fn apply(
             &book_name,
         ));
         let cd = parse(&made.xml)?;
-        if let Some(external) = kid(cd.root_element(), C, "externalData") {
+        if extended {
+            let data = kid(cd.root_element(), CX, "chartData").ok_or_else(missing)?;
+            made.xml = patch(
+                &made.xml,
+                vec![super::patch::inside(
+                    &made.xml,
+                    data,
+                    true,
+                    format!(
+                        r#"<cx:externalData xmlns:cx="{CX}" xmlns:r="{R}" r:id="{rid}" cx:autoUpdate="0"/>"#
+                    ),
+                )],
+            );
+        } else if let Some(external) = kid(cd.root_element(), C, "externalData") {
             let updates = if let Some(auto) = kid(external, C, "autoUpdate") {
                 set_attr(&made.xml, auto, "val", Some("0"))
                     .into_iter()
@@ -687,9 +710,28 @@ fn apply(
         old_info.as_ref().filter(|_| !create),
         data.is_some(),
     )?;
+    if extended {
+        // 样式、配色少一个，PowerPoint 就打不开整份文稿。
+        let (style, colors) = part::extended_style();
+        for (stem, ty, xml) in [("style", "Style", style), ("colors", "ColorStyle", colors)] {
+            let side = s.package.free(&format!("ppt/charts/{stem}"), "xml");
+            s.package.put(
+                &side,
+                &format!("application/vnd.ms-office.chart{}+xml", ty.to_lowercase()),
+                xml.into_bytes(),
+            );
+            let rid = Ids::new(&chart_rels).next();
+            chart_rels.push(Rel::to(
+                &chart_part,
+                rid,
+                format!("http://schemas.microsoft.com/office/2011/relationships/chart{ty}"),
+                &side,
+            ));
+        }
+    }
     if new_chart {
-        s.package
-            .put(&chart_part, CHART_TYPE, made.xml.into_bytes());
+        let ty = if extended { CHART_EX_TYPE } else { CHART_TYPE };
+        s.package.put(&chart_part, ty, made.xml.into_bytes());
     } else if old_xml.as_deref() != Some(&made.xml) {
         s.package.rewrite(&chart_part, made.xml.into_bytes());
     }
@@ -703,9 +745,22 @@ fn apply(
         rels.push(Rel::to(
             slide,
             rid.clone(),
-            format!("{R}/chart"),
+            if extended {
+                CHART_EX_REL.into()
+            } else {
+                format!("{R}/chart")
+            },
             &chart_part,
         ));
+        // 老版本看到的替身：一块浅灰的底。
+        let stand_in = extended.then(|| {
+            let part = s.package.free("ppt/media/image", "png");
+            let grey = crate::build::png([1, 1], [8, 2], &[], &[0, 0xf2, 0xf2, 0xf2]);
+            s.package.put(&part, "image/png", grey);
+            let rid = Ids::new(&rels).next();
+            rels.push(Rel::to(slide, rid.clone(), format!("{R}/image"), &part));
+            rid
+        });
         s.package.set_rels(slide, rels);
         if let Some((n, _)) = old_ref {
             let tag = n
@@ -723,9 +778,20 @@ fn apply(
                 "p",
                 &super::change::fields::local_frame(old, &doc, &id, frame)?,
             );
-            let xml = declared(&format!(
-                r#"<p:graphicFrame><p:nvGraphicFramePr>{meta}<p:cNvGraphicFramePr/>{ph}</p:nvGraphicFramePr>{transform}<a:graphic><a:graphicData uri="{C}"><c:chart xmlns:c="{C}" r:id="{rid}"/></a:graphicData></a:graphic></p:graphicFrame>"#
-            ));
+            let xml = if let Some(image) = stand_in {
+                host(
+                    kind.as_deref().unwrap().trim(),
+                    &meta,
+                    &ph,
+                    &transform,
+                    &rid,
+                    &image,
+                )
+            } else {
+                declared(&format!(
+                    r#"<p:graphicFrame><p:nvGraphicFramePr>{meta}<p:cNvGraphicFramePr/>{ph}</p:nvGraphicFramePr>{transform}<a:graphic><a:graphicData uri="{C}"><c:chart xmlns:c="{C}" r:id="{rid}"/></a:graphicData></a:graphic></p:graphicFrame>"#
+                ))
+            };
             if occupied.is_some() {
                 let n = node(&doc, &id)?;
                 patches.push((n.range(), xml));
@@ -846,7 +912,8 @@ fn apply(
         if c.title != info.title
             || c.legend.as_deref() != Some(info.legend.as_str())
             || c.axes != info.axes
-            || c.series.len() != info.series.len()
+            // 新式图表的模型里还有隐藏的系列、排列图的累计线。
+            || (!info.chart_ex && c.series.len() != info.series.len())
         {
             return Err(format!("[{id}] 的标题、图例、坐标轴或系列个数不对"));
         }
@@ -854,7 +921,8 @@ fn apply(
         for expected in &info.series {
             let index = series.iter().position(|s| {
                 s.name == expected.name
-                    && s.kind == expected.kind
+                    && (s.kind == expected.kind
+                        || info.chart_ex && s.kind == layout(&expected.kind))
                     && s.secondary == expected.secondary
                     && s.color == expected.color
                     && s.shaded == expected.shaded
@@ -878,6 +946,32 @@ fn apply(
         Ok(())
     }));
     Ok(moved)
+}
+
+/// 图型在 ChartEx 里的写法，模型照它记。
+fn layout(kind: &str) -> String {
+    let id = match kind {
+        "histogram" | "pareto" => "clusteredColumn",
+        "box_whisker" => "boxWhisker",
+        k => k,
+    };
+    format!("cx:{id}")
+}
+
+/// 新式图表在页上的外壳：新版本画图，老版本看替身。两支是同一个元素，编号、名字、占位符一样。
+fn host(kind: &str, meta: &str, ph: &str, transform: &str, rid: &str, image: &str) -> String {
+    // 漏斗图比另外几种晚一版。
+    let (need, date) = if kind == "funnel" {
+        ("cx2", "2015/10/21")
+    } else {
+        ("cx1", "2015/9/8")
+    };
+    let place = transform
+        .replace("<p:xfrm", "<a:xfrm")
+        .replace("</p:xfrm>", "</a:xfrm>");
+    declared(&format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:{need}="http://schemas.microsoft.com/office/drawing/{date}/chartex" Requires="{need}"><p:graphicFrame><p:nvGraphicFramePr>{meta}<p:cNvGraphicFramePr/>{ph}</p:nvGraphicFramePr>{transform}<a:graphic><a:graphicData uri="{CX}"><cx:chart xmlns:cx="{CX}" r:id="{rid}"/></a:graphicData></a:graphic></p:graphicFrame></mc:Choice><mc:Fallback><p:pic><p:nvPicPr>{meta}<p:cNvPicPr><a:picLocks noGrp="1" noRot="1" noChangeAspect="1" noMove="1" noResize="1" noEditPoints="1" noAdjustHandles="1" noChangeArrowheads="1" noChangeShapeType="1"/></p:cNvPicPr>{ph}</p:nvPicPr><p:blipFill><a:blip r:embed="{image}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{place}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></mc:Fallback></mc:AlternateContent>"#
+    ))
 }
 
 fn rows_present(e: &ChartEdit) -> bool {
@@ -956,6 +1050,10 @@ fn check_axis_look(xml: &str, look: &Look) -> Result<(), Reason> {
         .iter()
         .any(|a| a.title.is_some() || a.number_format.is_some())
     {
+        return Ok(());
+    }
+    // 新式图表的轴由 engine-excel 的独立核对逐根查过。
+    if part::read(xml).is_ok_and(|i| i.chart_ex) {
         return Ok(());
     }
     let fail = || {

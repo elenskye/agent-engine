@@ -1,0 +1,228 @@
+//! 新式图表（瀑布、漏斗、旭日、树状、直方、排列、箱线）：`ppt_chart` 新建，读回来的样子和数据。
+#![cfg(feature = "samples")]
+
+use engine_core::Cancel;
+use engine_ppt::{
+    Document, Limits, Open,
+    edit::{ChartEdits, Edited, Refused, chart},
+    model::{Chart, Element, Kind},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io::{Cursor, Read},
+};
+
+fn run(bytes: &[u8], edits: Value) -> Result<Edited, Refused> {
+    let spec: ChartEdits = serde_json::from_value(json!({"edits": edits})).unwrap();
+    chart(bytes, &spec, Limits::default(), &Cancel::new())
+}
+
+fn graph(d: &Document, page: usize) -> (&Element, &Chart) {
+    d.deck().pages[page - 1]
+        .walk()
+        .find_map(|e| match &e.kind {
+            Kind::Chart(c) => Some((e, c)),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn unpack(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).unwrap();
+            let mut b = vec![];
+            f.read_to_end(&mut b).unwrap();
+            (f.name().unwrap().into_owned(), b)
+        })
+        .collect()
+}
+
+fn data(kind: &str) -> Value {
+    match kind {
+        "waterfall" | "funnel" => json!([
+            ["项目", "金额"],
+            ["期初", "100"],
+            ["销售", "40"],
+            ["期末", "140"]
+        ]),
+        "sunburst" | "treemap" => json!([
+            ["大类", "小类", "权重"],
+            ["水果", "苹果", "30"],
+            ["", "梨", "20"],
+            ["蔬菜", "白菜", "25"]
+        ]),
+        "box_whisker" => json!([
+            ["组", "甲", "乙"],
+            ["一", "3", "5"],
+            ["一", "4", "6"],
+            ["二", "8", "2"],
+            ["二", "9", "1"]
+        ]),
+        _ => json!([["分数"], ["3"], ["8"], ["12"], ["7"], ["21"], ["9"]]),
+    }
+}
+
+fn add(kind: &str) -> Value {
+    json!({"action": "add", "page": 4, "box": [10, 20, 70, 65],
+        "chart": {"type": kind, "data": data(kind), "title": "图 & 表"}})
+}
+
+#[test]
+fn every_kind_is_created_and_reads_back() {
+    let bytes = engine_ppt::samples::report();
+    for (kind, layout) in [
+        ("waterfall", "cx:waterfall"),
+        ("funnel", "cx:funnel"),
+        ("sunburst", "cx:sunburst"),
+        ("treemap", "cx:treemap"),
+        ("histogram", "cx:clusteredColumn"),
+        ("pareto", "cx:clusteredColumn"),
+        ("box_whisker", "cx:boxWhisker"),
+    ] {
+        let made = run(&bytes, json!([add(kind)])).unwrap_or_else(|e| panic!("{kind}: {e:?}"));
+        let d = Document::open(made.bytes.clone(), &Open::default()).unwrap();
+        let (e, c) = graph(&d, 4);
+        assert_eq!(e.name, "图表 1");
+        assert_eq!(c.types[0], layout);
+        assert_eq!(c.title.as_deref(), Some("图 & 表"));
+        assert!(c.data_warning.is_none(), "{kind}: {:?}", c.data_warning);
+        let parts = unpack(&made.bytes);
+        for p in [
+            "ppt/charts/chartEx1.xml",
+            "ppt/charts/style1.xml",
+            "ppt/charts/colors1.xml",
+        ] {
+            assert!(parts.contains_key(p), "{kind} {p}");
+        }
+        let xml = std::str::from_utf8(&parts["ppt/charts/chartEx1.xml"]).unwrap();
+        assert!(xml.contains("cx:externalData"));
+        engine_excel::verify::chart_part(xml, Some(&parts[c.workbook.as_ref().unwrap()])).unwrap();
+        let problems = engine_ppt::verify::package(&made.bytes).unwrap();
+        assert!(problems.is_empty(), "{kind}: {problems:?}");
+        assert_eq!(made.bytes, run(&bytes, json!([add(kind)])).unwrap().bytes);
+        assert_eq!(
+            unpack(&bytes)["ppt/slides/slide5.xml"],
+            parts["ppt/slides/slide5.xml"]
+        );
+    }
+}
+
+#[test]
+fn looks_are_written() {
+    let bytes = engine_ppt::samples::report();
+    let made = run(
+        &bytes,
+        json!([{"action": "add", "page": 4, "box": [10, 20, 70, 65], "chart": {
+            "type": "waterfall", "data": data("waterfall"), "subtotals": [3], "legend": "none",
+            "axes": [{"axis": "value", "title": "万元", "number_format": "0.0"}],
+            "series": [{"name": "金额", "color": "accent2"}],
+            "labels": [{"show": ["value"], "position": "outside_end", "number_format": "0"}]}}]),
+    )
+    .unwrap();
+    let d = Document::open(made.bytes.clone(), &Open::default()).unwrap();
+    let (_, c) = graph(&d, 4);
+    assert_eq!(c.legend.as_deref(), Some("none"));
+    assert_eq!(c.series[0].color.as_deref(), Some("accent2"));
+    assert!(c.axes.iter().any(|a| a.title.as_deref() == Some("万元")));
+    let parts = unpack(&made.bytes);
+    let xml = std::str::from_utf8(&parts["ppt/charts/chartEx1.xml"]).unwrap();
+    assert!(xml.contains("<cx:idx val=\"2\"/>"));
+}
+
+#[test]
+fn wrong_shapes_are_refused() {
+    let bytes = engine_ppt::samples::report();
+    for (chart, why) in [
+        (
+            json!({"type": "waterfall", "data": [["a", "b"], ["x", "1"]], "subtotals": [2]}),
+            "subtotals",
+        ),
+        (
+            json!({"type": "sunburst", "data": [["a", "b"], ["x", "-1"]]}),
+            "负",
+        ),
+        (
+            json!({"type": "column", "data": [["", "b"], ["x", "1"]], "binning": {"count": 2}}),
+            "直方图",
+        ),
+    ] {
+        let e = run(
+            &bytes,
+            json!([{"action": "add", "page": 4, "box": [10, 20, 70, 65], "chart": chart}]),
+        )
+        .err()
+        .unwrap();
+        assert!(format!("{e:?}").contains(why), "{e:?}");
+    }
+}
+
+/// 写七种图各一份，另有一份几种都带样子的，给真机验收：
+/// `ENGINE_CHARTEX_OUT=<文件夹> cargo test -p engine-ppt --features samples --test chart_ex -- --ignored`
+#[test]
+#[ignore = "写真机验收用的文件"]
+fn write_files_for_office() {
+    let dir = std::path::PathBuf::from(std::env::var("ENGINE_CHARTEX_OUT").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let bytes = engine_ppt::samples::report();
+    for kind in [
+        "waterfall",
+        "funnel",
+        "sunburst",
+        "treemap",
+        "histogram",
+        "pareto",
+        "box_whisker",
+    ] {
+        let made = run(&bytes, json!([add(kind)])).unwrap();
+        std::fs::write(dir.join(format!("{kind}.pptx")), made.bytes).unwrap();
+    }
+    let at = |spot: [i32; 4], chart: Value| json!({"action": "add", "page": 4, "box": spot, "chart": chart});
+    let made = run(
+        &bytes,
+        json!([
+            at([2, 20, 46, 38], json!({"type": "waterfall", "data": data("waterfall"), "title": "小计", "subtotals": [3],
+                "axes": [{"axis": "value", "title": "万元", "number_format": "0.0"}],
+                "series": [{"name": "金额", "color": "accent3"}],
+                "labels": [{"show": ["value"], "position": "outside_end", "number_format": "0"}]})),
+            at([52, 20, 46, 38], json!({"type": "histogram", "data": data("histogram"), "title": "宽 5",
+                "binning": {"size": 5, "closed": "left", "underflow": "4", "overflow": "20"}})),
+            at([2, 60, 46, 38], json!({"type": "pareto", "data": data("waterfall"), "title": "按类别",
+                "axes": [{"axis": "secondary", "title": "累计"}]})),
+            at([52, 60, 46, 38], json!({"type": "box_whisker", "data": data("box_whisker"), "legend": "bottom",
+                "series": [{"name": "甲", "box_whisker": {"mean_line": true, "quartile": "inclusive"}}]}))
+        ]),
+    )
+    .unwrap();
+    std::fs::write(dir.join("styled.pptx"), made.bytes).unwrap();
+}
+
+#[test]
+fn wrong_keys_inside_open_objects_are_named() {
+    use engine_core::call::LocalHost;
+    let dir = std::env::temp_dir().join(format!("engine-ppt-chart-ex-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("稿.pptx");
+    std::fs::write(&path, engine_ppt::samples::report()).unwrap();
+    let host = LocalHost { yes: false };
+    let cancel = engine_core::Cancel::new();
+    for (chart, word) in [
+        (json!({"binning": {"width": 5}}), "能写 size"),
+        (json!({"binning": {"count": "4"}}), "要写整数"),
+        (
+            json!({"series": [{"name": "甲", "box_whisker": {"mean": true}}]}),
+            "能写 mean_line",
+        ),
+    ] {
+        let e = engine_ppt::tools::call(
+            "ppt_chart",
+            &json!({"file": path, "edits": [{"action": "add", "page": 4, "box": [2, 20, 46, 38], "chart": chart}]}),
+            &host.ctx(&cancel),
+        )
+        .unwrap_err();
+        assert!(e.message.contains(word), "{}", e.message);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

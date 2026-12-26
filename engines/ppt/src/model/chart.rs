@@ -237,7 +237,8 @@ pub(crate) fn read(
             return Ok(chart);
         }
     }
-    let bytes = if root.name == "c:chartSpace" {
+    let extended = root.name == "cx:chartSpace";
+    let bytes = if root.name == "c:chartSpace" || extended {
         pkg.part(&rel.target).ok()
     } else {
         None
@@ -246,7 +247,8 @@ pub(crate) fn read(
     if let Some(xml) = xml.as_deref()
         && let Ok(info) = engine_excel::chart::part::read(xml)
     {
-        if info.kind != "other"
+        if !extended
+            && info.kind != "other"
             && root
                 .path(&["c:chart", "c:title", "c:tx", "c:rich"])
                 .is_none()
@@ -255,40 +257,64 @@ pub(crate) fn read(
         }
         chart.legend = Some(info.legend);
         chart.axes = info.axes;
-        // 系列的顺序照图上的 order；同一个绘图区的 XML 会把同图型的系列集中写。
-        // 原先的读法保留了原始缓存的数字文本、多级分类和未识别图型。
-        let mut remaining = std::mem::take(&mut chart.series);
-        for style in info.series {
-            let same = |s: &Series| s.name == style.name && s.kind == style.kind;
-            let at = remaining
-                .iter()
-                .position(|s| {
-                    same(s)
+        if extended {
+            // 图上看得见的系列照先后对；隐藏的、累计线没有样子可读。
+            let mut from = 0;
+            for style in info.series {
+                let Some(at) = (from..chart.series.len()).find(|&i| {
+                    let s = &chart.series[i];
+                    s.name == style.name
                         && s.values
                             .iter()
                             .map(|v| v.as_deref().and_then(|v| v.trim().parse::<f64>().ok()))
+                            .map(|v| v.map(shown))
                             .eq(style.values.iter().map(|v| v.map(shown)))
-                })
-                .or_else(|| {
-                    remaining
-                        .iter()
-                        .position(|s| same(s) && s.secondary == style.secondary)
-                })
-                .or_else(|| remaining.iter().position(same));
-            if let Some(at) = at {
-                let mut s = remaining.remove(at);
-                s.secondary = style.secondary;
+                }) else {
+                    continue;
+                };
+                let s = &mut chart.series[at];
                 s.color = style.color;
                 s.shaded = style.shaded;
-                s.grouping = style.grouping;
                 s.labels = Some(style.labels);
                 s.value_format = style.value_format;
-                chart.series.push(s);
+                from = at + 1;
             }
+        } else {
+            // 系列的顺序照图上的 order；同一个绘图区的 XML 会把同图型的系列集中写。
+            // 原先的读法保留了原始缓存的数字文本、多级分类和未识别图型。
+            let mut remaining = std::mem::take(&mut chart.series);
+            for style in info.series {
+                let same = |s: &Series| s.name == style.name && s.kind == style.kind;
+                let at = remaining
+                    .iter()
+                    .position(|s| {
+                        same(s)
+                            && s.values
+                                .iter()
+                                .map(|v| v.as_deref().and_then(|v| v.trim().parse::<f64>().ok()))
+                                .eq(style.values.iter().map(|v| v.map(shown)))
+                    })
+                    .or_else(|| {
+                        remaining
+                            .iter()
+                            .position(|s| same(s) && s.secondary == style.secondary)
+                    })
+                    .or_else(|| remaining.iter().position(same));
+                if let Some(at) = at {
+                    let mut s = remaining.remove(at);
+                    s.secondary = style.secondary;
+                    s.color = style.color;
+                    s.shaded = style.shaded;
+                    s.grouping = style.grouping;
+                    s.labels = Some(style.labels);
+                    s.value_format = style.value_format;
+                    chart.series.push(s);
+                }
+            }
+            chart.series.extend(remaining);
         }
-        chart.series.extend(remaining);
     }
-    if root.name == "c:chartSpace"
+    if (root.name == "c:chartSpace" || extended)
         && let Some(book) = &chart.workbook
     {
         let result = match (xml.as_deref(), pkg.part(book)) {
@@ -435,9 +461,9 @@ fn decode(
         }
     }
     if root.name == "cx:chartSpace" {
+        // 只认图自己的；坐标轴的标题也叫 `cx:title`。
         chart.title = root
-            .descendants()
-            .find(|n| n.name == "cx:title")
+            .path(&["cx:chart", "cx:title"])
             .map(|n| rich(n, pkg, &mut chart.complete))
             .transpose()?;
         for ser in root.descendants().filter(|n| n.name == "cx:series") {
