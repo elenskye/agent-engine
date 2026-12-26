@@ -52,7 +52,7 @@
             },
             "key": {
               "type": "string",
-              "description": "只在编号是它的那一段里找（txt_find、txt_read 结果 data 里的 key）",
+              "description": "只搜这个编号的段，属性编号带 fm-（txt_find、txt_read 结果 data 里的 key）",
               "details": "段落的稳定编号：那一段自己的字没变，文件别处改了也指得到。可以和上面一种范围一起写，两样要对得上（有重叠），只在重叠处找。"
             }
           },

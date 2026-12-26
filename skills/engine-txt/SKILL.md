@@ -20,7 +20,7 @@ description: 读、找、改文字文件时用本机命令 `engine` 的 txt_* �
 ## 注意
 
 - 位置：纯文本、RTF 是行号；Markdown 和认出章回的纯文本是标题路径、本节第几段和行号；EPUB 是章、第几段和纸书页码；字幕是第几条和时间。引用时照结果里的写。
-- Markdown 的 front matter 属性 `txt_find` 找得到（位置是行号），用 `lines` 读、`txt_edit` 改。Obsidian 的写法（提示框、`%%注释%%`、块编号 `^id`、嵌入）照样读、找、改。
+- Markdown 的 front matter 属性（编号带 fm-，长属性照 next 续读） `txt_find` 找得到（位置是行号），用 `lines` 读、`txt_edit` 改。Obsidian 的写法（提示框、`%%注释%%`、块编号 `^id`、嵌入）照样读、找、改。
 - `txt_find`、`txt_read`、`txt_outline` 结果 `data` 里的 `key` 是段落编号；看得到时 `txt_edit` 能用它指哪一段。
 - 编码自己认；读出来是乱码再用 `encoding`（如 `gbk`、`big5`）强制。
 - 没读完时结果最后写着接着读的参数（`next`），照原样传。

@@ -203,7 +203,11 @@ impl Reading {
             }
             chars += len;
         }
-        if total == 0 {
+        let no_text = total == 0
+            && !tables
+                .iter()
+                .any(|(table, _)| table.cells.iter().any(|c| !c.text.trim().is_empty()));
+        if no_text {
             text.push_str("没有识别出文字。");
         }
         let end = after + lines.len();
@@ -211,7 +215,7 @@ impl Reading {
         data["lines"] = json!(lines);
         data["total"] = json!(total);
         data["truncated"] = json!(truncated);
-        data["no_text"] = json!(total == 0);
+        data["no_text"] = json!(no_text);
         let next = truncated.then(|| {
             let cursor = end.to_string();
             data["next"] = json!(cursor);
@@ -635,6 +639,41 @@ mod tests {
             reading.find(&Query::new("beta")).data,
             json!({"total":0,"truncated":false,"hits":[]})
         );
+    }
+
+    #[test]
+    fn table_only() {
+        use crate::vision::tables::{Cell, Table};
+        let region = Rect {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+        };
+        let mut reading = Reading::new(100, 100, region, page(vec![]));
+        let bounds = line("1", 0.1, 0.5, 0.1).bounds;
+        let cell = Cell {
+            rows: 0..1,
+            cols: 0..1,
+            text: "1".into(),
+            confidence: 1.,
+            bounds,
+            doubtful: true,
+            other: None,
+            unread: false,
+        };
+        let table = Table {
+            rows: 1,
+            cols: 1,
+            bounds,
+            cells: vec![cell],
+            missed: vec![],
+            lines: vec![],
+        };
+        reading.extras.tables = Some(Tables::found(vec![table], &[], &[]));
+        let out = reading.page(0, 500).unwrap();
+        assert_eq!(out.data["no_text"], false);
+        assert!(!out.text.contains("没有识别出文字"));
     }
 
     #[test]

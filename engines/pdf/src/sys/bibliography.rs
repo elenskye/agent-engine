@@ -15,8 +15,7 @@ impl super::Pdf {
                 .ok()
                 .and_then(|root| root.get_deref(b"Metadata", &doc).ok())
                 .and_then(|obj| obj.as_stream().ok())
-                && stream.content.len() <= 1_048_576
-                && let Ok(bytes) = stream.get_plain_content()
+                && let Some(bytes) = metadata(stream)
             {
                 data.xmp(&bytes);
             }
@@ -166,6 +165,41 @@ impl Bibliography {
         }
     }
 }
+// 系统 zlib 只写给定的缓冲区。多层过滤和预测编码不走不限长的解码器。
+fn metadata(stream: &lopdf::Stream) -> Option<Vec<u8>> {
+    const LIMIT: usize = 1_048_576;
+    if stream.content.len() > LIMIT {
+        return None;
+    }
+    if !stream.dict.has(b"Filter") {
+        return Some(stream.content.clone());
+    }
+    let filters = stream.filters().ok()?;
+    if filters.len() != 1 || filters[0] != b"FlateDecode" || stream.dict.has(b"DecodeParms") {
+        return None;
+    }
+    #[link(name = "z")]
+    unsafe extern "C" {
+        fn uncompress(dest: *mut u8, len: *mut usize, src: *const u8, size: usize) -> i32;
+    }
+    let mut bytes = vec![0; LIMIT];
+    let mut len = bytes.len();
+    // SAFETY: macOS 的 uLong 与 usize 同宽。两个缓冲区互不重叠，长度各自照实传入。
+    let status = unsafe {
+        uncompress(
+            bytes.as_mut_ptr(),
+            &mut len,
+            stream.content.as_ptr(),
+            stream.content.len(),
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    bytes.truncate(len);
+    Some(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +218,20 @@ mod tests {
         assert_eq!(data.volume[0].value, "7");
         data.xmp(b"<!DOCTYPE x [<!ENTITY x 'abc'>]><x>&x;</x>");
         data.xmp(b"<broken>");
+    }
+    #[test]
+    fn expanded_xmp() {
+        let mut s = lopdf::Stream::new(lopdf::Dictionary::new(), vec![1; 1_048_577]);
+        s.compress().unwrap();
+        assert!(s.content.len() < 1024 * 4);
+        assert!(metadata(&s).is_none());
+        let mut valid = lopdf::Stream::new(lopdf::Dictionary::new(), vec![1; 1_048_576]);
+        valid.compress().unwrap();
+        assert_eq!(metadata(&valid).unwrap().len(), 1_048_576);
+        valid.dict.set(
+            "Filter",
+            vec![lopdf::Object::Name(b"FlateDecode".to_vec()); 2],
+        );
+        assert!(metadata(&valid).is_none());
     }
 }

@@ -319,33 +319,36 @@ impl<'o, A: Archive> Reader<'o, A> {
                 ))
             })
             .collect();
-        let mut candidates: Vec<String> = items
-            .iter()
-            .filter(|(_, _, p)| p.split_whitespace().any(|p| p == "cover-image"))
-            .map(|(_, path, _)| path.clone())
-            .collect();
-        let metas = package.child("metadata").into_iter();
-        for meta in metas
+        let mut ids = HashMap::new();
+        let mut tried = HashSet::new();
+        for (id, path, properties) in &items {
+            if properties.split_whitespace().any(|p| p == "cover-image")
+                && let Some(cover) = self.image(path, &encrypted, &mut tried)?
+            {
+                return Ok(Some(cover));
+            }
+            ids.entry(*id).or_insert(path.as_str());
+        }
+        let metas = package
+            .child("metadata")
+            .into_iter()
             .flat_map(Element::elements)
             .filter(|e| e.name == "meta" && e.attr("name") == Some("cover"))
-        {
-            let Some(content) = meta.attr("content") else {
-                continue;
+            .filter_map(|e| e.attr("content"));
+        let mut seen = HashSet::new();
+        for id in metas.filter(|id| seen.insert(*id)) {
+            let resolved;
+            let path = if let Some(&path) = ids.get(id) {
+                path
+            } else {
+                resolved = resolve(&opf_path, id).0;
+                &resolved
             };
-            // 照规矩是清单里的 id，也有直接写路径的
-            candidates.push(
-                items
-                    .iter()
-                    .find(|(id, ..)| *id == content)
-                    .map_or_else(|| resolve(&opf_path, content).0, |(_, p, _)| p.clone()),
-            );
-        }
-        for path in &candidates {
-            if let Some(cover) = self.image(path, &encrypted)? {
+            if let Some(cover) = self.image(path, &encrypted, &mut tried)? {
                 return Ok(Some(cover));
             }
         }
-        let pages: Vec<String> = package
+        let pages = package
             .child("guide")
             .into_iter()
             .flat_map(Element::elements)
@@ -355,24 +358,25 @@ impl<'o, A: Archive> Reader<'o, A> {
                         .is_some_and(|t| t.eq_ignore_ascii_case("cover"))
             })
             .filter_map(|e| e.attr("href"))
-            .map(|href| resolve(&opf_path, href).0)
-            .collect();
-        for page in &pages {
-            // guide 也有直接指到图的
-            if let Some(cover) = self.image(page, &encrypted)? {
-                return Ok(Some(cover));
-            }
-            if encrypted.contains(page) {
-                continue;
-            }
-            let Some(text) = self.text(page)? else {
+            .map(|href| resolve(&opf_path, href).0);
+        let mut guides = HashSet::new();
+        for page in pages {
+            let Some((page, bytes)) = self.cover_file(&page, &encrypted, &mut guides)? else {
                 continue;
             };
+            if let Some(mime) = image_mime(&bytes) {
+                return Ok(Some(Cover {
+                    path: page,
+                    mime,
+                    bytes,
+                }));
+            }
+            let text = decode_text(&bytes, self.fallback);
             let doc = markup::parse(&text);
             let first = doc.find(&|e| image_href(e).is_some());
             if let Some(href) = first.and_then(image_href) {
-                let (path, _) = resolve(page, href);
-                if let Some(cover) = self.image(&path, &encrypted)? {
+                let (path, _) = resolve(&page, href);
+                if let Some(cover) = self.image(&path, &encrypted, &mut tried)? {
                     return Ok(Some(cover));
                 }
             }
@@ -380,26 +384,37 @@ impl<'o, A: Archive> Reader<'o, A> {
         Ok(None)
     }
 
-    /// 压缩包里的一张图；不是图、加了密、读不到（含超过解压上限）交 `None`。
-    fn image(&mut self, path: &str, encrypted: &HashSet<String>) -> Result<Option<Cover>, Error> {
+    /// 封面候选按实际路径去重，超过解压预算的跳过。
+    fn cover_file(
+        &mut self,
+        path: &str,
+        encrypted: &HashSet<String>,
+        seen: &mut HashSet<String>,
+    ) -> Result<Option<(String, Vec<u8>)>, Error> {
         self.opts.cancel.check()?;
         let Some(actual) = self.actual(path) else {
             return Ok(None);
         };
-        if encrypted.contains(&actual) {
+        if encrypted.contains(&actual) || !seen.insert(actual.clone()) {
             return Ok(None);
         }
         let bytes = match self.raw(&actual) {
             Err(Error::TooLarge { .. }) => None,
             other => other?,
         };
-        Ok(bytes.and_then(|bytes| {
-            image_mime(&bytes).map(|mime| Cover {
-                path: actual,
-                mime,
-                bytes,
-            })
-        }))
+        Ok(bytes.map(|bytes| (actual, bytes)))
+    }
+
+    fn image(
+        &mut self,
+        path: &str,
+        encrypted: &HashSet<String>,
+        seen: &mut HashSet<String>,
+    ) -> Result<Option<Cover>, Error> {
+        let Some((path, bytes)) = self.cover_file(path, encrypted, seen)? else {
+            return Ok(None);
+        };
+        Ok(image_mime(&bytes).map(|mime| Cover { path, mime, bytes }))
     }
 
     fn read_book(&mut self) -> Result<Book, Error> {
@@ -1833,6 +1848,42 @@ fn unit(b: &Block, d: &Doc) -> Unit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_cover() {
+        struct Count(usize);
+        impl Archive for Count {
+            fn bytes(&mut self, name: &str, _: u64) -> Result<Option<Vec<u8>>, Error> {
+                let bytes = match name {
+                    "META-INF/container.xml" => {
+                        b"<container><rootfile full-path='b.opf'/></container>".to_vec()
+                    }
+                    "b.opf" => {
+                        let refs = "<meta name='cover' content='x'/>".repeat(32);
+                        let item = "<item id='x' href='bad'/>";
+                        format!("<package><metadata>{refs}</metadata><manifest>{item}</manifest></package>")
+                            .into_bytes()
+                    }
+                    "bad" => {
+                        self.0 += 1;
+                        assert_eq!(self.0, 1);
+                        Vec::new()
+                    }
+                    _ => return Ok(None),
+                };
+                Ok(Some(bytes))
+            }
+        }
+        let names = ["META-INF/container.xml", "b.opf", "bad"]
+            .map(String::from)
+            .to_vec();
+        assert!(
+            Reader::new(Count(0), names, &Options::default())
+                .cover()
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn encrypted_bytes_are_told_from_text() {

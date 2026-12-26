@@ -588,7 +588,7 @@ pub(crate) fn front_unit(doc: &Document) -> Option<Unit> {
     let last = first + fm.raw.matches('\n').count() as u32;
     let loc = Loc::Lines { first, last };
     let mut unit = Unit::new(loc, UnitKind::Paragraph, fm.raw.clone());
-    unit.key = engine_core::stable_id::of(&fm.raw);
+    unit.key = format!("fm-{}", engine_core::stable_id::of(&fm.raw));
     Some(unit)
 }
 

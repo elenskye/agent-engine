@@ -275,6 +275,7 @@ pub fn edit(
     } else if !hits.is_empty() {
         match write::splice(bytes, text, &index, &codec, &hits, &opts.cancel)? {
             Ok(new) => {
+                verify::check_front(&doc, text, &req.edits, &hits)?;
                 warnings.extend(verify::check(bytes, &new, &decoded, &hits, name, opts)?);
                 out.changes = ctx.changes(&hits);
                 if !req.check_only {

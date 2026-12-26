@@ -351,35 +351,68 @@ impl Document {
     pub(crate) fn within_front_matter(&self, span: Option<&Span>) -> bool {
         matches!(
             (&self.meta.front_matter, span),
-            (Some(f), Some(Span::Lines { first, last }))
+            (Some(f), Some(Span::Lines { first, last } | Span::Column {line:first,last,..}))
                 if *last > f.first && *first < f.last && *last <= f.last
         )
     }
 
     /// 读 front matter 的几行（`lines` 只指到它时）：原文照交。
-    fn read_front_matter(&self, span: Option<&Span>) -> Excerpt {
+    fn read_front_matter(&self, span: Option<&Span>, max_chars: usize) -> Excerpt {
         let mut out = Excerpt {
             text: String::new(),
             units: 0..0,
             chars: 0,
             next: None,
         };
-        let (Some(f), Some(Span::Lines { first, last })) = (&self.meta.front_matter, span) else {
+        let (
+            Some(f),
+            Some(
+                Span::Lines { first, last }
+                | Span::Column {
+                    line: first, last, ..
+                },
+            ),
+        ) = (&self.meta.front_matter, span)
+        else {
             return out;
         };
-        // 上下两行是分隔线，不在 `raw` 里
-        let lines: Vec<&str> = f.raw.split('\n').collect();
         let from = (*first).max(f.first + 1);
-        let to = (*last).min(f.first + lines.len() as u32);
-        if from <= to {
-            let body = lines[(from - f.first - 1) as usize..(to - f.first) as usize].join("\n");
-            let loc = Loc::Lines {
+        let to = (*last).min(f.last - 1);
+        let column = match span {
+            Some(Span::Column { column, .. }) => column.saturating_sub(1) as usize,
+            _ => 0,
+        };
+        let body = line_slice(
+            &f.raw,
+            (from - f.first - 1) as usize,
+            (to - f.first - 1) as usize,
+        );
+        let head = body.split('\n').next().unwrap_or_default();
+        let body = &body[head
+            .char_indices()
+            .nth(column)
+            .map_or(head.len(), |(i, _)| i)..];
+        let loc = Loc::Lines {
+            first: from,
+            last: to,
+        };
+        let (mut text, mut loc, cut) = cut_lines(body, &loc, max_chars);
+        if let Some((end, _)) = text.char_indices().nth(max_chars) {
+            text = &text[..end];
+            loc = Loc::Lines {
                 first: from,
-                last: to,
+                last: from,
             };
-            out.chars = body.chars().count();
-            out.text = format!("{}\n{body}", marker(&loc, 0));
+            out.next = Some(Span::Column {
+                line: from,
+                column: (column + max_chars + 1) as u32,
+                last: to,
+            });
+        } else if let Some(first) = cut {
+            out.next = Some(Span::Lines { first, last: to });
         }
+        out.chars = text.chars().count();
+        out.text = format!("{}\n{text}", marker(&loc, column));
         out
     }
 
@@ -394,7 +427,7 @@ impl Document {
             return self.read_epub(span, max_chars);
         }
         if self.within_front_matter(span) {
-            return Ok(self.read_front_matter(span));
+            return Ok(self.read_front_matter(span, max_chars));
         }
         let range = match span {
             Some(s) => self.select_span(s)?,

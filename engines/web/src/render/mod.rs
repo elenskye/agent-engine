@@ -118,7 +118,7 @@ pub fn render(
             follow_other_sites: false,
             max_bytes,
             variant: Variant::Rendered,
-            sender: Sender::default(),
+            sender: Sender::rendered(&opts.user_agent),
         };
         if let Some(hit) = cache.get(&start, &want) {
             return Ok(hit);
@@ -176,7 +176,7 @@ pub fn render(
             left_site: false,
             limit: max_bytes,
             variant: Variant::Rendered,
-            sender: Sender::default(),
+            sender: Sender::rendered(&opts.user_agent),
         };
         cache.put(&start, &got, how);
     }

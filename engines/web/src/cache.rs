@@ -4,7 +4,7 @@
 //! - 按网址（去掉 `#…`）存；跳转过的另用最后的网址存一份，指同一份字节。出错的不存。
 //! - 过期的不用；满了先扔过期的，再扔最久没用的；比总上限还大的一页不存。
 //! - 命中也照这次的规矩：当初放开内网抓的、跳到过别的网站的、比这次的大小上限大的，这次不放开就不用（去重抓）。
-//! - 换了请求头（User-Agent、Cookie、Accept-Language……）各存各的，键里只有它们的摘要（[`Sender`]）；渲染不带 App 的请求头，不分。
+//! - 换了请求头（User-Agent、Cookie、Accept-Language……）各存各的，键里只有它们的摘要（[`Sender`]）；渲染只分 User-Agent。
 //! - 存法两种：内存里的（`new`、`with_limits`，App 持有，Pith 用）；磁盘上的（`on_disk`、`shared`，
 //!   几次调用、几个进程共用，`engine` 命令用，见 [`disk`]）。
 
@@ -93,6 +93,12 @@ pub(crate) struct How {
 pub(crate) struct Sender(Option<u64>);
 
 impl Sender {
+    pub(crate) fn rendered(agent: &str) -> Self {
+        let mut hash = DefaultHasher::new();
+        agent.hash(&mut hash);
+        Self(Some(hash.finish()))
+    }
+
     pub(crate) fn of(opts: &FetchOptions) -> Self {
         if opts.headers.is_empty() && opts.user_agent == FetchOptions::default().user_agent {
             return Self(None);

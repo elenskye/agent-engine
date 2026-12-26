@@ -40,7 +40,7 @@
 6. 位置：书脊第几项（从 1 起）、文件名、章（这一块之前最近的目录项，带上级路径）、章里第几块（标题、没有字的块是 0）、这一块开头所在的纸书页码。目录项指到没有字的块时取后面第一块有字的。
 7. 正文、目录、OPF 被加密或正文像密文 → `drm`（只混淆字体、只加密图片的照读）；不是压缩包、没有 container、读不到 OPF、书脊空 → `damaged`。
 8. 读和找的范围、位置标记的写法见 `read_epub.rs`。引擎的标记「〔第 N 段〕」里「第」后面有空格，和正文里的「〔第一编导读〕」分得开。
-9. 封面（`epub_cover`、`txt_info` 的 `cover`）依次找：清单里 `properties="cover-image"` → `<meta name="cover">` → `guide` 里封面页的第一张图；不是图（照字节认）或加了密的往下找。不按文件名猜。
+9. 封面（`epub_cover`、`txt_info` 的 `cover`）依次找：清单里 `properties="cover-image"` → `<meta name="cover">` → `guide` 直接指的图或封面页的第一张图（按路径去重，超限跳过）；不是图（照字节认）、超限或加了密的往下找。不按文件名猜。
 
 ### 3.4 字幕
 
@@ -100,7 +100,7 @@ Rust 接口 `subtitles(bytes, opts)` 保留所有条目和 cue id，正文按说
 
 ### 4.2 段落的稳定编号
 
-每个单元一个 `key`，engine-core 的 `stable_id` 按单元自己的文字算（Markdown 是带记号的原文；front matter 整块算一个）。工具只在 `data` 里交，不进给模型的文字；`txt_edit` 能用它指范围（§8.3）。
+每个单元一个 `key`，engine-core 的 `stable_id` 按单元自己的文字算（Markdown 是带记号的原文；front matter 整块算一个，编号加 \`fm-\` 前缀）。工具只在 `data` 里交，不进给模型的文字；`txt_edit` 能用它指范围（§8.3）。
 
 ### 4.3 find 和正则
 

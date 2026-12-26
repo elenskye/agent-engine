@@ -46,7 +46,7 @@
 ## 6. 渲染
 
 - **什么时候**：`RenderMode::Auto`（默认）在先试过 Markdown 版后还薄时渲染，渲染后字没多出来就留原来的；`Always`（模型给 `render: true`）直接渲染。都先照常抓原件（认出不是网页、验证页、robots.txt 都在这一步），验证页不渲染。调用方没交渲染器就不渲染。
-- **怎么做**见 `src/render/` 各文件开头：沙盒里的 `osascript` 子进程，一个进程里同时只开一个，连接都经引擎只活这一次的 SOCKS5 代理；调用方给了代理时再转给它（`http://` 用 CONNECT、`socks5://`，别的报 `render_failed`），名字不在本机解析。等网络和页面安静 750 ms、最多 5 s 就取 HTML，整次最多 30 s。User-Agent 是 WebKit 自己的，末尾加调用方的产品名和版本。取回的 HTML 留 JSON 数据块（站点规则要读），别的脚本、样式去掉。
+- **怎么做**见 `src/render/` 各文件开头：沙盒里的 `osascript` 子进程，一个进程里同时只开一个，渲染取消时连握手中的上游连接一起关。连接都经引擎只活这一次的 SOCKS5 代理；调用方给了代理时再转给它（`http://` 用 CONNECT、`socks5://`，别的报 `render_failed`），名字不在本机解析。等网络和页面安静 750 ms、最多 5 s 就取 HTML，整次最多 30 s。User-Agent 是 WebKit 自己的，末尾加调用方的产品名和版本。取回的 HTML 留 JSON 数据块（站点规则要读），别的脚本、样式去掉。
 - **名单**：禁止名单管每个连接；允许名单只管页面本身（开头和渲染完的网址，页面只能在同一网站）。渲染完到了禁止的网址报 `url_blocked`。
 - **没成**：原页有字就交原页、开头写「渲染没成（原因）」；没字报 `render_failed`，`via: auto` 接着试后备。
 
@@ -56,14 +56,14 @@
 - `auto` 先用本机。取不到正文、被网站挡（401、403、429、验证页）、连不上、超时或 robots.txt 暂时取不到时才试后备。内网、网址不对、跨站跳转或 robots.txt 明写不让时停止。
 - 有 Tavily 密钥就只试 Tavily；没有时按密钥依次试 Parallel、DeepSeek。按第一家有密钥的服务报价，换到第二家前按实际待取网址、该服务的账本和调用方覆盖后的确认方式重新判断，需要确认时跳过并写明原因。
 - 后备请求去掉网址片段；交给后备前按当前私网设置独立检查主机。
-- 记账：Parallel 按回复 `usage[].count`（解析失败也记，缺用量按页数估），DeepSeek 只计取到正文的页。哪一家回了 200、内容却残缺读不出来，都照报价估着记（`Error::BadReply`）；超时、连不上不知道收没收，不记，但换下一家前算进这次可能已花的。
+- 记账：Parallel 按回复 `usage[].count`（解析失败也记，缺用量按页数估），DeepSeek 只计取到正文的页。哪一家回了 200 后断流或内容残缺读不出来，都照报价估着记（`Error::BadReply`）；超时、连不上不知道收没收，不记，但换下一家前算进这次可能已花的。
 - 付费服务交回 Markdown，不写缓存；结果写明 `via` 和 `fallback_from`。最后才调 App 的 `Fallback`（费用由 App 处理）。全部失败返回本机错误并追加后备的原因。
 
 ## 8. 缓存和站点间隔
 
 细则见 `src/cache.rs`、`src/cache/disk.rs`、`src/store.rs`、`src/pacer.rs` 开头。
 
-- **调用方持有**：`PageCache` 和 `HostPacer` 放进 `FetchOptions`；不给就每次都抓、不隔开。Markdown 版、渲染出的 HTML、robots.txt 各存一格，换了请求头（User-Agent、Cookie、Accept-Language……）也另存；出错的和后备取回的不存。
+- **调用方持有**：`PageCache` 和 `HostPacer` 放进 `FetchOptions`；不给就每次都抓、不隔开。Markdown 版、渲染出的 HTML、robots.txt 各存一格，换了请求头（User-Agent、Cookie、Accept-Language……）也另存，渲染只分 User-Agent；出错的和后备取回的不存。
 - **命中**：不联网、不等间隔，但网址、名单、出现过的网址、robots.txt 在查缓存之前照查；当初放开内网、跳到别的网站、上限比这次大时抓的，这次不放开就重抓。
 - **磁盘上的**（`engine` 命令默认用，跨调用、跨进程）：锁拿不到、索引读不懂、磁盘满、没权限都当这次没有缓存，不报错（间隔退回只管本进程）。带了 `Accept`、`Accept-Language` 以外请求头的抓取，不查也不存。
 

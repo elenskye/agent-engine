@@ -149,6 +149,18 @@ impl Response {
     }
 }
 
+/// 按成功请求计费的接口：200 后正文断了，和收到残缺的正文一样按报价记。
+pub(crate) fn send_paid(
+    transport: &dyn Transport,
+    req: &Request,
+    cancel: &Cancel,
+) -> Result<Response, Error> {
+    let mut ok = false;
+    transport
+        .send_with_head(req, cancel, &mut |head| ok = head.status == 200)
+        .map_err(|err| if ok { Error::BadReply } else { err })
+}
+
 /// 发请求的那一层。全部同步；实现要 `Send + Sync`，App 可以在线程间共用一份。
 pub trait Transport: Send + Sync {
     /// 查主机的地址（内网检查用）。查不到交 [`Error::UnknownHost`]。

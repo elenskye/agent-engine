@@ -17,7 +17,7 @@ use std::net::{
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 /// 同时最多几条连接（一个网页的子资源一般几十条）。
@@ -65,6 +65,23 @@ enum Target {
 
 type Host = Result<String, IpAddr>;
 
+/// 逐次重设剩余时间，防止慢速回复无限延长握手。
+fn read_until(mut stream: &TcpStream, deadline: Instant, mut bytes: &mut [u8]) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(io::ErrorKind::TimedOut)?;
+        stream.set_read_timeout(Some(remaining))?;
+        let n = stream.read(bytes)?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        bytes = &mut bytes[n..];
+    }
+    Ok(())
+}
+
 impl Upstream {
     /// 认不出、或渲染走不了的（`https://`、`socks4://`）交 `None`。没写协议的当 `http://`（和抓取一样）。
     pub(crate) fn parse(proxy: &str) -> Option<Self> {
@@ -97,22 +114,30 @@ impl Upstream {
     }
 
     /// 经代理连到目标。
-    fn connect(&self, host: &Host, port: u16) -> io::Result<TcpStream> {
-        let mut stream = (self.host.as_str(), self.port)
-            .to_socket_addrs()?
-            .find_map(|a| TcpStream::connect_timeout(&a, CONNECT).ok())
-            .ok_or(io::ErrorKind::NotConnected)?;
-        stream.set_read_timeout(Some(CONNECT))?;
+    fn negotiate(
+        &self,
+        stream: &mut TcpStream,
+        host: &Host,
+        port: u16,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        stream.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
         if self.socks {
-            self.socks5(&mut stream, host, port)?;
+            self.socks5(stream, host, port, deadline)?;
         } else {
-            self.tunnel(&mut stream, host, port)?;
+            self.tunnel(stream, host, port, deadline)?;
         }
         stream.set_read_timeout(None)?;
-        Ok(stream)
+        stream.set_write_timeout(None)
     }
 
-    fn tunnel(&self, stream: &mut TcpStream, host: &Host, port: u16) -> io::Result<()> {
+    fn tunnel(
+        &self,
+        stream: &mut TcpStream,
+        host: &Host,
+        port: u16,
+        deadline: Instant,
+    ) -> io::Result<()> {
         let host = shown(host);
         let mut head = Zeroizing::new(format!(
             "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n"
@@ -133,7 +158,7 @@ impl Upstream {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             let mut byte = [0u8; 1];
-            stream.read_exact(&mut byte)?;
+            read_until(stream, deadline, &mut byte)?;
             answer.push(byte[0]);
         }
         let ok = answer.starts_with(b"HTTP/1.")
@@ -145,14 +170,20 @@ impl Upstream {
             .ok_or_else(|| io::ErrorKind::ConnectionRefused.into())
     }
 
-    fn socks5(&self, stream: &mut TcpStream, host: &Host, port: u16) -> io::Result<()> {
+    fn socks5(
+        &self,
+        stream: &mut TcpStream,
+        host: &Host,
+        port: u16,
+        deadline: Instant,
+    ) -> io::Result<()> {
         let refused = || io::Error::from(io::ErrorKind::ConnectionRefused);
         stream.write_all(match self.auth {
             Some(_) => &[5, 2, 0, 2],
             None => &[5, 1, 0],
         })?;
         let mut method = [0u8; 2];
-        stream.read_exact(&mut method)?;
+        read_until(stream, deadline, &mut method)?;
         match (method, &self.auth) {
             ([5, 0], _) => {}
             ([5, 2], Some((name, password))) => {
@@ -162,7 +193,7 @@ impl Upstream {
                 login.extend_from_slice(password.as_bytes());
                 stream.write_all(&login)?;
                 let mut answer = [0u8; 2];
-                stream.read_exact(&mut answer)?;
+                read_until(stream, deadline, &mut answer)?;
                 if answer[1] != 0 {
                     return Err(refused());
                 }
@@ -187,7 +218,7 @@ impl Upstream {
         req.extend(port.to_be_bytes());
         stream.write_all(&req)?;
         let mut answer = [0u8; 4];
-        stream.read_exact(&mut answer)?;
+        read_until(stream, deadline, &mut answer)?;
         if answer[..2] != [5, 0] {
             return Err(refused());
         }
@@ -197,12 +228,12 @@ impl Upstream {
             4 => 16,
             3 => {
                 let mut len = [0u8; 1];
-                stream.read_exact(&mut len)?;
+                read_until(stream, deadline, &mut len)?;
                 len[0] as usize
             }
             _ => return Err(refused()),
         };
-        stream.read_exact(&mut vec![0u8; rest + 2])
+        read_until(stream, deadline, &mut vec![0u8; rest + 2])
     }
 }
 
@@ -349,24 +380,35 @@ fn serve(
     let Some(target) = handshake(&mut client, guard)? else {
         return Ok(());
     };
-    let upstream = match (&target, &guard.upstream) {
-        (Target::Remote(host, port), Some(proxy)) => proxy.connect(host, *port).ok(),
-        (Target::Remote(..), None) => None,
-        (Target::Addrs(addrs), _) => addrs
-            .iter()
-            .find_map(|a| TcpStream::connect_timeout(a, CONNECT).ok()),
+    let addrs = match (&target, &guard.upstream) {
+        (Target::Remote(..), Some(proxy)) => (proxy.host.as_str(), proxy.port)
+            .to_socket_addrs()
+            .map(|a| a.collect())
+            .unwrap_or_default(),
+        (Target::Remote(..), None) => vec![],
+        (Target::Addrs(addrs), _) => addrs.clone(),
     };
-    let Some(upstream) = upstream else {
+    let deadline = Instant::now() + CONNECT;
+    let Some(mut upstream) = addrs.into_iter().find_map(|a| {
+        TcpStream::connect_timeout(&a, deadline.checked_duration_since(Instant::now())?).ok()
+    }) else {
         return reply(&mut client, UNREACHABLE);
     };
-    reply(&mut client, 0)?;
-    client.set_read_timeout(None)?;
     if let Some(streams) = live.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
         streams.push(upstream.try_clone()?);
     } else {
         // 代理已经关了
         return Ok(());
     }
+    if let (Target::Remote(host, port), Some(proxy)) = (&target, &guard.upstream)
+        && proxy
+            .negotiate(&mut upstream, host, *port, deadline)
+            .is_err()
+    {
+        return reply(&mut client, UNREACHABLE);
+    }
+    reply(&mut client, 0)?;
+    client.set_read_timeout(None)?;
     let (mut c_read, mut u_write) = (client.try_clone()?, upstream.try_clone()?);
     let up = std::thread::Builder::new()
         .stack_size(STACK)
@@ -653,6 +695,40 @@ mod tests {
             }
         });
         (port, asked)
+    }
+
+    #[test]
+    fn cancelled_tunnel() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let proxy = Proxy::start(Guard {
+            upstream: Upstream::parse(&format!("http://127.0.0.1:{port}")),
+            ..Guard::default()
+        })
+        .unwrap();
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy.port)).unwrap();
+        client
+            .write_all(b"\x05\x01\x00\x05\x01\x00\x03\x0cpage.invalid\x01\xbb")
+            .unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let start = Instant::now();
+        let mut peer = loop {
+            if let Ok((s, _)) = listener.accept() {
+                break s;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+            let mut one = [0; 1];
+            peer.read_exact(&mut one).unwrap();
+            headers.push(one[0]);
+        }
+        let mut buf = [0; 1];
+        drop(proxy);
+        assert_eq!(peer.read(&mut buf).unwrap(), 0);
     }
 
     #[test]

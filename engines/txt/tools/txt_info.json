@@ -18,7 +18,7 @@
       "cover": {
         "type": "boolean",
         "default": false,
-        "description": "EPUB：把封面图作附件交回",
+        "description": "EPUB：附封面图，超限则跳过",
         "details": "原字节原格式（JPEG、PNG、GIF、WebP、SVG），超过 10 MB 的只说大小不附。不写时只说有没有、多大。"
       }
     },

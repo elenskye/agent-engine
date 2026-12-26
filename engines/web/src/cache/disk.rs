@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 索引格式的版本；对不上就清掉重建。
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const INDEX: &str = "pages.json";
 /// robots.txt 最多存几个网站、合计多少字节。
 const ROBOTS_SITES: usize = 1000;
@@ -391,5 +391,15 @@ mod tests {
             robots_file("http://example.com:8080"),
             "robots/http___example.com_8080.json"
         );
+    }
+
+    #[test]
+    fn legacy_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = Disk::new(dir.path().to_owned(), Duration::from_secs(60), 10, 1024);
+        let mut old = Index::new();
+        old.version = 1;
+        std::fs::write(dir.path().join(INDEX), serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(matches!(disk.read_index(), Read::Broken));
     }
 }

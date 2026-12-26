@@ -86,8 +86,11 @@ impl Client<'_> {
         request.max_bytes = 20 * 1024 * 1024;
         retry(
             cancel,
-            || self.transport.send(&request, cancel),
+            || crate::transport::send_paid(self.transport, &request, cancel),
             |response| {
+                if response.status == 200 && response.truncated {
+                    return Err((Error::BadReply, false));
+                }
                 let body = serde_json::from_slice(&response.body).ok();
                 if let Some(error) =
                     body_error(response.status, body.as_ref().unwrap_or(&Value::Null))
@@ -96,11 +99,7 @@ impl Client<'_> {
                     return Err((error, retry));
                 }
                 Err(match response.status {
-                    200 => {
-                        return body
-                            .filter(|_| !response.truncated)
-                            .ok_or((Error::BadReply, false));
-                    }
+                    200 => return body.ok_or((Error::BadReply, false)),
                     401 => (Error::Auth, false),
                     402 => (Error::Quota, false),
                     403 if forbidden_is_quota => (Error::Quota, false),
@@ -167,4 +166,42 @@ pub(crate) fn published(value: &Value) -> Option<String> {
             }
         })
         .then(|| date.to_owned())
+}
+
+#[test]
+fn broken_success() {
+    struct Broken;
+    impl Transport for Broken {
+        fn resolve(&self, _: &str, _: u16) -> Result<Vec<std::net::IpAddr>, Error> {
+            unreachable!()
+        }
+        fn send(&self, _: &Request, _: &Cancel) -> Result<Response, Error> {
+            Err(Error::Network)
+        }
+        fn send_with_head(
+            &self,
+            _: &Request,
+            _: &Cancel,
+            head: &mut dyn FnMut(&Response),
+        ) -> Result<Response, Error> {
+            head(&Response::new(200));
+            Err(Error::Network)
+        }
+    }
+    let client = Client {
+        key: "x",
+        base: "https://example.invalid",
+        transport: &Broken,
+    };
+    assert_eq!(
+        client.post(
+            "/",
+            ("x", "x".into()),
+            Value::Null,
+            &Cancel::new(),
+            |_, _| None,
+            false
+        ),
+        Err(Error::BadReply)
+    );
 }

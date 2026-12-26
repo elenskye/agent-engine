@@ -11,7 +11,7 @@
     },
     "required": ["file"]
   },
-  "result": "Markdown 给出文件摘要。data 附 page_count、info、题录 bibliography（各字段按 XMP、Info 排列，优先取非可疑值）。请求统计图片时，附含图页数和完整 CSV 附件名。",
+  "result": "Markdown 给出文件摘要。data 附 page_count、info、题录 bibliography（各字段按 XMP、Info 排列，跳过多层或超限的 XMP，优先取非可疑值）。请求统计图片时，附含图页数和完整 CSV 附件名。",
   "result_schema": {
     "type": "object",
     "properties": {

@@ -13,6 +13,33 @@ use engine_core::encoding::{Decoded, decode};
 use super::Hit;
 use crate::{Error, Options};
 
+/// 从原文的行首独立核对属性和正文的边界，防止定位和写入一起改错段。
+pub(crate) fn check_front(
+    doc: &crate::Document,
+    text: &str,
+    edits: &[super::TextEdit],
+    hits: &[Hit],
+) -> Result<(), Error> {
+    if let Some(fm) = &doc.meta.front_matter
+        && doc.format == crate::Format::Markdown
+    {
+        let end = text
+            .match_indices('\n')
+            .nth((fm.last - 2) as usize)
+            .map(|(i, _)| i + 1)
+            .ok_or(Error::VerifyFailed)?;
+        for hit in hits {
+            if let Some(key) = super::given_key(&edits[hit.edit - 1]) {
+                let inside = key.starts_with("fm-");
+                if (inside && hit.range.end > end) || (!inside && hit.range.start < end) {
+                    return Err(Error::VerifyFailed);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 核对新文件；不过报 `VerifyFailed`，过了交回提醒。
 pub(crate) fn check(
     old: &[u8],
@@ -166,6 +193,23 @@ mod tests {
             range,
             new: new.into(),
         }
+    }
+
+    #[test]
+    fn wrong_front() {
+        let old = b"---\ntitle: A\n---\n\ntitle: A\n";
+        let decoded = decode(old, None).unwrap();
+        let opts = Options::default();
+        let doc = crate::from_bytes(old, Some("a.md"), &opts).unwrap();
+        let edits = [super::super::TextEdit {
+            key: Some(doc.units[0].key.clone()),
+            ..Default::default()
+        }];
+        let i = decoded.text.find('A').unwrap();
+        let hits = [hit(i..i + 1, "B")];
+        let wrong = b"---\ntitle: B\n---\n\ntitle: A\n";
+        assert!(check(old, wrong, &decoded, &hits, Some("a.md"), &opts).is_ok());
+        assert!(check_front(&doc, &decoded.text, &edits, &hits).is_err());
     }
 
     #[test]

@@ -46,10 +46,7 @@ impl Layer {
                 return false;
             };
             // 左右半圈的墨迹框可相邻，合起来应接近一个字宽。
-            let both = union(a, b);
-            both.width <= 1.4 * both.height
-                && super::geometry::intersection(a, b)
-                    .is_some_and(|r| r.height > 0.5 * a.height.min(b.height))
+            halves(a, b)
         }) {
             let mut merged = Vec::new();
             let mut iter = glyphs.into_iter();
@@ -206,6 +203,15 @@ pub(super) fn unique_range(
     Some(start..last + ch.len_utf8())
 }
 
+#[cfg(any(feature = "pdfium", test))]
+fn halves(a: Rect, b: Rect) -> bool {
+    let both = union(a, b);
+    both.width <= 1.4 * both.height
+        && super::geometry::top(a).min(super::geometry::top(b)) - a.y.max(b.y)
+            > 0.5 * a.height.min(b.height)
+        && a.x.max(b.x) - super::geometry::right(a).min(super::geometry::right(b))
+            <= 0.2 * both.height
+}
 #[cfg(test)]
 mod tests {
     use super::{Layer, Rect};
@@ -260,5 +266,17 @@ mod tests {
             layer.line_extents(first..second + 3),
             [(100.0, 110.0), (85.0, 96.0)]
         );
+    }
+    #[test]
+    fn touching_halves() {
+        let a = Rect {
+            x: 0.,
+            y: 0.,
+            width: 5.,
+            height: 10.,
+        };
+        assert!(super::halves(a, Rect { x: 5., ..a }));
+        assert!(!super::halves(a, Rect { x: 5., y: 9., ..a }));
+        assert!(!super::halves(a, Rect { x: 30., ..a }));
     }
 }

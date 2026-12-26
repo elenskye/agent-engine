@@ -304,8 +304,9 @@ impl<'a> Client<'a> {
         let mut attempt = 0;
         loop {
             cancel.check().map_err(|_| Error::Cancelled)?;
-            let resp = self.transport.send(&req, cancel)?;
+            let resp = crate::transport::send_paid(self.transport, &req, cancel)?;
             match resp.status {
+                200 if resp.truncated => return Err(Error::BadReply),
                 200 => {
                     let v: Value =
                         serde_json::from_slice(&resp.body).map_err(|_| Error::BadReply)?;

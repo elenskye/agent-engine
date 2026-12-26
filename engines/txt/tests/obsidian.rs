@@ -502,3 +502,47 @@ fn no_cover_and_too_big() {
     );
     assert_eq!(data["bytes"], big.len());
 }
+
+#[test]
+fn body_key() {
+    let path = file("same.md", b"---\ntitle: A\n---\n\ntitle: A\n");
+    let key = call("txt_read", json!({"file":path})).unwrap().data["keys"][0].clone();
+    let out = edit(&path, json!({"key":key,"old":"A","new":"B"})).unwrap();
+    assert_eq!(out, b"---\ntitle: A\n---\n\ntitle: B\n");
+}
+
+#[test]
+fn front_budget() {
+    let path = file(
+        "budget.md",
+        format!("---\ntitle: {}\nb: c\n---\n", "中".repeat(393)).as_bytes(),
+    );
+    let first = call(
+        "txt_read",
+        json!({"file":path,"lines":"2-3","max_chars":200}),
+    )
+    .unwrap();
+    assert_eq!(first.data["next"]["column"], 201);
+    let second = call(
+        "txt_read",
+        json!({"file":path,"lines":"2-3","column":201,"max_chars":200}),
+    )
+    .unwrap();
+    assert!(second.text.contains(&"中".repeat(200)));
+    assert_eq!(second.data["next"]["lines"], "3");
+}
+
+#[test]
+fn large_guide() {
+    let book = epub(
+        "",
+        "",
+        "<guide><reference type='cover' href='big'/></guide>",
+        &[("OEBPS/big", &[0; 4096])],
+    );
+    let opts = Options {
+        max_bytes: 1024,
+        ..Options::default()
+    };
+    assert!(engine_txt::epub_cover(&book, &opts).unwrap().is_none());
+}

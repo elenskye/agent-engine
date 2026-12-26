@@ -197,7 +197,13 @@ fn split(grid: &Grid, word: &Word) -> Vec<(Option<usize>, Range<usize>)> {
     }
     // 压着格线的单个字母、数字跟着它那个词走。
     while runs.len() > 1 && word.chars.len() > 2 {
-        let Some(at) = runs.iter().position(|(_, r)| r.len() == 1) else {
+        let Some(at) = runs.iter().position(|(cell, r)| {
+            if r.len() != 1 {
+                return false;
+            }
+            let quad = &word.chars[r.start].1;
+            cell.is_none() || quad.iter().any(|&p| locate(p) != *cell)
+        }) else {
             break;
         };
         let (_, lone) = runs.remove(at);
@@ -424,13 +430,19 @@ impl Filled {
                 let system = slot.text.trim();
                 let agreed = system.is_empty() || same(&text, system) || {
                     // 文档识别把同一行隔壁几格的字也并了进来，拆开以后都对得上。
-                    let beside = || {
-                        let row = |c: &super::grid::Slot| c.rows.contains(&slot.rows.start);
-                        grid.cells.iter().zip(&read).filter(move |(c, _)| row(c))
-                    };
                     !text.is_empty()
                         && rest(system, &text).is_some_and(|rest| {
-                            rest.iter().all(|t| beside().any(|(_, r)| has(&r.0, t)))
+                            let mut neighbors = grid
+                                .cells
+                                .iter()
+                                .zip(&read)
+                                .enumerate()
+                                .filter(|(i, (c, _))| {
+                                    *i != index && c.rows.contains(&slot.rows.start)
+                                })
+                                .flat_map(|(_, (_, r))| r.0.split_whitespace());
+                            rest.into_iter()
+                                .all(|token| neighbors.any(|other| same(other, token)))
                         })
                 };
                 let only_system = text.is_empty() && !system.is_empty();
@@ -533,16 +545,14 @@ fn assemble(pieces: Vec<Piece>, frame: &Frame) -> String {
 
 /// `all` 去掉 `part` 的各段还剩哪几段；`part` 有不在里面的就是 None。
 fn rest<'a>(all: &'a str, part: &str) -> Option<Vec<&'a str>> {
-    let mut left: Vec<&str> = all.split_whitespace().collect();
-    for one in part.split_whitespace() {
-        let at = left.iter().position(|t| same(t, one))?;
-        left.remove(at);
+    let mut expected = part.split_whitespace().peekable();
+    let mut left = Vec::new();
+    for token in all.split_whitespace() {
+        if expected.next_if(|t| same(t, token)).is_none() {
+            left.push(token);
+        }
     }
-    Some(left)
-}
-
-fn has(text: &str, one: &str) -> bool {
-    text.split_whitespace().any(|t| same(t, one))
+    expected.next().is_none().then_some(left)
 }
 
 /// 归一化以后一样：空白、全角半角、大小写、几种点和横线不算不一样。
@@ -560,4 +570,42 @@ fn same(a: &str, b: &str) -> bool {
             .collect()
     };
     plain(a) == plain(b)
+}
+
+#[test]
+fn three_digits() {
+    let grid = Grid {
+        rows: 1,
+        cols: 3,
+        cells: (0..3)
+            .map(|i| {
+                let x = i as f64 * 20.;
+                super::grid::Slot {
+                    rows: 0..1,
+                    cols: i..i + 1,
+                    text: (i + 1).to_string(),
+                    confidence: 1.,
+                    quad: [(x, 0.), (x + 20., 0.), (x + 20., 20.), (x, 20.)],
+                }
+            })
+            .collect(),
+    };
+    let word = Word {
+        line: 0,
+        text: "123",
+        confidence: 1.,
+        height: 20.,
+        chars: (0..3)
+            .map(|i| {
+                let x = i as f64 * 20. + 5.;
+                (i..i + 1, [(x, 0.), (x + 10., 0.), (x + 10., 20.), (x, 20.)])
+            })
+            .collect(),
+    };
+    assert_eq!(split(&grid, &word).len(), 3);
+}
+
+#[test]
+fn reversed_numbers() {
+    assert!(rest("34 12", "12 34").is_none());
 }

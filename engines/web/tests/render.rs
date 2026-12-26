@@ -538,3 +538,18 @@ fn renderers_get_the_app_proxy_or_do_not_run() {
         }
     }
 }
+
+#[test]
+fn rendered_agent() {
+    let fake = Arc::new(fake());
+    let mut opts = FetchOptions {
+        renderer: Some(fake.clone()),
+        cache: Some(Arc::new(PageCache::new())),
+        ..Default::default()
+    };
+    for agent in ["A/1", "B/2", "B/2"] {
+        opts.user_agent = agent.into();
+        render(SHELL, &opts, fake.as_ref(), &Cancel::new()).unwrap();
+    }
+    assert_eq!(fake.renders().len(), 2);
+}
