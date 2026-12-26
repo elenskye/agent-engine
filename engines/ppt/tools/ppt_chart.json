@@ -3,7 +3,7 @@
   "title": "加和改图表",
   "summary": "在演示文稿里加原生图表，改数据、图型和样子",
   "description": "加、改、换 .pptx 原生图表（含组合图），可编辑数据。挪、删图表用 ppt_object。",
-  "details": "图表是原生的：部件、缓存和内嵌工作簿从同一份数据出，三处一致。原来没有内嵌工作簿的图，改数据时补一份。缓存和工作簿不一致的图，读出来的是画面上看到的（缓存），改数据后两处都是新的。外链数据的图只读，改它拒绝。新式图表（waterfall、funnel、sunburst、treemap、histogram、pareto、box_whisker）能新建，要 PowerPoint 2016 以后才看得到，老版本里是一块灰底；已有的只读，要改就删掉重建；series 不收 type、secondary，图例没有 top_right，标签位置只有瀑布图能设 outside_end，旭日图、树状图没有坐标轴，漏斗图只有分类轴；瀑布图用 subtotals 标小计，直方图、一列原始数的排列图用 binning 分箱，箱线图的画法在 series 的 box_whisker。复制页时图表和工作簿各复制一份，改副本不动原页。换图型：column、bar、line、area、pie 之间互换，scatter 只和 scatter 换，组合图不能直接换成饼图。 set_data 检查其他图表的标题、隐藏系列、标签、误差线等引用；范围无法确定时也拒绝，可用 replace 整张重做，会换成仅含新数据的工作簿。缓存展开前按转义后大小估算图表 XML，超过 64 MiB 报 too_large。",
+  "details": "图表是原生的：部件、缓存和内嵌工作簿从同一份数据出，三处一致。原来没有内嵌工作簿的图，改数据时补一份。缓存和工作簿不一致的图，读出来的是画面上看到的（缓存），改数据后两处都是新的。外链数据的图只读，改它拒绝。新式图表（waterfall、funnel、sunburst、treemap、histogram、pareto、box_whisker）支持增改，跨图型用 replace；旧版只显示替身；series 不收 type、secondary，图例没有 top_right，标签位置只有瀑布图能设 outside_end，旭日图、树状图没有坐标轴，漏斗图只有分类轴；瀑布图用 subtotals 标小计，直方图、一列原始数的排列图用 binning 分箱，箱线图的画法在 series 的 box_whisker。复制页时图表和工作簿各复制一份，改副本不动原页。换图型：column、bar、line、area、pie 之间互换，scatter 只和 scatter 换，组合图不能直接换成饼图。 set_data 检查其他图表的标题、隐藏系列、标签、误差线等引用；范围无法确定时也拒绝，可用 replace 整张重做，会换成仅含新数据的工作簿。缓存展开前按转义后大小估算图表 XML，超过 64 MiB 报 too_large。",
   "params": {
     "type": "object",
     "properties": {

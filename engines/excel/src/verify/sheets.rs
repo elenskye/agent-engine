@@ -378,7 +378,8 @@ pub fn compare_sheets(
     let old_sheet_names: Vec<String> = old.iter().map(|s| s.name.clone()).collect();
     let wanted = Wanted::of(&old_names, &old_sheet_names, req)?;
     // 复制带的对象（`copy.rs`）：图表、备注、表格对象和原表的比
-    let copied = super::copy::compare_copies(before, after, req, max)?;
+    let mut chart_names = HashMap::new();
+    let copied = super::copy::compare_copies(before, after, req, max, &mut chart_names)?;
     let named = |cells: Contents, ctx: usize| -> Contents {
         cells
             .into_iter()
@@ -492,6 +493,7 @@ pub fn compare_sheets(
             comment.clone(),
         ));
     }
+    expect_names.extend(chart_names.into_iter().map(|(n, t)| (n, None, t, None)));
     let mut got_names: Vec<_> = new_names
         .iter()
         .map(|(n, l, t, c)| (n.clone(), *l, canon(t, &same), c.clone()))

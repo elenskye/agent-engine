@@ -659,7 +659,7 @@ pub(super) fn apply(bytes: &[u8], req: &SheetEdit, open: &Open<'_>) -> Result<Ed
         &view_tags,
         &tabs,
         &layout,
-        &added.fresh,
+        &added,
         &name_formulas,
         req,
         &old_index,
@@ -1367,6 +1367,7 @@ struct Added {
     fresh: HashMap<Origin, (String, String, u32)>,
     types_xml: String,
     /// 复制的第几项带的表格对象改名、改指新表的图（见 `copy.rs`）。
+    chart_names: Vec<(String, String)>,
     copies: HashMap<usize, CopiedObjects>,
 }
 
@@ -1434,6 +1435,23 @@ impl Added {
         } else {
             Some(Copier::new(pkg, graph, &overrides, patched, &defined)?)
         };
+        if let Some(c) = &mut copier {
+            let xml = pkg.read(wb_path)?.ok_or_else(damaged)?;
+            for n in &wb.names {
+                if key(&n.name).starts_with("_xlchart.")
+                    && let Some((i, j)) = n.text
+                {
+                    let formula = quick_xml::escape::unescape(&xml[i..j]).map_err(|_| damaged())?;
+                    if c.chart_refs
+                        .insert(key(&n.name), formula.into_owned())
+                        .is_some()
+                    {
+                        return Err(damaged());
+                    }
+                }
+            }
+        }
+        let mut chart_names = vec![];
         let mut copies: HashMap<usize, CopiedObjects> = HashMap::new();
 
         let mut new_parts: Vec<(String, NewPart)> = vec![];
@@ -1482,6 +1500,7 @@ impl Added {
                         xml,
                         &mut new_name,
                     )?;
+                    chart_names.extend(copied.chart_names);
                     let rels = copied.rels;
                     let xml = copied.xml;
                     new_parts.extend(copied.parts);
@@ -1516,6 +1535,7 @@ impl Added {
             fresh,
             types_xml,
             copies,
+            chart_names,
         })
     }
 }
@@ -1570,7 +1590,7 @@ fn workbook_xml(
     view_tags: &[&str],
     tabs: &Tabs<'_>,
     layout: &Layout,
-    fresh: &HashMap<Origin, (String, String, u32)>,
+    added: &Added,
     name_formulas: &[Option<String>],
     req: &SheetEdit,
     old_index: &HashMap<String, usize>,
@@ -1580,7 +1600,14 @@ fn workbook_xml(
     let np = names_out.plan;
     let pfx = wb.sheet_tag.strip_suffix("sheet").unwrap_or("");
     // 新加的名称，接在已有的后面
+    let fresh = &added.fresh;
     let mut fresh_names = String::new();
+    for (name, formula) in &added.chart_names {
+        fresh_names.push_str(&format!(
+            r#"<{pfx}definedName name="{name}" hidden="1">{}</{pfx}definedName>"#,
+            esc(formula)
+        ));
+    }
     for (a, text) in np.added.iter().zip(names_out.added) {
         let mut attrs = format!(" name=\"{}\"", esc_attr(&a.name));
         if let Some(c) = &a.comment {

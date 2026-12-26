@@ -233,7 +233,7 @@ fn vml_shape(xml: &str) -> (String, Vec<u32>) {
 }
 
 /// 比一对部件（原来的、复制出来的）和它们下面的关系。
-struct Check<'z> {
+struct Check<'z, 'a> {
     old: &'z Zip<'z>,
     new: &'z Zip<'z>,
     /// 原表、新表的名字（图表 `c:f` 里换的）。
@@ -243,9 +243,11 @@ struct Check<'z> {
     tables: Vec<(String, String)>,
     /// 新部件不该重复（两处复制落到同一个部件）。
     seen: HashSet<String>,
+    hidden: &'a mut HashMap<String, String>,
+    originals: &'a HashMap<String, String>,
 }
 
-impl Check<'_> {
+impl Check<'_, '_> {
     fn rels(&mut self, old_part: &str, new_part: &str) -> Result<()> {
         let mut a: Vec<Rel> = self.old.rels(old_part)?;
         let mut b: Vec<Rel> = self.new.rels(new_part)?;
@@ -306,14 +308,28 @@ impl Check<'_> {
                     }
                 };
                 let same = |n: &str| n.to_string();
-                if os != ns
-                    || of.len() != nf.len()
-                    || of
-                        .iter()
-                        .zip(&nf)
-                        .any(|(o, n)| canon(o, &map) != canon(n, &same))
-                {
+                if os != ns || of.len() != nf.len() {
                     return fail();
+                }
+                let mut allocated = HashMap::new();
+                for (o, n) in of.iter().zip(&nf) {
+                    let id = low(o.trim());
+                    if kind == "chartEx" && id.starts_with("_xlchart.") {
+                        let formula = self.originals.get(&id).ok_or(Error::VerifyFailed)?;
+                        let dest = low(n.trim());
+                        if !dest.starts_with("_xlchart.") || self.originals.contains_key(&dest) {
+                            return fail();
+                        }
+                        if let Some(prior) = allocated.insert(id, dest.clone()) {
+                            if prior != dest {
+                                return fail();
+                            }
+                        } else if self.hidden.insert(dest, canon(formula, &map)).is_some() {
+                            return fail();
+                        }
+                    } else if canon(o, &map) != canon(n, &same) {
+                        return fail();
+                    }
                 }
             }
             "vmlDrawing" => {
@@ -403,12 +419,14 @@ pub(super) fn compare_copies(
     after: &[u8],
     req: &SheetEdit,
     max: u64,
+    hidden: &mut HashMap<String, String>,
 ) -> Result<Vec<Vec<(String, String)>>> {
     if req.copy.is_empty() {
         return Ok(vec![]);
     }
     let old = Zip::open(before, max)?;
     let new = Zip::open(after, max)?;
+    let originals = super::charts::chart_names(&old)?;
     let old_sheets = old.sheets()?;
     let new_sheets = new.sheets()?;
     let find = |list: &[(String, Option<Rel>)], name: &str| -> Result<String> {
@@ -439,6 +457,8 @@ pub(super) fn compare_copies(
             to: c.name.clone(),
             tables: vec![],
             seen,
+            hidden,
+            originals: &originals,
         };
         check.rels(&src, &copy)?;
         seen = check.seen;

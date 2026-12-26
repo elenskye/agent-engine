@@ -553,13 +553,19 @@ fn hidden_names_written_by_excel_are_followed() {
         json!({"edit": [{"sheet": "数 据", "chart": 1, "data": "A1:B6"}]}),
     );
     let xml = part(&two, EX);
-    assert!(xml.contains("<cx:idx val=\"4\"/>") && !xml.contains("_xlchart"));
+    assert!(
+        xml.contains("<cx:idx val=\"4\"/>") && !part(&two, "xl/workbook.xml").contains("_xlchart")
+    );
 }
 
 /// 经工具调一次，交回新文件。
 fn tool(source: &[u8], edits: Value) -> Vec<u8> {
     use engine_core::call::{AttachmentContent, LocalHost};
-    let dir = std::env::temp_dir().join(format!("engine-excel-chart-ex-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "engine-excel-chart-ex-{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("表.xlsx");
     std::fs::write(&path, source).unwrap();
@@ -618,7 +624,7 @@ fn replace_crosses_between_old_and_new_kinds() {
 #[test]
 fn a_copied_sheet_brings_its_own_chart_parts() {
     use engine_core::call::LocalHost;
-    let (one, _) = done(&book(), add("treemap"));
+    let one = native();
     let dir =
         std::env::temp_dir().join(format!("engine-excel-chart-ex-copy-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -641,13 +647,30 @@ fn a_copied_sheet_brings_its_own_chart_parts() {
     };
     let got = charts(bytes);
     assert_eq!(got.len(), 2);
-    assert!(got.iter().all(|c| c.kind == "treemap" && c.editable));
+    assert!(got.iter().all(|c| c.kind == "waterfall" && c.editable));
     // 每张图都带着自己的样式、配色。
     for n in ["chartEx1", "chartEx2"] {
         let rels = part(bytes, &format!("xl/charts/_rels/{n}.xml.rels"));
         assert!(rels.contains("chartStyle") && rels.contains("chartColorStyle"));
     }
     assert!(got[1].series[0].values.as_deref().unwrap().contains("副本"));
+    let request =
+        serde_json::from_value(json!({"copy":[{"sheet":"数 据","name":"副本"}]})).unwrap();
+    for (file, from, to) in [
+        ("xl/workbook.xml", "副本!$B$2", "原表!$B$2"),
+        ("xl/charts/chartEx2.xml", "_xlchart.v1.1", "_xlchart.v1.0"),
+        ("xl/workbook.xml", "_xlchart.v1.1", "_xlchart.v1.0"),
+        ("xl/workbook.xml", "_xlchart.v1.1", "_xlchart.v1.100"),
+    ] {
+        let broken = swap(bytes, file, from, to);
+        assert!(verify::compare_sheets(&one, &broken, &request, &open()).is_err());
+    }
+    let (deleted, _) = done(bytes, json!({"delete":[{"sheet":"副本","chart":1}]}));
+    assert_eq!(
+        charts(&deleted)[0].series[0].values,
+        charts(&one)[0].series[0].values
+    );
+    assert!(!part(&deleted, "xl/workbook.xml").contains("副本!"));
 }
 
 /// 写七种图各一份，另有一份带样子的、一份换过数据的，给真机验收：
@@ -790,4 +813,128 @@ fn several_new_style_charts_in_one_batch() {
     let got = charts(&out);
     assert_eq!(got.len(), 5);
     assert_eq!(got[0].title.as_deref(), Some("第二张"));
+}
+
+#[test]
+fn recolor_existing_labels() {
+    let (src, _) = done(&book(), add("treemap"));
+    let (new, _) = done(
+        &src,
+        json!({"edit":[{"sheet":"数 据","chart":1,"series":[{"index":1,"color":"#FFFFCC"}]}]}),
+    );
+    assert!(part(&new, EX).contains("404040"));
+}
+
+#[test]
+#[ignore = "用 Excel 另存的文件生成验收稿"]
+fn native_round2() {
+    use engine_excel::edit::{AddCols, DeleteCols};
+    use engine_excel::sheets::{self, SheetEdit};
+    let out = std::path::PathBuf::from(std::env::var("ENGINE_CHARTEX_OUT").unwrap());
+    for kind in ["waterfall", "funnel", "treemap", "styled"] {
+        let src = std::fs::read(
+            std::path::Path::new(&std::env::var("ENGINE_CHARTEX_IN").unwrap())
+                .join(format!("{kind}.xlsx")),
+        )
+        .unwrap();
+        let all = charts(&src);
+        let c = &all[0];
+        assert!(c.editable && c.series[0].values.as_deref().unwrap().contains('!'));
+        let sheet = &c.sheet;
+        let save =
+            |op: &str, b: &[u8]| std::fs::write(out.join(format!("{kind}-{op}.xlsx")), b).unwrap();
+        let region = if matches!(c.kind.as_str(), "sunburst" | "treemap") {
+            "D1:F5"
+        } else if c.kind == "funnel" {
+            "A1:B5"
+        } else {
+            "A1:B6"
+        };
+        let (style, _) = done(
+            &src,
+            json!({"edit":[{"sheet":sheet,"chart":1,"title":"修改标题"}]}),
+        );
+        save("edit", &style);
+        let (new, _) = done(
+            &src,
+            json!({"edit":[{"sheet":sheet,"chart":1,"data":region}]}),
+        );
+        save("data", &new);
+        let (del, _) = done(&src, json!({"delete":[{"sheet":sheet,"chart":1}]}));
+        save("delete", &del);
+        let rep = tool(
+            &src,
+            json!([{"action":"replace","sheet":sheet,"id":1,"chart":{"type":"column","data":"A1:B6"}}]),
+        );
+        save("replace", &rep);
+        for (op, params) in [
+            ("copy", json!({"copy":[{"sheet":sheet,"name":"副本"}]})),
+            ("rename", json!({"rename":[{"sheet":sheet,"to":"新表"}]})),
+        ] {
+            let r = sheets::edit(
+                &src,
+                &open(),
+                &serde_json::from_value::<SheetEdit>(params).unwrap(),
+            )
+            .unwrap();
+            let b = r.bytes.unwrap_or_else(|| panic!("{:?}", r.rejected));
+            let got = charts(&b);
+            assert_eq!(
+                got.len(),
+                if op == "copy" {
+                    2 * all.len()
+                } else {
+                    all.len()
+                }
+            );
+            let dest = if op == "copy" { "副本" } else { "新表" };
+            for chart in got.iter().filter(|g| g.sheet == dest) {
+                assert!(chart.series[0].values.as_deref().unwrap().contains(dest));
+            }
+            save(op, &b);
+        }
+        let plus = edit(
+            &src,
+            &open(),
+            &Edit {
+                add_rows: vec![AddRows {
+                    sheet: sheet.clone(),
+                    after: 0,
+                    rows: vec![vec!["新增".into()]],
+                }],
+                add_cols: vec![AddCols {
+                    sheet: sheet.clone(),
+                    after: String::new(),
+                    cols: vec![vec!["新增".into()]],
+                    from_row: 1,
+                }],
+                ..Edit::default()
+            },
+        )
+        .unwrap();
+        let b = plus.bytes.unwrap_or_else(|| panic!("{:?}", plus.rejected));
+        assert_ne!(charts(&b)[0].series[0].values, c.series[0].values);
+        save("insert", &b);
+        let minus = edit(
+            &b,
+            &open(),
+            &Edit {
+                delete_rows: vec![DeleteRows {
+                    sheet: sheet.clone(),
+                    rows: vec![1],
+                }],
+                delete_cols: vec![DeleteCols {
+                    sheet: sheet.clone(),
+                    cols: vec!["A".into()],
+                }],
+                ..Edit::default()
+            },
+        )
+        .unwrap();
+        let b = minus
+            .bytes
+            .unwrap_or_else(|| panic!("{:?}", minus.rejected));
+        assert_eq!(charts(&b)[0].series[0].values, c.series[0].values);
+        save("remove", &b);
+    }
 }

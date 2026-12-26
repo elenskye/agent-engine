@@ -338,7 +338,11 @@ fn apply(
     let doc = parse(&text)?;
     let Fields { kind, rows, look } = read_fields(&e.chart)?;
     let target = plan.id.as_ref().and_then(|id| old.find(id));
-    let node_before = plan.id.as_ref().map(|id| node(&doc, id)).transpose()?;
+    let node_before = plan
+        .id
+        .as_ref()
+        .map(|id| super::session::locate(&doc, id, true))
+        .transpose()?;
     let mut frame = target
         .and_then(|e| e.frame.as_ref().map(|f| f.value))
         .unwrap_or_default();
@@ -433,11 +437,28 @@ fn apply(
     }
     names.push(name.clone());
     let create = matches!(e.action, ChartAction::Add | ChartAction::Replace);
-    let extended = create && kind.as_deref().is_some_and(|k| part::is_extended(k.trim()));
-    if extended && target.is_some() {
-        return Err(refused(
-            "普通图表不能原位换成新式图表：先用 ppt_object 删掉它，再用 add 在原处新建",
-        ));
+    let was_ex = target.is_some_and(
+        |t| matches!(&t.kind,Kind::Chart(c) if c.types.iter().any(|t|t.starts_with("cx:"))),
+    );
+    let extended = if create {
+        kind.as_deref().is_some_and(|k| part::is_extended(k.trim()))
+    } else {
+        was_ex
+    };
+    let wrapper = node_before
+        .and_then(|n| n.parent_element())
+        .filter(|n| n.tag_name().name() == "Choice")
+        .and_then(|n| n.parent_element());
+    if target.is_some_and(|t| t.alternate)
+        && (!was_ex
+            || wrapper.is_none_or(|w| {
+                w.children()
+                    .filter(|n| n.tag_name().name() == "Choice")
+                    .count()
+                    != 1
+            }))
+    {
+        return Err(refused("兼容分支里的图表无法唯一定位"));
     }
     let mut old_info = None;
     let mut old_xml = None;
@@ -450,14 +471,17 @@ fn apply(
         let Kind::Chart(c) = &t.kind else {
             unreachable!()
         };
-        if c.external || c.types.iter().any(|t| t.starts_with("cx:")) {
-            return Err(refused("外链数据或新式图表只能看，不能改"));
+        if c.external {
+            return Err(refused("外链数据只能看，不能改"));
         }
         let part = c.part.as_deref().ok_or_else(missing)?;
         let xml = s.text(part)?;
         let cd = parse(&xml)?;
         chart_rels = s.package.rels(part)?;
-        if let Some(ext) = kid(cd.root_element(), C, "externalData") {
+        if let Some(ext) = cd
+            .descendants()
+            .find(|n| n.has_tag_name((if was_ex { CX } else { C }, "externalData")))
+        {
             let rel = ext
                 .attribute((R, "id"))
                 .and_then(|rid| chart_rels.iter().find(|r| r.id == rid));
@@ -483,7 +507,7 @@ fn apply(
         old_ref = node_before
             .unwrap()
             .descendants()
-            .find(|n| n.has_tag_name((C, "chart")))
+            .find(|n| n.has_tag_name((if was_ex { CX } else { C }, "chart")))
             .and_then(|n| n.attribute((R, "id")).map(|rid| (n, rid.to_owned())));
         if old_ref.is_none() {
             return Err(missing());
@@ -537,24 +561,34 @@ fn apply(
         )
         .map_err(|e| stop(e, false))?;
         if kind.is_some() || look != Look::default() {
-            let (xml, notes) =
-                part::edit(&made.xml, kind.as_deref(), &look).map_err(|e| stop(e, true))?;
-            made.xml = xml;
-            made.notes.extend(notes);
+            let styled = part::edit_with_workbook(
+                &made.xml,
+                made.workbook.as_deref(),
+                kind.as_deref(),
+                &look,
+                Some(&s.cancel),
+            )
+            .map_err(|e| stop(e, true))?;
+            made.xml = styled.xml;
+            made.workbook = styled.workbook.or(made.workbook);
+            made.notes.extend(styled.notes);
         }
         made
-    } else {
-        let (xml, notes) = if e.chart.is_empty() {
-            (old_xml.as_deref().unwrap().to_owned(), vec![])
-        } else {
-            part::edit(old_xml.as_deref().unwrap(), kind.as_deref(), &look)
-                .map_err(|e| stop(e, true))?
-        };
+    } else if e.chart.is_empty() {
         Part {
-            xml,
+            xml: old_xml.as_deref().unwrap().to_owned(),
             workbook: None,
-            notes,
+            notes: vec![],
         }
+    } else {
+        part::edit_with_workbook(
+            old_xml.as_deref().unwrap(),
+            book_bytes.as_deref(),
+            kind.as_deref(),
+            &look,
+            Some(&s.cancel),
+        )
+        .map_err(|e| stop(e, true))?
     };
     let shared = old_chart.as_ref().is_some_and(|p| {
         inbound.get(p).copied().unwrap_or(0) > 1
@@ -587,6 +621,7 @@ fn apply(
         book_rid = None;
         workbook = None;
     }
+    let changes_book = made.workbook.is_some();
     if let Some(book) = made.workbook.take() {
         let own = workbook
             .clone()
@@ -616,7 +651,16 @@ fn apply(
             &book_name,
         ));
         let cd = parse(&made.xml)?;
-        if extended {
+        if extended
+            && let Some(external) = cd
+                .descendants()
+                .find(|n| n.has_tag_name((CX, "externalData")))
+        {
+            let attr = external.attribute_node((R, "id")).ok_or_else(missing)?;
+            if attr.value() != rid {
+                made.xml = patch(&made.xml, vec![(attr.range_value(), rid)]);
+            }
+        } else if extended {
             let data = kid(cd.root_element(), CX, "chartData").ok_or_else(missing)?;
             made.xml = patch(
                 &made.xml,
@@ -710,7 +754,7 @@ fn apply(
         old_info.as_ref().filter(|_| !create),
         data.is_some(),
     )?;
-    if extended {
+    if extended && create {
         // 样式、配色少一个，PowerPoint 就打不开整份文稿。
         let (style, colors) = part::extended_style();
         for (stem, ty, xml) in [("style", "Style", style), ("colors", "ColorStyle", colors)] {
@@ -735,7 +779,7 @@ fn apply(
     } else if old_xml.as_deref() != Some(&made.xml) {
         s.package.rewrite(&chart_part, made.xml.into_bytes());
     }
-    if new_chart || rows_present(e) {
+    if new_chart || changes_book {
         s.package.set_rels(&chart_part, chart_rels);
     }
     let mut patches = vec![];
@@ -762,18 +806,37 @@ fn apply(
             rid
         });
         s.package.set_rels(slide, rels);
-        if let Some((n, _)) = old_ref {
+        if let Some((n, _)) = old_ref.filter(|_| !create || !extended && !was_ex) {
             let tag = n
                 .attributes()
                 .find(|a| a.namespace() == Some(R) && a.name() == "id")
                 .ok_or_else(missing)?;
             patches.push((tag.range_value(), rid));
         } else {
+            let destination = tree(&doc).ok_or_else(missing)?;
             let seed = s.seed(i).with(&name);
-            let meta = metadata(*id.0.last().unwrap(), &name, "", &seed);
+            let meta = if let Some(n) = node_before {
+                let m = meta(n)?;
+                let edits = set_attr(&text, m, "name", Some(&name))
+                    .into_iter()
+                    .collect();
+                super::patch::copy(&text, m, destination, None, edits)
+            } else {
+                metadata(*id.0.last().unwrap(), &name, "", &seed)
+            };
             let ph = ph
                 .as_ref()
                 .map_or_else(|| "<p:nvPr/>".into(), |ph| format!("<p:nvPr>{ph}</p:nvPr>"));
+            let ph = if !positioned {
+                node_before
+                    .and_then(|n| kid(n, P, "nvGraphicFramePr"))
+                    .and_then(|n| kid(n, P, "nvPr"))
+                    .map_or(ph, |n| {
+                        super::patch::copy(&text, n, destination, None, vec![])
+                    })
+            } else {
+                ph
+            };
             let transform = xfrm(
                 "p",
                 &super::change::fields::local_frame(old, &doc, &id, frame)?,
@@ -792,24 +855,35 @@ fn apply(
                     r#"<p:graphicFrame><p:nvGraphicFramePr>{meta}<p:cNvGraphicFramePr/>{ph}</p:nvGraphicFramePr>{transform}<a:graphic><a:graphicData uri="{C}"><c:chart xmlns:c="{C}" r:id="{rid}"/></a:graphicData></a:graphic></p:graphicFrame>"#
                 ))
             };
-            if occupied.is_some() {
+            if let Some(n) = node_before {
+                patches.push((wrapper.unwrap_or(n).range(), xml));
+            } else if occupied.is_some() {
                 let n = node(&doc, &id)?;
                 patches.push((n.range(), xml));
                 super::change::warn_comments(s, old, &id)?;
             } else {
-                let at = insert_at(&text, tree(&doc).ok_or_else(missing)?, None);
+                let at = insert_at(&text, destination, None);
                 patches.push((at..at, xml));
             }
         }
     }
-    if let Some(n) = node_before {
+    if let Some(n) = node_before.filter(|_| !(create && (extended || was_ex))) {
+        let preview = wrapper
+            .and_then(|w| w.children().find(|c| c.tag_name().name() == "Fallback"))
+            .and_then(|f| kid(f, P, "pic"));
         if e.name.is_some() {
             patches.extend(set_attr(&text, meta(n)?, "name", Some(&name)));
+            if let Some(pic) = preview {
+                patches.extend(set_attr(&text, meta(pic)?, "name", Some(&name)));
+            }
         }
         if positioned {
             let local = super::change::fields::local_frame(old, &doc, &id, frame)?;
             let mut edit_xml = super::change::fields::Xml::new(&text);
             super::change::fields::frame_patch(&mut edit_xml, n, local, false)?;
+            if let Some(pic) = preview {
+                super::change::fields::frame_patch(&mut edit_xml, pic, local, false)?;
+            }
             patches.extend(edit_xml.finish());
             if let Some(ph) = ph {
                 let nv = kid(n, P, "nvGraphicFramePr")
@@ -848,6 +922,12 @@ fn apply(
             }
         }
     }
+    if wrapper.is_some() && was_ex && !create && !e.chart.is_empty() {
+        s.warnings.push(format!(
+            "第 {} 页 [{id}]：旧版 PowerPoint 的兼容预览还是改前的画面。",
+            e.page
+        ));
+    }
     s.patch(slide, i, patches);
     s.prune_object_rels(slide);
     s.touch(page, Touch::Element(id.clone()));
@@ -877,7 +957,7 @@ fn apply(
             says: String::new(),
         });
     }
-    let changes_data = rows_present(e);
+
     let previous = target.cloned();
     let moved = (positioned && used.is_some()).then(|| (id.clone(), frame));
     s.check(Box::new(move |deck, place| {
@@ -894,14 +974,14 @@ fn apply(
         {
             return Err(format!("[{id}] 的名字、位置或图表关系不对"));
         }
-        if changes_data && (c.workbook.is_none() || c.data_warning.is_some()) {
+        if changes_book && (c.workbook.is_none() || c.data_warning.is_some()) {
             return Err(format!("[{id}] 的工作簿和缓存核对不过"));
         }
         if let Some(previous) = previous {
             let mut before = serde_json::to_value(&previous).unwrap();
             let mut after = serde_json::to_value(e).unwrap();
             for value in [&mut before, &mut after] {
-                for key in ["kind", "name", "frame", "own_frame", "slot"] {
+                for key in ["kind", "name", "frame", "own_frame", "slot", "alternate"] {
                     value[key] = Value::Null;
                 }
             }

@@ -837,6 +837,15 @@ fn clash(a: &Patch, b: &Patch) -> bool {
 
 /// 按编号找元素；`ppt_read` 看得见、引擎却改不了的（兼容写法里的、编号重复的）拒绝。
 pub(super) fn find<'d>(deck: &'d Deck, page: usize, id: &ElementId) -> Result<&'d Element, Reason> {
+    find_target(deck, page, id, false)
+}
+
+pub(super) fn find_target<'d>(
+    deck: &'d Deck,
+    page: usize,
+    id: &ElementId,
+    chart: bool,
+) -> Result<&'d Element, Reason> {
     let page = &deck.pages[page];
     let at = format!("第 {} 页", page.number);
     let mut found = page.walk().filter(|e| e.id == *id);
@@ -857,7 +866,7 @@ pub(super) fn find<'d>(deck: &'d Deck, page: usize, id: &ElementId) -> Result<&'
             ),
         ));
     }
-    if element.alternate {
+    if element.alternate && !chart {
         return Err(Reason::new(
             "refused",
             format!(
@@ -878,11 +887,35 @@ pub(super) fn node<'a, 'i>(
     doc: &'a roxmltree::Document<'i>,
     id: &ElementId,
 ) -> Result<Node<'a, 'i>, Reason> {
+    locate(doc, id, false)
+}
+
+pub(super) fn locate<'a, 'i>(
+    doc: &'a roxmltree::Document<'i>,
+    id: &ElementId,
+    chart: bool,
+) -> Result<Node<'a, 'i>, Reason> {
     let mut at = tree(doc);
     for id in &id.0 {
         let mut found = at
             .iter()
             .flat_map(|n| n.children())
+            .flat_map(|n| {
+                if chart
+                    && n.has_tag_name((
+                        "http://schemas.openxmlformats.org/markup-compatibility/2006",
+                        "AlternateContent",
+                    ))
+                {
+                    n.children()
+                        .filter(|c| c.tag_name().name() == "Choice")
+                        .flat_map(|c| c.children())
+                        .filter(|f| f.has_tag_name((P, "graphicFrame")))
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![n]
+                }
+            })
             .filter(|n| own_id(*n) == Some(*id));
         let first = found.next();
         at = first.filter(|_| found.next().is_none());

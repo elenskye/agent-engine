@@ -100,8 +100,18 @@ fn every_kind_is_created_and_reads_back() {
         let xml = std::str::from_utf8(&parts["ppt/charts/chartEx1.xml"]).unwrap();
         assert!(xml.contains("cx:externalData"));
         // 写了字号的字都写了颜色，不然 PowerPoint 画成红的。
-        for tag in xml.split('<').filter(|t| t.contains(" sz=\"")) {
-            assert!(!tag.ends_with("/>"), "{kind}: {tag}");
+        for item in [
+            xml,
+            std::str::from_utf8(&parts["ppt/charts/style1.xml"]).unwrap(),
+        ] {
+            let tree = roxmltree::Document::parse(item).unwrap();
+            for r in tree.descendants().filter(|r| r.has_attribute("sz")) {
+                assert!(
+                    r.children().any(|f| f.tag_name().name() == "solidFill"),
+                    "{kind} {}",
+                    r.tag_name().name()
+                );
+            }
         }
         let block = matches!(kind, "sunburst" | "treemap" | "funnel");
         assert_eq!(xml.contains("FFFFFF"), block, "{kind}");
@@ -231,4 +241,103 @@ fn wrong_keys_inside_open_objects_are_named() {
         assert!(e.message.contains(word), "{}", e.message);
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn edit_and_convert_extended() {
+    let source = engine_ppt::samples::report();
+    for kind in [
+        "waterfall",
+        "funnel",
+        "sunburst",
+        "treemap",
+        "histogram",
+        "pareto",
+        "box_whisker",
+    ] {
+        let mut bytes = run(&source, json!([add(kind)])).unwrap().bytes;
+        let mut rows = data(kind);
+        let col = rows[1].as_array().unwrap().len() - 1;
+        rows[1][col] = json!("67");
+        for (action, chart) in [
+            ("edit", json!({"title":"修改"})),
+            ("set_data", json!({"data":rows})),
+            ("replace", json!({"type":"pie","data":data("funnel")})),
+            ("replace", json!({"type":kind,"data":data(kind)})),
+        ] {
+            let doc = Document::open(bytes.clone(), &Open::default()).unwrap();
+            let (e, _) = graph(&doc, 4);
+            let mut edit = json!({"action":action,"page":4,"id":e.id.to_string(),"expect":e.name,"chart":chart});
+            if action == "edit" {
+                edit["name"] = json!("修改图表");
+                edit["box"] = json!([11, 21, 68, 63]);
+            }
+            bytes = run(&bytes, json!([edit]))
+                .unwrap_or_else(|err| panic!("{kind} {action} {err:?}"))
+                .bytes;
+            let after = Document::open(bytes.clone(), &Open::default()).unwrap();
+            let (now, got) = graph(&after, 4);
+            assert_eq!(now.id, e.id);
+            if action == "edit" {
+                assert_ne!(now.frame, e.frame);
+                let parts = unpack(&bytes);
+                let slide = std::str::from_utf8(&parts["ppt/slides/slide4.xml"]).unwrap();
+                assert_eq!(slide.matches("name=\"修改图表\"").count(), 2);
+            } else {
+                assert_eq!(now.frame, e.frame);
+            }
+            assert!(got.data_warning.is_none());
+            if action == "set_data" {
+                let parts = unpack(&bytes);
+                let xml = std::str::from_utf8(&parts[got.part.as_ref().unwrap()]).unwrap();
+                assert_eq!(xml.matches(":externalData ").count(), 1);
+                engine_excel::verify::chart_part(xml, Some(&parts[got.workbook.as_ref().unwrap()]))
+                    .unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "用 PowerPoint 另存的文件生成验收稿"]
+fn native_round2() {
+    let out = std::path::PathBuf::from(std::env::var("ENGINE_CHARTEX_OUT").unwrap());
+    for kind in ["funnel", "sunburst", "treemap", "styled"] {
+        let bytes = std::fs::read(
+            std::path::Path::new(&std::env::var("ENGINE_CHARTEX_IN").unwrap())
+                .join(format!("{kind}.pptx")),
+        )
+        .unwrap();
+        let doc = Document::open(bytes.clone(), &Open::default()).unwrap();
+        let e = doc.deck().pages[3]
+            .walk()
+            .find(
+                |e| matches!(&e.kind,Kind::Chart(c) if c.types.iter().any(|t|t.starts_with("cx:"))),
+            )
+            .unwrap();
+        let mut rows = data(if kind == "styled" { "waterfall" } else { kind });
+        if kind == "styled" {
+            rows[1][1] = json!("80");
+            rows[3][1] = json!("120");
+        } else if kind == "funnel" {
+            rows[1][1] = json!("180");
+        } else {
+            rows[1][2] = json!("80");
+        }
+        for (action, chart) in [
+            (
+                "edit",
+                json!({"title":"修改标题","series":[{"name":"#1","color":"#FFFFCC"}]}),
+            ),
+            ("set_data", json!({"data":rows})),
+            ("replace", json!({"type":"pie","data":data("funnel")})),
+        ] {
+            let made=run(&bytes,json!([{"action":action,"page":4,"id":e.id.to_string(),"expect":e.name,"chart":chart}])).unwrap_or_else(|err|panic!("{kind} {action} {err:?}"));
+            std::fs::write(out.join(format!("{kind}-{action}.pptx")), &made.bytes).unwrap();
+            if action == "replace" {
+                let back=run(&made.bytes,json!([{"action":"replace","page":4,"id":e.id.to_string(),"expect":e.name,"chart":{"type":"funnel","data":data("funnel")}}])).unwrap();
+                std::fs::write(out.join(format!("{kind}-to-funnel.pptx")), back.bytes).unwrap();
+            }
+        }
+    }
 }

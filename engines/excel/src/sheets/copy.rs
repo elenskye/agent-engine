@@ -135,6 +135,7 @@ fn table_head(xml: &str) -> Option<(u32, Vec<String>)> {
 #[derive(Default)]
 pub(super) struct Copied {
     pub xml: String,
+    pub chart_names: Vec<(String, String)>,
     pub rels: String,
     pub parts: Vec<(String, NewPart)>,
     pub types: Vec<(String, String)>,
@@ -153,6 +154,8 @@ pub(super) struct Copier<'a, 'p> {
     table_id: u32,
     taken: HashSet<String>,
     blocks: BTreeSet<u32>,
+    pub(super) chart_refs: HashMap<String, String>,
+    next_chart: usize,
 }
 
 /// 复制一张表时的上下文：新部件取名、这张表的旧名和新名。
@@ -233,6 +236,8 @@ impl<'a, 'p> Copier<'a, 'p> {
             table_id,
             taken,
             blocks,
+            chart_refs: HashMap::new(),
+            next_chart: 0,
         })
     }
 
@@ -309,11 +314,38 @@ impl<'a, 'p> Copier<'a, 'p> {
             "chart" | "chartEx" => {
                 let xml = self.text(src)?;
                 let (from, to) = (job.from.to_string(), job.to.to_string());
-                match scan::visit(Kind::Chart, &xml, &mut |_, text| {
-                    refs::renamed(text, &|n| (key(n) == key(&from)).then(|| to.clone()))
+                let mut missing = false;
+                let mut copied = HashMap::new();
+                let result = scan::visit(Kind::Chart, &xml, &mut |_, text| {
+                    let rename = |n: &str| (key(n) == key(&from)).then(|| to.clone());
+                    let id = key(text.trim());
+                    if kind == "chartEx" && id.starts_with("_xlchart.") {
+                        let Some(formula) = self.chart_refs.get(&id) else {
+                            missing = true;
+                            return None;
+                        };
+                        let name = copied.entry(id).or_insert_with(|| {
+                            let name = loop {
+                                let name = format!("_xlchart.v1.{}", self.next_chart);
+                                self.next_chart += 1;
+                                if self.taken.insert(key(&name)) {
+                                    break name;
+                                }
+                            };
+                            let dest =
+                                refs::renamed(formula, &rename).unwrap_or_else(|| formula.clone());
+                            job.out.chart_names.push((name.clone(), dest));
+                            name
+                        });
+                        return Some(name.clone());
+                    }
+                    refs::renamed(text, &rename)
                 })
-                .map_err(|()| damaged())?
-                {
+                .map_err(|()| damaged())?;
+                if missing {
+                    return Err(damaged());
+                }
+                match result {
                     Some(new) => {
                         job.pointed += 1;
                         NewPart::Text(new)
@@ -522,14 +554,7 @@ pub(super) fn problem(pkg: &Package<'_>, kind: &str, target: &str) -> Result<Opt
                 return Ok(None);
             }
         }
-        // 数据写在隐藏名称里的：名称指着原表，副本会画原表的数
-        "chartEx" => {
-            if pkg.read(target)?.unwrap_or_default().contains("_xlchart.") {
-                "数据写在隐藏名称里的新式图表".to_string()
-            } else {
-                return Ok(None);
-            }
-        }
+        "chartEx" => return Ok(None),
         "vmlDrawing" => {
             let xml = pkg.read(target)?.unwrap_or_default();
             if client_data_kinds(&xml).iter().any(|k| k != "Note") {

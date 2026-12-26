@@ -116,6 +116,7 @@ pub(super) fn edit(
     let plan = ex::plan(&facts, look, &|n| super::look::pick(&names, n))?;
     let host = Host::of(xml)?;
     let out = look::applied(xml, &doc.kind, &spots(&doc), &plan, host, true)?;
+    let out = look::restore_ink(&out)?;
     let mut heads = vec![];
     for s in &plan.series {
         if let (Some(new), Some(at)) = (&s.rename, &doc.series[s.at].name_ref) {
@@ -232,6 +233,7 @@ pub(super) fn set_data(
             sheet::new_workbook(data, None, &formats, false, cancel)?
         }
     };
+    let out = look::restore_ink(&out)?;
     checked(Some(xml), &out, Some(&book), cancel)?;
     verify::chart_ex::renewed(xml, &out)?;
     Ok(Part {

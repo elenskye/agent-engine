@@ -1485,6 +1485,52 @@ fn write(
             return Ok(Err(why));
         }
     }
+    // 只回收本批失去最后一个引用的名称。多张图可能共用分类。
+    let mut gone = std::collections::HashSet::new();
+    let mut kept = std::collections::HashSet::new();
+    for (i, on) in plan.all.iter().enumerate() {
+        for (j, p) in on.items.iter().enumerate().filter(|(_, p)| p.doc.ex) {
+            check(cancel)?;
+            let old = pkg.read(&p.part)?.ok_or_else(damaged)?;
+            let changed = changes.iter().find(|c| c.sheet == i && c.chart == j);
+            let after = if deletes.contains(&(i, j)) {
+                ""
+            } else {
+                changed.map_or(&old, |c| &c.xml)
+            };
+            for (xml, set) in [(old.as_str(), &mut gone), (after, &mut kept)] {
+                if !xml.contains('_') {
+                    continue;
+                }
+                let root = crate::xml::patch::parse(xml).ok_or_else(damaged)?;
+                let mut refs = vec![];
+                root.all("f", &mut refs);
+                set.extend(
+                    refs.iter()
+                        .map(|f| f.text(xml).trim().to_lowercase())
+                        .filter(|n| n.starts_with("_xlchart.")),
+                );
+            }
+        }
+    }
+    gone.retain(|n| !kept.contains(n));
+    if !gone.is_empty() {
+        let path = pkg.workbook_path()?;
+        let xml = pkg.read(&path)?.ok_or_else(damaged)?;
+        let root = crate::xml::patch::parse(&xml).ok_or_else(damaged)?;
+        let mut patches = crate::xml::patch::Patches::default();
+        if let Some(names) = root.child("definedNames") {
+            for n in names.kids("definedName") {
+                if n.attr("name")
+                    .is_some_and(|a| gone.contains(&a.to_lowercase()))
+                {
+                    patches.put(n.start, n.end, "");
+                }
+            }
+        }
+        b.modified
+            .insert(path, patches.apply(&xml).ok_or_else(damaged)?);
+    }
     b.finish(pkg, bytes, cancel)
 }
 

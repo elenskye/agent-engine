@@ -323,7 +323,7 @@ pub(super) fn target<'d>(
             .collect::<Result<Vec<u32>, _>>()
             .map_err(|_| bad("id 要照 ppt_read 的编号"))?,
     );
-    let old = find(deck, page, &id)?;
+    let old = super::session::find_target(deck, page, &id, chart_title)?;
     let exp = exp.ok_or_else(|| bad("缺 expect"))?;
     let title_agrees = || {
         chart_title

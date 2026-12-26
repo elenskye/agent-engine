@@ -289,6 +289,69 @@ fn small_text(cp: &str, (ap, ns): (&str, &str), size: Option<u32>, ink: Ink) -> 
     )
 }
 
+/// PowerPoint 另存会去掉字色。只补有字号却没填色的文字属性，已有的字色和字体留着。
+pub(crate) fn restore_ink(xml: &str) -> Plain<String> {
+    patched(xml, |root, p| {
+        if root.path(&["chartData", "externalData"]).is_none() {
+            return Ok(());
+        }
+        let regions: Vec<_> = sers(root)
+            .into_iter()
+            .filter(|s| matches!(s.attr("layoutId"), Some("sunburst" | "treemap" | "funnel")))
+            .filter_map(|s| Some((s.path(&["dataLabels", "txPr"])?, Ink::on(s))))
+            .collect();
+        let mut runs = vec![];
+        for tag in ["defRPr", "rPr", "endParaRPr"] {
+            root.all(tag, &mut runs);
+        }
+        for r in runs {
+            if r.attr("sz").is_none()
+                || r.children.iter().any(|n| {
+                    matches!(
+                        n.local(),
+                        "solidFill" | "noFill" | "gradFill" | "pattFill" | "blipFill" | "grpFill"
+                    )
+                })
+            {
+                continue;
+            }
+            let ink = regions
+                .iter()
+                .find(|(tx, _)| tx.start < r.start && r.end < tx.end)
+                .map_or(Ink::Body, |(_, ink)| *ink);
+            insert(
+                p,
+                r,
+                xml,
+                r.place(
+                    "solidFill",
+                    &[
+                        "ln",
+                        "solidFill",
+                        "effectLst",
+                        "effectDag",
+                        "highlight",
+                        "uLnTx",
+                        "uLn",
+                        "uFillTx",
+                        "uFill",
+                        "latin",
+                        "ea",
+                        "cs",
+                        "sym",
+                        "hlinkClick",
+                        "hlinkMouseOver",
+                        "rtl",
+                        "extLst",
+                    ],
+                ),
+                &ink.fill(r.prefix()),
+            );
+        }
+        Ok(())
+    })
+}
+
 /// 新标签的字：压在色块上的几种一定写颜色；别的只在字号写死时写，不然跟着样式部件。
 fn label_text(kind: &str, s: &El, ns: (&str, &str), host: Host) -> String {
     let ink = if super::hierarchy(kind) || kind == "funnel" {
@@ -413,6 +476,26 @@ fn colored(xml: &str, at: usize, paint: Option<&Paint>) -> Plain<String> {
         Some(c) => style::with_color(s.raw(xml), &root, s.prefix(), &a, "column", c)?,
         None => style::without_color(s.raw(xml), &root, "column")?,
     };
+    // 只换字色，保留 Office 写的字号、字体和逐点标签。
+    let mut p = Patches::default();
+    let series = parse(&new).ok_or_else(|| bad(LABEL))?;
+    if matches!(
+        series.attr("layoutId"),
+        Some("treemap" | "sunburst" | "funnel")
+    ) && let Some(labels) = series.path(&["dataLabels", "txPr"])
+    {
+        for para in labels.kids("p") {
+            for run in [para.path(&["pPr", "defRPr"]), para.child("endParaRPr")]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(fill) = run.child("solidFill") {
+                    p.put(fill.start, fill.end, Ink::on(&series).fill(fill.prefix()));
+                }
+            }
+        }
+    }
+    let new = p.apply(&new).ok_or_else(|| bad(LABEL))?;
     let mut p = Patches::default();
     p.put(s.start, s.end, new);
     p.apply(xml).ok_or_else(|| bad(LABEL))

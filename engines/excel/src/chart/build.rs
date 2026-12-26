@@ -460,18 +460,24 @@ pub(crate) fn titled(
     } else {
         String::new()
     };
-    let (ppr, rpr) = match font {
-        None => (String::new(), String::new()),
-        Some(f) => (
-            format!(" sz=\"{}\" b=\"0\"", f.size),
-            format!("<{ap}rPr lang=\"zh-CN\" sz=\"{}\" b=\"0\"/>", f.size),
-        ),
+    let (defaults, rpr) = match font {
+        None => (format!("<{ap}defRPr/>"), String::new()),
+        Some(f) => {
+            let fill = format!("<{ap}solidFill><{ap}schemeClr val=\"tx1\"/></{ap}solidFill>");
+            (
+                format!(r#"<{ap}defRPr sz="{}" b="0">{fill}</{ap}defRPr>"#, f.size),
+                format!(
+                    r#"<{ap}rPr lang="zh-CN" sz="{}" b="0">{fill}</{ap}rPr>"#,
+                    f.size
+                ),
+            )
+        }
     };
     let paras: String = text
         .split('\n')
         .map(|line| {
             format!(
-                "<{ap}p><{ap}pPr><{ap}defRPr{ppr}/></{ap}pPr><{ap}r>{rpr}<{ap}t>{}</{ap}t></{ap}r></{ap}p>",
+                "<{ap}p><{ap}pPr>{defaults}</{ap}pPr><{ap}r>{rpr}<{ap}t>{}</{ap}t></{ap}r></{ap}p>",
                 esc(line)
             )
         })

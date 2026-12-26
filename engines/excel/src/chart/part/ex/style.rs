@@ -120,7 +120,10 @@ fn entry(name: &str) -> String {
     let size = if size == 0 {
         String::new()
     } else {
-        format!(r#"<cs:defRPr sz="{size}"/>"#)
+        format!(
+            r#"<cs:defRPr sz="{size}"><a:solidFill>{}</a:solidFill></cs:defRPr>"#,
+            text(font)
+        )
     };
     format!(
         r#"<cs:{name}{mods}>{}{}<cs:effectRef idx="0"/><cs:fontRef idx="minor">{}</cs:fontRef>{shape}{size}</cs:{name}>"#,

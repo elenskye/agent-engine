@@ -660,6 +660,10 @@ fn rejects_bad_fields_and_unsupported_targets() {
         run(&strict, json!([add("column", 1)])).unwrap_err().kind,
         "not_editable_format"
     );
+}
+
+#[test]
+fn edits_the_chart_in_the_selected_choice() {
     let alternate = engine_ppt::samples::all()
         .into_iter()
         .find(|(n, _)| *n == "alternate.pptx")
@@ -676,7 +680,13 @@ fn rejects_bad_fields_and_unsupported_targets() {
                 .map(|e| (p.number, e))
         })
         .unwrap();
-    assert_eq!(run(&alternate,json!([{"action":"edit","page":page,"id":e.id.to_string(),"expect":e.name,"chart":{"title":"不能改"}}])).unwrap_err().kind,"refused");
+    let edit = json!({"action":"edit","page":page,"id":e.id.to_string(),"expect":e.name,"chart":{"title":"改过的标题"}});
+    let made = run(&alternate, json!([edit])).unwrap();
+    let after = read(&made.bytes);
+    let (_, c) = graph(&after, page);
+    assert_eq!(c.title.as_deref(), Some("改过的标题"));
+    let slide = &d.deck().pages[page - 1].part;
+    assert_eq!(unpack(&alternate)[slide], unpack(&made.bytes)[slide]);
 }
 
 /// 坐标轴编号是负数的图（很多软件这样写）是好的：读的时候不提醒，改样子照样核对数。

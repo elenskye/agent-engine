@@ -23,7 +23,7 @@ use std::io::Cursor;
 
 // ---------- 小解析 ----------
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct N {
     pub(super) tag: String,
     pub(super) attrs: Vec<(String, String)>,
@@ -1098,19 +1098,25 @@ fn blanked(n: &N, gone: &[usize], seen: &mut usize) -> N {
 }
 
 /// 工作簿里 Excel 给新式图表起的隐藏名称：小写的名字 → 它指的格子。
-fn chart_names(z: &Zip<'_>) -> Result<HashMap<String, String>> {
+pub(super) fn chart_names(z: &Zip<'_>) -> Result<HashMap<String, String>> {
     let xml = z.text(&z.workbook()?)?.ok_or(Error::VerifyFailed)?;
     let root = dom(&xml).ok_or(Error::VerifyFailed)?;
     let mut all = vec![];
     root.every("definedName", &mut all);
-    Ok(all
-        .iter()
-        .filter_map(|d| {
-            let name = d.attr("name")?.to_lowercase();
-            name.starts_with("_xlchart.")
-                .then(|| (name, d.text.trim().to_string()))
-        })
-        .collect())
+    let mut names = HashMap::new();
+    for d in all {
+        let Some(n) = d
+            .attr("name")
+            .map(str::to_lowercase)
+            .filter(|n| n.starts_with("_xlchart."))
+        else {
+            continue;
+        };
+        if names.insert(n, d.text.trim().to_owned()).is_some() {
+            return fail();
+        }
+    }
+    Ok(names)
 }
 
 fn text_at(z: &Zip<'_>, chart: &str) -> Result<String> {
@@ -1526,12 +1532,12 @@ impl Expected {
 
     /// 部件：没点名的逐字节一样；删掉的只能是删了的图和它独有的部件；新的只能是图、drawing 和关系。
     /// 交可以变的部件（小写），给 `package_whole` 接着查。
-    fn parts_match(
+    fn parts_match<'z>(
         self,
         os: &[Sheet],
         ns: &[Sheet],
-        old: &Zip<'_>,
-        new: &Zip<'_>,
+        old: &Zip<'z>,
+        new: &Zip<'z>,
         cancel: Option<&Cancel>,
     ) -> Result<HashSet<String>> {
         let Expected {
@@ -1544,6 +1550,50 @@ impl Expected {
         let mut may_change: HashSet<String> = HashSet::new();
         may_change.insert("[content_types].xml".into());
         may_change.extend(edited_parts);
+        let mut obsolete = HashSet::new();
+        for (zip, sheets, before) in [(old, os, true), (new, ns, false)] {
+            for (part, _) in sheets
+                .iter()
+                .flat_map(|s| &s.objs)
+                .flat_map(|o| &o.charts)
+                .filter(|(p, _)| p.starts_with("ex:"))
+            {
+                check(cancel)?;
+                let (_, root) = tree_at(zip, part_of(part))?;
+                if root.get("chartData").is_none() {
+                    continue;
+                }
+                let mut formulas = vec![];
+                root.every("f", &mut formulas);
+                for f in formulas {
+                    let name = f.text.trim().to_lowercase();
+                    if name.starts_with("_xlchart.") {
+                        if before {
+                            obsolete.insert(name);
+                        } else {
+                            obsolete.remove(&name);
+                        }
+                    }
+                }
+            }
+        }
+        if !obsolete.is_empty() {
+            let wb = old.workbook()?;
+            let mut expected =
+                dom(&old.text(&wb)?.ok_or(Error::VerifyFailed)?).ok_or(Error::VerifyFailed)?;
+            if let Some(list) = expected.kids.iter_mut().find(|n| n.tag == "definedNames") {
+                list.kids.retain(|n| {
+                    !n.attr("name")
+                        .is_some_and(|a| obsolete.contains(&a.to_lowercase()))
+                });
+            }
+            let got =
+                dom(&new.text(&wb)?.ok_or(Error::VerifyFailed)?).ok_or(Error::VerifyFailed)?;
+            if expected != got {
+                return fail();
+            }
+            may_change.insert(wb.to_lowercase());
+        }
         let mut may_go: HashSet<String> = HashSet::new();
         let mut queue: Vec<String> = vec![];
         for (i, part) in rehosted {

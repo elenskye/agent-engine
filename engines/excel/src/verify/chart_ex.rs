@@ -814,6 +814,28 @@ fn granted(root: &X, asked: &Asked<'_>, names: &[String]) -> Result<()> {
             need(name_of(x) == n.trim())?;
         }
         if let Some(c) = s.color {
+            if matches!(x.attr("layoutId"), Some("treemap" | "sunburst" | "funnel"))
+                && let Some(tx) = x.at(&["dataLabels", "txPr"])
+            {
+                let rgb = x
+                    .at(&["spPr", "a:solidFill", "a:srgbClr"])
+                    .and_then(|n| u32::from_str_radix(n.value(), 16).ok())
+                    .unwrap_or(0);
+                let light =
+                    (rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114 > 170000;
+                let expected = if light { "404040" } else { "FFFFFF" };
+                for p in tx.all("a:p") {
+                    for fill in [
+                        p.at(&["a:pPr", "a:defRPr", "a:solidFill"]),
+                        p.at(&["a:endParaRPr", "a:solidFill"]),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        need(fill.get("a:srgbClr").is_some_and(|v| v.value() == expected))?;
+                    }
+                }
+            }
             let got = x.at(&["spPr", "a:solidFill"]).and_then(|f| f.kids.first());
             need(match c.trim() {
                 "" => got.is_none(),
@@ -972,6 +994,22 @@ fn strip_series(x: &mut X, asked: Option<&SeriesAsk<'_>>, label: Option<&LabelAs
     if let Some(a) = asked {
         if a.rename.is_some() {
             x.drop("tx");
+        }
+        if a.color.is_some()
+            && matches!(x.attr("layoutId"), Some("treemap" | "sunburst" | "funnel"))
+            && let Some(tx) = x.get_mut("dataLabels").and_then(|d| d.get_mut("txPr"))
+        {
+            for para in tx.kids.iter_mut().filter(|p| p.tag == "a:p") {
+                for prop in &mut para.kids {
+                    if prop.tag == "a:pPr" {
+                        if let Some(r) = prop.get_mut("a:defRPr") {
+                            r.drop("a:solidFill")
+                        }
+                    } else if prop.tag == "a:endParaRPr" {
+                        prop.drop("a:solidFill")
+                    }
+                }
+            }
         }
         if a.color.is_some()
             && let Some(sp) = x.get_mut("spPr")
@@ -1143,8 +1181,56 @@ pub(super) struct Renewed {
     pub paths: Option<Vec<String>>,
 }
 
+/// 独立推算 PowerPoint 另存丢失的字色；给旧树补预期颜色，再做全树比较。
+fn expect_ink(n: &mut X, block: Option<&str>) -> Result<()> {
+    let block = if n.tag == "series"
+        && matches!(n.attr("layoutId"), Some("sunburst" | "treemap" | "funnel"))
+    {
+        let rgb = n
+            .at(&["spPr", "a:solidFill", "a:srgbClr"])
+            .and_then(|c| u32::from_str_radix(c.value(), 16).ok())
+            .unwrap_or(0);
+        let light = (rgb >> 16) * 299 + ((rgb >> 8) & 255) * 587 + (rgb & 255) * 114 > 170000;
+        Some(if light { "404040" } else { "FFFFFF" })
+    } else {
+        block
+    };
+    if matches!(n.tag.as_str(), "a:defRPr" | "a:endParaRPr" | "a:rPr")
+        && n.attr("sz").is_some()
+        && n.kids.iter().all(|c| !FILLS.contains(&c.tag.as_str()))
+    {
+        let color=match block{
+            Some(v)=>format!(r#"<a:srgbClr val="{v}"/>"#),
+            None=>r#"<a:schemeClr val="tx1"><a:lumMod val="65000"/><a:lumOff val="35000"/></a:schemeClr>"#.into()
+        };
+        let fill = tree(&format!(
+            r#"<a:solidFill xmlns:a="{DRAWING}">{color}</a:solidFill>"#
+        ))
+        .ok_or(Error::VerifyFailed)?;
+        n.kids.insert(
+            usize::from(n.kids.first().is_some_and(|c| c.tag == "a:ln")),
+            fill,
+        );
+        return Ok(());
+    }
+    for c in &mut n.kids {
+        if n.tag != "series" || c.tag == "dataLabels" {
+            expect_ink(c, block)?
+        }
+    }
+    Ok(())
+}
+
 /// 没点名的一样没动。
 fn kept(before: &X, after: &X, asked: &Asked<'_>, renewed: Option<&Renewed>) -> Result<()> {
+    let mut fixed;
+    let before = if before.at(&["chartData", "externalData"]).is_some() {
+        fixed = before.clone();
+        expect_ink(&mut fixed, None)?;
+        &fixed
+    } else {
+        before
+    };
     let (mut a, mut b) = (before.clone(), after.clone());
     let lone = |x: Option<&X>, y: Option<&X>, tag: &str| {
         x.and_then(|x| x.get(tag)).is_some() != y.and_then(|y| y.get(tag)).is_some()
