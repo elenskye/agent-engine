@@ -429,7 +429,7 @@ pub(crate) fn parse_pivot(xml: &str) -> Option<PivotXml> {
                 "pivotTableDefinition" if name.is_none() => {
                     name = attr(&e, "name");
                     let on = |k: &str| !matches!(attr(&e, k).as_deref(), Some("0" | "false"));
-                    out.totals = (on("rowGrandTotals"), on("colGrandTotals"));
+                    out.totals = (on("colGrandTotals"), on("rowGrandTotals"));
                 }
                 "pivotField" => {
                     field += 1;

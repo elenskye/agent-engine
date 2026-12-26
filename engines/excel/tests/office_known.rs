@@ -412,21 +412,22 @@ if exists workbook bookName then exit repeat
 end try
 delay 0.2
 end repeat
+delay 1
 set b to workbook bookName
-set total to worksheet "汇总" of b
+set gatherSheet to worksheet 4 of b
 repeat with sheetName in {"一", "二", "三"}
 set sheetName to sheetName as text
 set s to worksheet sheetName of b
 repeat with act in {"row+", "row-", "col+", "col-"}
 set act to act as text
-set formula of range "A1" of total to "=SUM(一:三!C5)"
-set formula of range "A2" of total to "=SUM(一:三!B2:B6)"
-set formula of range "A3" of total to "=" & sheetName & "!C5"
+set formula of range "A1" of gatherSheet to "=SUM(一:三!C5)"
+set formula of range "A2" of gatherSheet to "=SUM(一:三!B2:B6)"
+set formula of range "A3" of gatherSheet to "=" & sheetName & "!C5"
 if act is "row+" then insert into range (range "3:3" of s) shift shift down
 if act is "row-" then delete range (range "3:3" of s) shift shift up
 if act is "col+" then insert into range (range "B:B" of s) shift shift to right
 if act is "col-" then delete range (range "A:A" of s) shift shift to left
-set found to found & sheetName & "|" & act & "|" & (formula of range "A1" of total) & "|" & (formula of range "A2" of total) & "|" & (formula of range "A3" of total) & linefeed
+set found to found & sheetName & "|" & act & "|" & (formula of range "A1" of gatherSheet) & "|" & (formula of range "A2" of gatherSheet) & "|" & (formula of range "A3" of gatherSheet) & linefeed
 end repeat
 end repeat
 save b
@@ -599,9 +600,8 @@ end repeat
 set b to workbook bookName
 set s to worksheet 1 of b
 repeat with c from 1 to wide
-set top to cell 1 of column c of s
-set area to get resize top row size tall column size 1
-sort area key1 top order1 sort ascending header header no match case false
+set letter to character c of "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+sort (range (letter & "1:" & letter & tall) of s) key1 (range (letter & "1") of s) order1 sort ascending header header no
 end repeat
 save b
 close b saving no
@@ -619,7 +619,7 @@ fn text_sorts_in_excels_order() {
         return;
     }
     // (名字, 一定要一样吗, 字)
-    let marks: Vec<String> = " !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>"
+    let marks: Vec<String> = " !\"#$%&'()*,-./:;?@[\\]^_`{|}~+<=>"
         .chars()
         .map(|c| format!("x{c}y"))
         .collect();

@@ -76,9 +76,9 @@ pub(super) enum Key {
     Blank,
 }
 
-/// 文字的排序键：(先比的, 都一样再比的)。先比的不分大小写、重音、全角半角，没有连字符和撇号；ASCII 照
+/// 文字的排序键：(先比的, 都一样再比的)。先比的不分大小写、重音、全角半角；ASCII 照
 /// `SORT_ORDER`，汉字照 GBK 编码（繁体先换成简体；GB2312 一级字就是拼音序），GBK 写不出的排在后面。再比的是原来的
-/// 写法，和先比的没有差别时为空，所以「coop」在「co-op」前面。
+/// 写法，和先比的没有差别时为空。
 pub(super) fn text_key(text: &str) -> (Vec<u8>, Vec<u8>) {
     let mut first = Vec::with_capacity(text.len() * 2);
     let mut plain = true;
@@ -97,7 +97,6 @@ pub(super) fn text_key(text: &str) -> (Vec<u8>, Vec<u8>) {
     };
     for c in text.chars().flat_map(char::to_lowercase) {
         match c {
-            '-' | '\'' => plain = false,
             _ if c.is_ascii() || common_han(c) => coded(c, &mut first),
             _ => {
                 let mut buf = [0u8; 4];
@@ -105,7 +104,7 @@ pub(super) fn text_key(text: &str) -> (Vec<u8>, Vec<u8>) {
                 plain &= folded.chars().eq([c]);
                 match folded.as_str() {
                     "" if c.is_whitespace() => coded(' ', &mut first),
-                    // 别的横线、撇号不是连字符，不能当它不存在
+                    // 别的横线、撇号照自己的编码
                     "-" | "'" => coded(c, &mut first),
                     _ => folded.chars().for_each(|c| coded(c, &mut first)),
                 }
@@ -1014,12 +1013,12 @@ mod tests {
         assert_eq!(compare_keys(&Key::Bool(true), &Key::Error, false), Less);
         let sorted = |words: &[&str]| words.windows(2).all(|w| text_key(w[0]) < text_key(w[1]));
         assert_eq!(text_key("ABC"), text_key("abc"));
-        // 标点照文档的次序，都在数字、字母前面；连字符、撇号当没有，别的一样才排后面
+        // 标点照 Mac 版 Excel 排出来的，都在数字、字母前面，连字符、撇号也算数
         assert!(sorted(&[
-            "a b", "a!b", "a_b", "a{b", "a~b", "a+b", "a>b", "a1b", "ab"
+            "a b", "a_b", "a!b", "a{b", "a+b", "a>b", "a~b", "a1b", "ab"
         ]));
         assert!(sorted(&[
-            "co", "coop", "co-op", "coops", "it", "its", "it's", "itt"
+            "co", "co-op", "coop", "coops", "it", "it's", "its", "itt"
         ]));
         // 重音、全角、繁体跟着本来的字
         assert!(sorted(&["e", "é", "ea", "f", "ｆ", "fa"]));

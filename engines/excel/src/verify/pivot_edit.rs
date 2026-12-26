@@ -300,8 +300,8 @@ pub(super) fn check(x: &Ask<'_>, cells: &mut dyn FnMut(&str) -> Result<Contents>
     let loose = [
         "name",
         "cacheId",
-        "rowGrandTotals",
         "colGrandTotals",
+        "rowGrandTotals",
         "dataOnRows",
         "dataPosition",
     ];
@@ -430,14 +430,14 @@ pub(super) fn check(x: &Ask<'_>, cells: &mut dyn FnMut(&str) -> Result<Contents>
     // 总计
     let on = |n: &N, k: &str| yes(n, k) != Some(false);
     let totals = match ask.grand_totals.as_deref().map(str::trim) {
-        None | Some("") => (on(pa, "rowGrandTotals"), on(pa, "colGrandTotals")),
+        None | Some("") => (on(pa, "colGrandTotals"), on(pa, "rowGrandTotals")),
         Some("both") => (true, true),
         Some("right") => (true, false),
         Some("bottom") => (false, true),
         Some("none") => (false, false),
         _ => return fail(),
     };
-    if (on(pb, "rowGrandTotals"), on(pb, "colGrandTotals")) != totals {
+    if (on(pb, "colGrandTotals"), on(pb, "rowGrandTotals")) != totals {
         return fail();
     }
 

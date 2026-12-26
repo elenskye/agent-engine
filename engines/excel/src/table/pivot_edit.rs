@@ -614,7 +614,7 @@ fn page_fields(def: &Node) -> Vec<Node> {
 
 fn totals_of(def: &Node) -> (bool, bool) {
     let on = |k: &str| flag(def, k) != Some(false);
-    (on("rowGrandTotals"), on("colGrandTotals"))
+    (on("colGrandTotals"), on("rowGrandTotals"))
 }
 
 /// 按值排序的那个值字段（`autoSortScope` 里点的）。
@@ -1475,7 +1475,7 @@ fn one(
 
     // 总计
     if let Some((right, bottom)) = grand_totals(e.grand_totals.as_deref())? {
-        for (key, on) in [("rowGrandTotals", right), ("colGrandTotals", bottom)] {
+        for (key, on) in [("colGrandTotals", right), ("rowGrandTotals", bottom)] {
             if on {
                 def.unset(key);
             } else {

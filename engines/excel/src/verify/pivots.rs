@@ -1326,7 +1326,7 @@ fn one(
         Some("none") => (false, false),
         _ => return fail(),
     };
-    if (on("rowGrandTotals"), on("colGrandTotals")) != totals {
+    if (on("colGrandTotals"), on("rowGrandTotals")) != totals {
         return fail();
     }
     let mut left = ask.sort.len();

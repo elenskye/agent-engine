@@ -437,8 +437,13 @@ fn pivots_change_in_place_and_refresh() {
     let p = pivot(&out, "按地区");
     assert!(p["refreshed"] == true, "{}", out.text);
     assert!(
-        p["rows"].to_string().contains("22.22%") || p["rows"].to_string().contains("0.2222"),
+        p["rows"].to_string().contains("22.22"),
         "华东 300 / 1350：{}",
+        out.text
+    );
+    assert!(
+        p["rows"].to_string().contains("总计"),
+        "只留最下面的总计行：{}",
         out.text
     );
     // 筛选、数据源少两行、改名

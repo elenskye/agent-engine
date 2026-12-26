@@ -317,7 +317,7 @@ enum Key {
     Blank,
 }
 
-/// 文字的排序键：先比去掉重音、全角、繁体、连字符和撇号以后的字，再比原来的写法（没有这些时是空的）。
+/// 文字的排序键：先比去掉重音、全角、繁体以后的字，再比原来的写法（没有这些时是空的）。
 type TextKey = (Vec<(u8, u32)>, String);
 
 /// 一个字排第几：ASCII 照 `SORT_ORDER`，别的照 GBK 的两个字节，GBK 没有的排在最后（按码位）。
@@ -342,10 +342,6 @@ fn text_key(s: &str) -> TextKey {
     let mut first = vec![];
     let mut same = true;
     for c in lower.chars() {
-        if c == '-' || c == '\'' {
-            same = false;
-            continue;
-        }
         let whole = weight(c);
         // GB2312 一级字（B0A1–D7FE）和 ASCII 不用归一化
         if c.is_ascii()
@@ -684,7 +680,7 @@ mod tests {
         );
         assert_eq!(swap("abc", "ab", "x", false, true), None);
         let words = [
-            "a b", "a!b", "a>b", "a1b", "ab", "coop", "co-op", "e", "é", "ea", "阿", "车", "車",
+            "a b", "a!b", "a>b", "a1b", "ab", "co-op", "coop", "e", "é", "ea", "阿", "车", "車",
             "大",
         ];
         assert!(words.windows(2).all(|w| text_key(w[0]) < text_key(w[1])));

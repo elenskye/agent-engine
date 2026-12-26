@@ -981,7 +981,8 @@ pub(super) fn percent_text(p: Option<&str>) -> &'static str {
     }
 }
 
-/// `grand_totals` 的写法 → (右边的总计列, 最下面的总计行)。
+/// `grand_totals` 的写法 → (右边的总计列, 最下面的总计行)。文件里 `colGrandTotals` 管右边那列、`rowGrandTotals` 管
+/// 最下面那行（真 Excel 量过，和字面、界面上的叫法相反）。
 pub(super) fn grand_totals(p: Option<&str>) -> std::result::Result<Option<(bool, bool)>, String> {
     Ok(match p.map(str::trim) {
         None | Some("") => None,
@@ -1769,8 +1770,8 @@ fn table_xml(p: &NewPivot, cache_id: u32) -> String {
         )
     };
     let totals = [
-        ("rowGrandTotals", p.totals.0),
-        ("colGrandTotals", p.totals.1),
+        ("colGrandTotals", p.totals.0),
+        ("rowGrandTotals", p.totals.1),
     ]
     .iter()
     .filter(|(_, on)| !on)

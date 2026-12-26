@@ -741,7 +741,7 @@ fn editing_moves_fields_and_keeps_the_rest() {
             "showDataAs=\"percentOfRow\"",
         ),
         (PT, "<formats count=\"2\">", "<formats count=\"3\">"),
-        (PT, "rowGrandTotals=\"0\"", "colGrandTotals=\"0\""),
+        (PT, "colGrandTotals=\"0\"", "rowGrandTotals=\"0\""),
         (PT, "sortType=\"descending\"", "sortType=\"ascending\""),
         (
             PT,

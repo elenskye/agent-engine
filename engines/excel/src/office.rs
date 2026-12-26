@@ -429,12 +429,30 @@ fn defined_formulas(workbook: &str, name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 新文件里这一批引擎新建或改过、设成打开时刷新的透视缓存部件：原文件里没有，或字节变了。
+/// 新文件里这一批引擎新建或改过、设成打开时刷新的透视缓存部件：原文件里没有，或字节变了；缓存没变、
+/// 用它的透视表变了也算（刚建好还没刷新过的，再改时缓存本来就是「打开时刷新」）。
 pub(crate) fn fresh_caches(old: &[u8], new: &[u8], open: &Open<'_>) -> Vec<String> {
     let max = open.limits.max_part;
     let (Ok(a), Ok(b)) = (Package::open(old, max), Package::open(new, max)) else {
         return vec![];
     };
+    let changed = |n: &str, now: &str| a.read(n).ok().flatten().is_none_or(|was| was != now);
+    let mut used = std::collections::HashSet::new();
+    for n in &b.names {
+        let low = n.to_ascii_lowercase();
+        if !low.contains("pivottables/") || low.contains("_rels") {
+            continue;
+        }
+        let now = b.read(n).ok().flatten().unwrap_or_default();
+        if changed(n, &now) {
+            let rels = b.rels(n).unwrap_or_default();
+            used.extend(
+                rels.iter()
+                    .filter(|r| r.kind == "pivotCacheDefinition" && !r.external)
+                    .map(|r| r.target.to_ascii_lowercase()),
+            );
+        }
+    }
     b.names
         .iter()
         .filter(|n| {
@@ -445,7 +463,7 @@ pub(crate) fn fresh_caches(old: &[u8], new: &[u8], open: &Open<'_>) -> Vec<Strin
             let now = b.read(n).ok().flatten().unwrap_or_default();
             let flag = crate::xml::patch::parse(&now)
                 .is_some_and(|r| matches!(r.attr("refreshOnLoad"), Some("1" | "true")));
-            flag && a.read(n).ok().flatten().is_none_or(|was| was != now)
+            flag && (changed(n, &now) || used.contains(&n.to_ascii_lowercase()))
         })
         .cloned()
         .collect()
@@ -934,6 +952,24 @@ mod tests {
         let fresh = fresh_caches(&old, &new, &open);
         assert_eq!(fresh.len(), 2, "{fresh:?}");
         assert_eq!(flag(&new, &fresh), "1");
+        // 缓存没变、用它的透视表变了（刚建好没刷新过、又改）：也刷新，别的缓存不管
+        let table = "xl/pivotTables/pivotTable1.xml";
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&old)).unwrap();
+        let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let name = f.name().unwrap().to_string();
+            let mut text = vec![];
+            std::io::Read::read_to_end(&mut f, &mut text).unwrap();
+            if name == table {
+                text.extend(b"<!-- -->");
+            }
+            w.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut w, &text).unwrap();
+        }
+        let new = w.finish().unwrap().into_inner();
+        assert_eq!(fresh_caches(&old, &new, &open), [cache]);
     }
 
     #[test]
