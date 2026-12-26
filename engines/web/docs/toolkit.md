@@ -17,7 +17,7 @@
 | `web_paper_pdf` | OpenAlex：$0.01/篇 | 照花钱的规矩 | 联网，PDF 作附件 |
 
 - Tavily 的计点和报价见 `docs/design.md` §11；每点默认 $0.008，`Ctx::prices` 的 `("tavily", "credit")` 改。
-- **花钱的规矩**见根 `CLAUDE.md`「五」：清单里的「不问」只表示规矩之外不另问；调用方能改严、不能放宽。换到第二家付费服务前重新判断，需要确认时跳过（`docs/design.md` §7、§15）。真花了钱（模拟服务不算）记进各自的共用账本 `<底>/engine-web/<服务>-ledger.jsonl`。查用量用 `web.book_for(服务).entries(起点)`，`web.book()` 取 Tavily 的账本。
+- **花钱的规矩**见根 `CLAUDE.md`「五」：清单里的「不问」只表示规矩之外不另问；调用方能改严、不能放宽。换到第二家付费服务前重新判断，需要确认时跳过（`docs/design.md` §7、§15）。真花了钱（模拟服务不算）记进各自的共用账本 `<底>/engine-web/<服务>-ledger.jsonl`。查用量用 `web.book_for(服务).try_entries(起点)`（读不了时报错），`web.book()` 取 Tavily 的账本。
 - 调用方交的后备（下面 `fallback`）花的钱、要不要问、记不记账由调用方管，不进 `web_fetch` 的报价。
 
 ## 建工具包时交的（`tools::Web`）

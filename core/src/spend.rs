@@ -335,9 +335,15 @@ impl Book {
         Ok(settled)
     }
 
-    /// `since` 以来的各行，按时间先后；读不了、写坏的行跳过。
+    /// `since` 以来的各行，按时间先后；写坏的行跳过。账本在、但读不了时交回空的，
+    /// 要和「没花过」分开就用 [`Book::try_entries`]。
     pub fn entries(&self, since: SystemTime) -> Vec<Entry> {
-        self.load(since).unwrap_or_default()
+        self.try_entries(since).unwrap_or_default()
+    }
+
+    /// 同 [`Book::entries`]，账本在、但读不了时报错（没有账本仍是空的）。
+    pub fn try_entries(&self, since: SystemTime) -> io::Result<Vec<Entry>> {
+        self.load(since)
     }
 
     /// 账本不在是「没花过」；在、但读不了是错。坏的一行（写了一半、不是 UTF-8）只跳过那一行。
@@ -1163,6 +1169,10 @@ mod tests {
             "用户点过头的照常放行"
         );
         assert_eq!(broken.spent(now), 0.0);
+        assert!(broken.entries(UNIX_EPOCH).is_empty());
+        assert!(broken.try_entries(UNIX_EPOCH).is_err());
+        let missing = ledger.book("web", "never-used");
+        assert!(missing.try_entries(UNIX_EPOCH).unwrap().is_empty());
         // 不花钱的、关掉账本的不受影响
         assert_eq!(broken.approval_at(Some(0.0), now), None);
         assert!(Ledger::Off.book("web", "parallel").hold(2.0, false).is_ok());
