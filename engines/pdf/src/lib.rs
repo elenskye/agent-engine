@@ -4,6 +4,32 @@
 
 pub mod compose;
 mod document;
+
+/// PDF 自带的题录（XMP 在前、Info 在后），每样保留各来源；挑值时跳过 `suspect` 的。
+#[derive(Default, Debug, serde::Serialize)]
+pub struct Bibliography {
+    pub title: Vec<BibliographicValue>,
+    pub authors: Vec<BibliographicValue>,
+    pub doi: Vec<BibliographicValue>,
+    pub date: Vec<BibliographicValue>,
+    pub journal: Vec<BibliographicValue>,
+    pub volume: Vec<BibliographicValue>,
+    pub issue: Vec<BibliographicValue>,
+    pub pages: Vec<BibliographicValue>,
+    pub start_page: Vec<BibliographicValue>,
+    pub end_page: Vec<BibliographicValue>,
+}
+
+/// 题录里的一个值。
+#[derive(Debug, serde::Serialize)]
+pub struct BibliographicValue {
+    pub value: String,
+    /// 从哪来：`dc:title`、`Info:Title` 这样。
+    pub source: String,
+    /// 像占位的（`untitled`、`Microsoft Word - …`、文件名）。
+    pub suspect: bool,
+}
+
 pub mod edit;
 mod error;
 pub mod find;

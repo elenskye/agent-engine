@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod annotation;
 #[cfg(target_os = "macos")]
+mod bibliography;
+#[cfg(target_os = "macos")]
 mod cache;
 #[cfg(all(target_os = "macos", feature = "pdfium"))]
 mod check;

@@ -298,3 +298,48 @@ mod tests {
         assert_eq!(repaired.text, "a fixed lev\u{ad}el");
     }
 }
+
+/// 方正 GBK AC81 起是十位，AC8A 起是个位。只合并实际叠印的两个字形。
+pub(crate) fn circles(raw: &str, mut overlaps: impl FnMut(usize) -> bool) -> Option<Repaired> {
+    let mut edits = Vec::new();
+    let mut text = String::new();
+    let mut end = 0;
+    for (start, ch) in raw.match_indices(['瑏', '瑐', '瑑', '瑒', '瑓']) {
+        let Some(unit) = raw[start + ch.len()..].chars().next() else {
+            break;
+        };
+        let Some(ones) = "瑠瑡瑢瑣瑤瑥瑦瑧瑨瑩".chars().position(|c| c == unit) else {
+            continue;
+        };
+        let n = 10 * (ch.chars().next()? as usize - '瑏' as usize + 1) + ones;
+        let code = match n {
+            10..=20 => 0x2460 + n - 1,
+            21..=35 => 0x3251 + n - 21,
+            36..=50 => 0x32b1 + n - 36,
+            _ => continue,
+        };
+        if !overlaps(start) {
+            continue;
+        }
+        text.push_str(&raw[end..start]);
+        end = start + ch.len() + unit.len_utf8();
+        let at = text.len();
+        text.push(char::from_u32(code as u32)?);
+        edits.push((start..end, at..text.len()));
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    text.push_str(&raw[end..]);
+    Some(Repaired { text, edits })
+}
+
+#[test]
+fn circled_footnote_ranges() {
+    let raw = "甲瑏瑡瑐瑠乙";
+    let fixed = circles(raw, |_| true).unwrap();
+    assert_eq!(fixed.text, "甲⑪⑳乙");
+    assert_eq!(&raw[fixed.original_range(3..6)], "瑏瑡");
+    assert_eq!(&raw[fixed.original_range(9..12)], "乙");
+    assert!(circles(raw, |_| false).is_none());
+}

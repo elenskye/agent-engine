@@ -212,3 +212,9 @@
 
 - 真实文件只放 `local/pdf/`（不进 Git）做本机批量核对，位置和检查程序见 `CLAUDE.md`。
 - 发版前用 `pdf_probe` 在样本和真实论文上过一遍、人看输出（用法见 `README.md`）。花钱的真跑只用样本。
+
+### 题录与圈码
+
+`Document::bibliography()` 和 `pdf_info` 的 `data.bibliography` 保留各来源，先看非占位的 XMP 再看 Info。日期按 source 区分出版、创建和修改。Info 作者按分号、顿号和换行拆，保留姓后的逗号。加密文件跳过题录。XMP 只读目录 Metadata，流和解码后正文各限 1 MiB，拒绝 DTD 和自定义实体。
+
+方正叠印圈码（只有合成样本，没在真的知网 PDF 上核过）按十位、个位合并。PDFKit 选区按两字原文取，PDFium 合并字形框。查找先逆推连字，再逆推圈码，最后转 UTF-16。

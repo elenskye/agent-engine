@@ -18,7 +18,7 @@ use crate::{Cancel, Content, Document, Error, OcrOptions, ReadOptions};
 use super::cache::{self, Key};
 use super::geometry::{self, from_cg_rect};
 use super::layer::{Layer, align, mapped_range, unique_range};
-use super::pdf::{embedded_ocr, label, latin, text};
+use super::pdf::{circles, embedded_ocr, label, latin, raw_text};
 
 pub(crate) fn scan_find(
     doc: &Document,
@@ -198,6 +198,7 @@ struct PageData {
     raw: String,
     /// 补过连字的原文（开了 `pdfium` 且 PDFKit 取丢了连字时才有）。
     repaired: Option<Repaired>,
+    circles: Option<Repaired>,
     /// 引擎写进可搜索副本的识别原文。
     stored: Option<String>,
     /// PDFium 同一页的字（开了 `pdfium`，且要补连字或 PDFKit 读得不够时才取）。
@@ -207,25 +208,29 @@ struct PageData {
 impl PageData {
     fn read(doc: &Document, index: u32) -> Result<Self, Error> {
         let pdf = doc.native();
-        let (label, raw, stored) = pdf.with_page(index, |page| {
+        let (label, raw, circles, stored) = pdf.with_page(index, |page| {
             let label = pdf.has_labels().then(|| label(page)).flatten();
-            Ok((label, text(page), embedded_ocr(page)))
+            let raw = raw_text(page);
+            let fixed = circles(page, &raw);
+            Ok((label, raw, fixed, embedded_ocr(page)))
         })?;
-        let kind = amount(&raw);
+        let normalized = circles.as_ref().map_or(raw.as_str(), |r| r.text.as_str());
+        let kind = amount(normalized);
         let reference = match (&stored, kind) {
             (Some(_), _) => None,
-            (None, Amount::Full) => pdf.ligature_reference(index, &raw),
+            (None, Amount::Full) => pdf.ligature_reference(index, normalized),
             // 文字层不够或切碎了时 PDFium 的字也是后备。
             (None, _) => pdf.reference(index),
         };
         let repaired = reference
             .as_deref()
-            .filter(|_| latin(&raw) && kind != Amount::Fragmented)
-            .and_then(|reference| crate::ligatures::repair(&raw, reference));
+            .filter(|_| latin(normalized) && kind != Amount::Fragmented)
+            .and_then(|reference| crate::ligatures::repair(normalized, reference));
         Ok(Self {
             label,
             raw,
             repaired,
+            circles,
             stored,
             reference,
         })
@@ -233,6 +238,7 @@ impl PageData {
 
     fn cost(&self) -> usize {
         self.raw.len() * 2
+            + self.circles.as_ref().map_or(0, |r| r.text.len() * 2)
             + self.repaired.as_ref().map_or(0, |r| r.text.len() * 2)
             + self.stored.as_ref().map_or(0, String::len)
             + self.reference.as_ref().map_or(0, String::len)
@@ -240,11 +246,18 @@ impl PageData {
 
     /// 拿来找的文字：补过连字的，或 PDFKit 原文。
     fn text(&self) -> &str {
-        self.repaired.as_ref().map_or(&self.raw, |r| &r.text)
+        self.repaired
+            .as_ref()
+            .or(self.circles.as_ref())
+            .map_or(&self.raw, |r| &r.text)
     }
 
     fn original_range(&self, range: Range<usize>) -> Range<usize> {
-        self.repaired
+        let range = self
+            .repaired
+            .as_ref()
+            .map_or(range.clone(), |r| r.original_range(range));
+        self.circles
             .as_ref()
             .map_or(range.clone(), |r| r.original_range(range))
     }

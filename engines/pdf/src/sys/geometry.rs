@@ -7,12 +7,10 @@ use objc2_core_foundation::{CGPoint, CGSize};
 use crate::Error;
 use crate::edit::Rect;
 
-#[cfg(feature = "pdfium")]
 pub(crate) fn right(r: Rect) -> f64 {
     r.x + r.width
 }
 
-#[cfg(feature = "pdfium")]
 pub(crate) fn top(r: Rect) -> f64 {
     r.y + r.height
 }
@@ -27,7 +25,6 @@ pub(crate) fn expand(r: Rect, by: f64) -> Rect {
     }
 }
 
-#[cfg(feature = "pdfium")]
 pub(crate) fn intersection(a: Rect, b: Rect) -> Option<Rect> {
     let x = a.x.max(b.x);
     let y = a.y.max(b.y);

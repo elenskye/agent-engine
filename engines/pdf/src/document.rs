@@ -54,6 +54,14 @@ impl Document {
         crate::sys::info(&self.0)
     }
 
+    /// 文件自带的题录，按 XMP、Info 的顺序保留各来源。
+    pub fn bibliography(&self) -> crate::Bibliography {
+        #[cfg(target_os = "macos")]
+        return self.0.bibliography();
+        #[cfg(not(target_os = "macos"))]
+        crate::Bibliography::default()
+    }
+
     /// 读取目录书签，保留层级和可识别的阅读目标。
     pub fn outline(&self) -> Vec<crate::edit::OutlineItem> {
         crate::sys::outline(&self.0)

@@ -33,7 +33,7 @@ pub(super) fn info(
                 "未加密"
             }
         ),
-        data: json!({"page_count": doc.page_count(), "info": info}),
+        data: json!({"page_count": doc.page_count(), "info": info, "bibliography":doc.bibliography()}),
         ..Output::default()
     };
     for (name, value) in [("标题", info.title), ("作者", info.author)] {

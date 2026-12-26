@@ -9,7 +9,7 @@ description: 读、找、看、拆、拼、改 PDF 时用本机命令 `engine` �
 
 | 要做什么 | 工具 | 常用参数 |
 | --- | --- | --- |
-| 先看一眼：页数、标题、作者、权限 | `pdf_info` | `file` |
+| 先看一眼：页数、标题、作者、题录、权限 | `pdf_info` | `file` |
 | 读几页的字（可带页图） | `pdf_read` | `file`、`pages`（如 `[1,2,3]`；不写从 `start_page` 起读 5 页）、`images`（默认 true，只要字时写 false）、`ocr`（文字层坏了时 true） |
 | 找一个词、一句话在哪页 | `pdf_find` | `file`、`query`、`pages`（如 `"1,3-5"`） |
 | 看一页原来的样子（图表、公式、版面） | `pdf_render` | `file`、`page` |
@@ -32,6 +32,7 @@ description: 读、找、看、拆、拼、改 PDF 时用本机命令 `engine` �
 
 ## 小窍门
 
+- 题录看 `pdf_info` 的 `bibliography`，优先用非占位 XMP，再看 Info。知网叠印脚注直接用 ⑪ 等圈码查找。
 - 长文档先 `pdf_info`、`pdf_outline`，再按需 `pdf_read` 几页；要原话就 `pdf_find`，别整本读。
 - 扫描件 `pdf_find` 每页要现场识别（约半秒一页），用 `pages` 缩小范围。
 - 加密的 PDF 要密码：问用户；用户给了，就把 `{"keys":{"pdf_password:<文件路径>":"<密码>"}}` 从标准输入交进去：`engine call pdf_info '{"file":"…"}' --context -`。密码不写进任何文件、不打印。

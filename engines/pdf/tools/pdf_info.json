@@ -11,12 +11,13 @@
     },
     "required": ["file"]
   },
-  "result": "Markdown 给出文件摘要。data 附 page_count、info。请求统计图片时，附含图页数和完整 CSV 附件名。",
+  "result": "Markdown 给出文件摘要。data 附 page_count、info、题录 bibliography（各字段按 XMP、Info 排列，优先取非可疑值）。请求统计图片时，附含图页数和完整 CSV 附件名。",
   "result_schema": {
     "type": "object",
     "properties": {
       "page_count": {"type": "integer", "minimum": 0, "maximum": 4294967295},
       "info": {"type": "object"},
+      "bibliography": {"type": "object", "description": "title、authors、doi、date、journal、volume、issue、pages、start_page、end_page 各为数组，每项含 value、source、suspect（疑似占位）。"},
       "pages_with_images": {"type": "integer", "minimum": 0, "maximum": 4294967295},
       "image_counts_attachment": {"type": "string"}
     },

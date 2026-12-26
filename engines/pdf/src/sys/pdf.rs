@@ -225,8 +225,15 @@ impl Pdf {
         #[cfg(feature = "pdfium")]
         {
             let pdf = self.pdfium()?;
-            let page = pdf.pages().get(i32::try_from(page - 1).ok()?).ok()?;
-            Some(page.text().ok()?.all().replace('\u{2}', "-"))
+            let native = pdf.pages().get(i32::try_from(page - 1).ok()?).ok()?;
+            let raw = native.text().ok()?.all().replace('\u{2}', "-");
+            if crate::ligatures::circles(&raw, |_| true).is_some()
+                && let Some(layer) = self.layer(page)
+                && layer.merged
+            {
+                return Some(layer.text);
+            }
+            Some(raw)
         }
         #[cfg(not(feature = "pdfium"))]
         {
@@ -437,7 +444,29 @@ pub(super) fn label(page: &PDFPage) -> Option<String> {
     unsafe { page.label() }.map(|label| label.to_string())
 }
 
+pub(super) fn circles(page: &PDFPage, raw: &str) -> Option<crate::ligatures::Repaired> {
+    crate::ligatures::circles(raw, |at| {
+        let i = raw[..at].encode_utf16().count();
+        // SAFETY: 原文两个 BMP 字均在当前页的 UTF-16 范围内。
+        unsafe {
+            if i + 1 >= page.numberOfCharacters() {
+                return false;
+            }
+            let a = super::geometry::from_cg_rect(page.characterBoundsAtIndex(i as isize));
+            let b = super::geometry::from_cg_rect(page.characterBoundsAtIndex(i as isize + 1));
+            super::geometry::intersection(a, b).is_some_and(|r| {
+                r.width > 0.4 * a.width.min(b.width) && r.height > 0.5 * a.height.min(b.height)
+            })
+        }
+    })
+}
+
 pub(super) fn text(page: &PDFPage) -> String {
+    let raw = raw_text(page);
+    circles(page, &raw).map_or(raw, |r| r.text)
+}
+
+pub(super) fn raw_text(page: &PDFPage) -> String {
     // SAFETY: 调用者在有效页面的当前线程和 autorelease pool 内读取文字层。
     unsafe { page.string() }
         .map(|text| text.to_string())

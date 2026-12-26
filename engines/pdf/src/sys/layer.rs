@@ -7,6 +7,8 @@ use crate::edit::Rect;
 
 pub(super) struct Layer {
     pub(super) text: String,
+    #[cfg(feature = "pdfium")]
+    pub(super) merged: bool,
     /// 每个字在 `text` 里的起点和字形框；空白没有框。
     glyphs: Vec<(usize, Option<Rect>)>,
 }
@@ -36,7 +38,39 @@ impl Layer {
             glyphs.push((text.len(), bounds));
             text.push(ch);
         }
-        Some(Self { text, glyphs })
+        if let Some(fixed) = crate::ligatures::circles(&text, |at| {
+            let Ok(i) = glyphs.binary_search_by_key(&at, |g| g.0) else {
+                return false;
+            };
+            let (Some(a), Some(b)) = (glyphs[i].1, glyphs[i + 1].1) else {
+                return false;
+            };
+            // 左右半圈的墨迹框可相邻，合起来应接近一个字宽。
+            let both = union(a, b);
+            both.width <= 1.4 * both.height
+                && super::geometry::intersection(a, b)
+                    .is_some_and(|r| r.height > 0.5 * a.height.min(b.height))
+        }) {
+            let mut merged = Vec::new();
+            let mut iter = glyphs.into_iter();
+            for (at, ch) in fixed.text.char_indices() {
+                let (old, mut bounds) = iter.next()?;
+                if !text[old..].starts_with(ch) {
+                    bounds = Some(union(bounds?, iter.next()?.1?));
+                }
+                merged.push((at, bounds));
+            }
+            return Some(Self {
+                text: fixed.text,
+                glyphs: merged,
+                merged: true,
+            });
+        }
+        Some(Self {
+            text,
+            glyphs,
+            merged: false,
+        })
     }
 
     pub(super) fn cost(&self) -> usize {
@@ -213,6 +247,8 @@ mod tests {
             glyph(10.0, 85.0, 11.0),
         ];
         let layer = Layer {
+            #[cfg(feature = "pdfium")]
+            merged: false,
             glyphs: offsets.into_iter().zip(boxes).collect(),
             text,
         };

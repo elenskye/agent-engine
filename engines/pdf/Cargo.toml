@@ -25,7 +25,7 @@ zip = { version = "^9.4.1", optional = true, default-features = false }
 lopdf = { version = "^0.42.0", default-features = false }
 pdfium-render = { version = "^0.9.6", optional = true, default-features = false, features = ["pdfium_7881", "static", "libc++", "core_graphics", "thread_safe"] }
 objc2 = "^0.6.5"
-objc2-foundation = { version = "^0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSString", "NSURL", "NSUUID", "NSValue"] }
+objc2-foundation = { version = "^0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSDate", "NSDictionary", "NSEnumerator", "NSString", "NSURL", "NSXMLDocument", "NSXMLNode", "NSXMLNodeOptions", "NSUUID", "NSValue"] }
 objc2-pdf-kit = { version = "^0.3.2", default-features = false, features = ["std", "PDFAction", "PDFActionGoTo", "PDFActionURL", "PDFAnnotation", "PDFAnnotationUtilities", "PDFBorder", "PDFDestination", "PDFDocument", "PDFOutline", "PDFPage", "PDFSelection", "objc2-app-kit", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-app-kit = { version = "^0.3.2", default-features = false, features = ["std", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSColor", "NSColorSpace", "NSFont", "NSGraphicsContext", "NSImage", "NSImageRep", "NSStringDrawing", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-core-foundation = { version = "^0.3.2", default-features = false, features = ["std", "CFData"] }
