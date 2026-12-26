@@ -317,7 +317,7 @@ impl Rule {
             .filter(|l| (lo..=hi).contains(l))
     }
 
-    /// 同 [`Rule::level`]，另给两样：样式顺着「基于」找到的 heading N（`\o` 照它收），
+    /// 同 [`Rule::level`]，另给两样：样式顺着「基于」定下来的大纲级别（`\o` 照它收），
     /// 段落上直接写了正文级别（`\u` 不收）
     pub(crate) fn level_with(
         &self,
@@ -331,17 +331,22 @@ impl Rule {
             return Some(*l);
         }
         let (lo, hi) = self.range.or(self.styles.is_empty().then_some((1, 9)))?;
-        let by_name = key
+        let fits = |l: &u8| (lo..=hi).contains(l);
+        // 内置标题照名字，段落上另写的级别不管
+        if let Some(n) = key
             .strip_prefix("heading ")
             .and_then(|n| n.parse::<u8>().ok())
-            .or(based);
-        by_name
-            .or(if self.outline && !body {
-                outline_level
-            } else {
-                None
-            })
-            .filter(|l| (lo..=hi).contains(l))
+        {
+            return Some(n).filter(fits);
+        }
+        if !self.outline {
+            return based.filter(fits);
+        }
+        // 有 `\u`：直接写成正文的不收；段落的级别在范围里就照它，不在时退回样式的级别
+        if body {
+            return None;
+        }
+        outline_level.filter(fits).or(based.filter(fits))
     }
 
     /// 最深收到几级
@@ -1271,7 +1276,8 @@ pub(crate) struct Heads {
     pub(crate) pre: BTreeMap<usize, Option<String>>,
     /// 段落上直接写了「大纲级别：正文」（`outlineLvl` 9）的段：`\u` 不收它（`outline` 会退回去读样式的级别）
     pub(crate) body: BTreeSet<usize>,
-    /// 样式不叫 heading N、顺着「基于」找到 heading N（中间没写自己的大纲级别）的段：`\o` 照 heading N 收
+    /// 样式不叫 heading N 的段：样式（顺着「基于」）的大纲级别，`\o` 照它收，段落上直接写的级别不管
+    /// （真 Word 是这样，不只收内置标题）
     pub(crate) based: BTreeMap<usize, u8>,
 }
 
@@ -1355,26 +1361,29 @@ pub(crate) fn prefixes(pkg: &Package) -> Result<Heads> {
         if heading(&sid).is_some() {
             continue;
         }
-        let mut cur = styles
-            .get(&sid)
-            .and_then(|s| s.2.is_none().then(|| s.1.clone()))
-            .flatten();
+        // 从这个样式自己起顺着「基于」走：先碰到自己写的大纲级别就照它（正文级别的不收），碰到 heading N 就是 N
+        let mut cur = Some(sid);
         for _ in 0..20 {
-            let Some(id) = cur else { break };
+            let Some((id, s)) = cur.and_then(|id| styles.get(&id).map(|s| (id, s))) else {
+                break;
+            };
             if let Some(l) = heading(&id) {
                 based.insert(i + 1, l);
                 break;
             }
-            cur = styles
-                .get(&id)
-                .and_then(|s| s.2.is_none().then(|| s.1.clone()))
-                .flatten();
+            if let Some(v) = s.2.as_deref().and_then(|v| v.trim().parse::<u8>().ok()) {
+                if v < 9 {
+                    based.insert(i + 1, v + 1);
+                }
+                break;
+            }
+            cur = s.1.clone();
         }
     }
     Ok(Heads { pre, body, based })
 }
 
-/// 同 [`entries`]，再照 [`Heads`] 改两处（`\o` 收基于 heading N 的样式、`\u` 不收直接写了正文级别的段），
+/// 同 [`entries`]，再照 [`Heads`] 改两处（`\o` 收样式带大纲级别的段、`\u` 不收直接写了正文级别的段），
 /// 条目的字前面加上标题的自动编号
 pub(crate) fn entries_numbered(
     o: &Outline,
@@ -1807,6 +1816,38 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真 Word 量出来的：(样式名, 段落或样式的级别, 样式的级别, 直接写成正文) → 三种域代码各收第几级
+    #[test]
+    fn levels_follow_word() {
+        let codes = [
+            "TOC \\o \"1-3\"",
+            "TOC \\o \"1-3\" \\u",
+            "TOC \\o \"1-1\" \\u",
+        ];
+        let all = [
+            // 内置标题：段落上写什么都照名字
+            (("heading 1", Some(2), None, false), [Some(1); 3]),
+            (("heading 1", Some(1), None, true), [Some(1); 3]),
+            (("自带一级", Some(1), Some(1), false), [Some(1); 3]),
+            (("自带一级", Some(1), Some(1), true), [Some(1), None, None]),
+            (
+                ("自带一级", Some(2), Some(1), false),
+                [Some(1), Some(2), Some(1)],
+            ),
+            (
+                ("自带二级", Some(3), Some(2), false),
+                [Some(2), Some(3), None],
+            ),
+            // 基于标题、改成了正文级别的样式：只有段落上写了级别、又有 `\u` 才收
+            (("改正文", None, None, false), [None; 3]),
+            (("改正文", Some(1), None, false), [None, Some(1), Some(1)]),
+        ];
+        for ((style, own, based, body), want) in all {
+            let got = codes.map(|c| rule_of(c).level_with(style, own, based, body));
+            assert_eq!(got, want, "{style} {own:?} {based:?} {body}");
+        }
+    }
 
     #[test]
     fn field_codes() {

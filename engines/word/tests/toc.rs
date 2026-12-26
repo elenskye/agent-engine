@@ -359,8 +359,8 @@ fn edit(pkg: &mut Package, part: &str, edits: &[(&str, &str)]) {
 }
 
 /// Word 挑条目的几条细则（借 Word 看公开样本时补的，`docs/decisions.md`「排版」）：
-/// - 没有 `\u` 的 `\o` 也收「基于」heading N 的样式；
-/// - `\u` 收样式自己写了大纲级别的段，段落上直接写了「正文」级别的不收；
+/// - `\o` 照样式（顺着「基于」）的大纲级别收，不只收内置标题；
+/// - 有 `\u` 时段落上直接写的级别优先，写成「正文」的不收；
 /// - 只放了一个分节符的空段带着标题编号，Word 不给它编号、后面的也不算它；
 /// - 收 TC 域（`\f`）的目录不动，交回提示。
 #[test]
@@ -428,11 +428,14 @@ fn heading_rules_follow_word() {
     assert_eq!(
         shown(&got[0]),
         [
-            // 标题样式自己写了大纲级别，不是 heading N：没有 \u 不收
+            // 没有 \u：照样式的大纲级别收（论文题名的也是一级），段落上另写的「正文」不管
+            "1|合成论文：目录测试",
             "1|第一章 绪论",
             "2|1.1\t背景",
             "3|1.1.1 数据",
             "2|1.2\t方法",
+            "1|自定的大纲标题",
+            "1|改成正文的大纲标题",
             "1|第二章 结果",
             "2|2.1\t讨论",
             "1|参考文献"
@@ -491,6 +494,36 @@ fn with_code(code: &str) -> Package {
     read(pkg)
 }
 
+/// 论文题名的样式去掉大纲级别：`\o` 就不收它
+fn plain_title(mut pkg: Package) -> Package {
+    let x = pkg.get_str("word/styles.xml").unwrap();
+    let raw = Xml::parse(&x)
+        .unwrap()
+        .descendants()
+        .filter(|n| is(n, "style"))
+        .find(|n| {
+            n.children()
+                .any(|c| is(&c, "name") && wattr(c, "val") == Some("Title"))
+        })
+        .and_then(|n| n.descendants().find(|c| is(c, "outlineLvl")))
+        .unwrap()
+        .range();
+    let new = format!("{}{}", &x[..raw.start], &x[raw.end..]);
+    pkg.set("word/styles.xml", new.into_bytes());
+    read(pkg)
+}
+
+/// 并进 `\o` 会多收论文题名（样式带一级大纲）：不并，补英文内置名
+#[test]
+fn chinese_heading_names_stay_apart_when_more_would_be_listed() {
+    let before = with_code(r#"TOC \h \z \t "标题 1,1""#);
+    let (after, _) = run(&before);
+    assert_eq!(first_code(&after), r#"TOC \h \z \t "标题 1,1,heading 1,1""#);
+    assert_eq!(failed(&before, &after), (vec![], vec![]));
+    let listed = shown(&toc_entries(&after)[0]).join(" ");
+    assert!(!listed.contains("合成论文"), "{listed}");
+}
+
 #[test]
 fn chinese_heading_names_become_neutral() {
     for (code, want) in [
@@ -517,7 +550,7 @@ fn chinese_heading_names_become_neutral() {
             r#"TOC \o "1-1" \h \u \t "标题 2,2,heading 2,2""#,
         ),
     ] {
-        let before = with_code(code);
+        let before = plain_title(with_code(code));
         let (after, rep) = run(&before);
         assert_eq!(first_code(&after), want);
         assert_eq!(failed(&before, &after), (vec![], vec![]), "{code}");
@@ -569,7 +602,7 @@ fn chinese_heading_names_become_neutral() {
 /// 目录域接在标题那一段后面、前面还有索引项的域：只改目录的域代码
 #[test]
 fn other_fields_before_the_toc_are_kept() {
-    let mut pkg = with_code(r#"TOC \h \z \t "标题 1,1""#);
+    let mut pkg = plain_title(with_code(r#"TOC \h \z \t "标题 1,1""#));
     let x = pkg.get_str("word/document.xml").unwrap();
     // 「目录」标题段和目录第一段合成：标题的字、索引项、目录域开始
     let toc = x.find(r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">TOC \h"#);
