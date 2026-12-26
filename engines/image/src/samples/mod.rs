@@ -2,11 +2,15 @@
 
 use std::path::{Path, PathBuf};
 
+mod codes;
 mod ocr;
 mod raster;
 mod svg;
+mod tables;
 
+pub use codes::BARS;
 pub use ocr::VERTICAL_COLUMNS;
+pub use tables::{PLAIN, RULED};
 
 /// 全部生成样本：（文件名，字节）。
 pub fn generate() -> Vec<(String, Vec<u8>)> {

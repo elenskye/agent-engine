@@ -7,19 +7,21 @@ use std::time::Duration;
 use engine_core::Cancel;
 
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::{AnyThread, msg_send};
+use objc2::runtime::{NSObject, NSObjectProtocol};
+use objc2::{AnyThread, msg_send, sel};
 use objc2_core_foundation::{CFData, CFMutableData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapInfo, CGColorRenderingIntent,
     CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSError, NSRange, NSString};
+use objc2_foundation::{NSArray, NSData, NSDictionary, NSError, NSRange, NSString};
 use objc2_vision::{
-    VNImageRequestHandler, VNRecognizeTextRequest, VNRecognizedTextObservation,
-    VNRectangleObservation, VNRequest, VNRequestTextRecognitionLevel,
+    VNBarcodeObservation, VNDetectBarcodesRequest, VNImageRequestHandler, VNRecognizeTextRequest,
+    VNRecognizedTextObservation, VNRectangleObservation, VNRequest, VNRequestTextRecognitionLevel,
 };
 
 use crate::Error;
+use crate::vision::barcodes::Found as Barcode;
 use crate::vision::{Bounds, Gray, Line, Options, Positions};
 
 /// 排队等识别时，隔这么久看一次轮到没有、取消没有。
@@ -283,6 +285,98 @@ fn perform(
         .performRequests_error(&requests)
         .map_err(|_| Error::OcrFailed)?;
     request.results().ok_or(Error::OcrFailed)
+}
+
+/// 认一块里的条码、二维码。
+pub(crate) fn barcodes(gray: &Gray<'_>, cancel: &Cancel) -> Result<Vec<Barcode>, Error> {
+    autoreleasepool(|_| {
+        let image = gray_image(gray, true)?;
+        let _turn = machine_turn(cancel)?;
+        // SAFETY: 新建请求，没有别的前提。
+        let request = unsafe { VNDetectBarcodesRequest::new() };
+        // SAFETY: 图像在同步请求结束前有效且不写入，图像选项为空。
+        let handler = unsafe {
+            VNImageRequestHandler::initWithCGImage_options(
+                VNImageRequestHandler::alloc(),
+                &image,
+                &NSDictionary::new(),
+            )
+        };
+        let requests = NSArray::<VNRequest>::from_slice(&[&request]);
+        handler
+            .performRequests_error(&requests)
+            .map_err(|_| Error::OcrFailed)?;
+        // SAFETY: 请求已经同步跑完，结果不再变。
+        let found = unsafe { request.results() }.ok_or(Error::OcrFailed)?;
+        Ok(found.iter().map(|code| barcode(&code)).collect())
+    })
+}
+
+fn barcode(code: &VNBarcodeObservation) -> Barcode {
+    // SAFETY: code 是跑完的请求交回的有效对象，下面读的都是它存好的值。
+    let (kind, text, quad, confidence) = unsafe {
+        (
+            code.symbology().to_string(),
+            code.payloadStringValue().map(|text| text.to_string()),
+            [
+                code.topLeft(),
+                code.topRight(),
+                code.bottomRight(),
+                code.bottomLeft(),
+            ],
+            code.confidence(),
+        )
+    };
+    let (mut raw, mut version) = (None, None);
+    // SAFETY: barcodeDescriptor 交回 CIBarcodeDescriptor 或空，它是 NSObject 的子类。
+    let descriptor: Option<Retained<NSObject>> = unsafe { msg_send![code, barcodeDescriptor] };
+    if let Some(descriptor) = descriptor {
+        if descriptor.respondsToSelector(sel!(errorCorrectedPayload)) {
+            // SAFETY: 刚问过有这个方法；四种描述里它都交回 NSData。
+            let data: Option<Retained<NSData>> =
+                unsafe { msg_send![&*descriptor, errorCorrectedPayload] };
+            raw = data.map(|data| data.to_vec());
+        }
+        if descriptor.respondsToSelector(sel!(symbolVersion)) {
+            // SAFETY: 刚问过有这个方法；只有 CIQRCodeDescriptor 有，交回 NSInteger。
+            let number: isize = unsafe { msg_send![&*descriptor, symbolVersion] };
+            version = u32::try_from(number).ok();
+        }
+    }
+    Barcode {
+        kind: symbology(&kind),
+        text,
+        raw,
+        version,
+        quad: quad.map(|p| (p.x, p.y)),
+        confidence,
+    }
+}
+
+/// 系统的码制名换成通行的叫法。
+fn symbology(name: &str) -> &'static str {
+    match name.strip_prefix("VNBarcodeSymbology").unwrap_or(name) {
+        "QR" => "QR",
+        "MicroQR" => "Micro QR",
+        "Aztec" => "Aztec",
+        "DataMatrix" => "Data Matrix",
+        "PDF417" => "PDF417",
+        "MicroPDF417" => "Micro PDF417",
+        "EAN8" => "EAN-8",
+        "EAN13" => "EAN-13",
+        "UPCE" => "UPC-E",
+        "Code39" | "Code39Checksum" | "Code39FullASCII" | "Code39FullASCIIChecksum" => "Code 39",
+        "Code93" | "Code93i" => "Code 93",
+        "Code128" => "Code 128",
+        "I2of5" | "I2of5Checksum" => "ITF",
+        "ITF14" => "ITF-14",
+        "Codabar" => "Codabar",
+        "GS1DataBar" => "GS1 DataBar",
+        "GS1DataBarExpanded" => "GS1 DataBar Expanded",
+        "GS1DataBarLimited" => "GS1 DataBar Limited",
+        "MSIPlessey" => "MSI Plessey",
+        _ => "未知码制",
+    }
 }
 
 /// 整台机器上同一时刻只识别一页：几个进程同时调 Vision 的文字识别，后来的大多报

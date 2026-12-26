@@ -10,9 +10,12 @@ use super::{prep::parse_rect, read_input, tool_error};
 use crate::bitmap::RgbaImage;
 use crate::limits::MAX_DECODE_PIXELS;
 use crate::transform::{self, Rect};
-use crate::vision::documents;
 use crate::vision::{self, Bounds, Gray, Line, Options, Page, Positions, order};
+use crate::vision::{barcodes, documents, tables};
 use crate::{Error, decode, sniff};
+
+mod extras;
+use extras::{Extras, Tables};
 
 /// 歪了这么多度才在文字里说，小的只记在 `data` 里。
 const WORTH_SAYING: i64 = 10;
@@ -31,6 +34,7 @@ struct Reading {
     vertical: BTreeSet<usize>,
     /// 看着有竖排字、没认出来。
     missed: bool,
+    extras: Extras,
 }
 
 /// 占到这么多字的是竖排，就算整页竖排（页眉、页码常是横的）。
@@ -39,6 +43,7 @@ const VERTICAL_PAGE: f64 = 0.8;
 const DOUBTFUL: f32 = 0.5;
 const DOUBTFUL_COLUMN: f32 = 0.7;
 const MISSED: &str = "可能有竖排字没认出来，用 image_crop 看。";
+const NO_TABLES: &str = "认表格的行列要 macOS 26，这里只有逐行的文字。";
 
 impl Reading {
     fn new(width: u32, height: u32, region: Rect, page: Page) -> Self {
@@ -69,6 +74,7 @@ impl Reading {
             mirrored: page.mirrored,
             vertical,
             missed,
+            extras: Extras::default(),
         }
     }
 
@@ -135,21 +141,62 @@ impl Reading {
         let mut data = json!({"width": self.width, "height": self.height});
         let mut text = String::new();
         self.note(&mut text, &mut data);
+        if after == 0 {
+            self.write_codes(&mut text, &mut data);
+        }
+        match &self.extras.tables {
+            None => {}
+            Some(Tables::Unavailable) => {
+                data["tables_unavailable"] = json!(true);
+                let _ = writeln!(text, "{NO_TABLES}");
+            }
+            Some(Tables::Found(found)) => {
+                data["tables"] = json!([]);
+                if found.is_empty() {
+                    text.push_str("没有认出表格。\n");
+                }
+            }
+        }
+        // 写进表格的行不再单列；表格写在它第一行的位置，算那一行的字数。
+        let tables = self.tables();
+        let place = |index: usize| {
+            (0..tables.len()).filter(move |&t| tables[t].1.first().copied() == Some(index))
+        };
+        if after == 0 {
+            for t in (0..tables.len()).filter(|&t| tables[t].1.is_empty()) {
+                self.write_table(t, &mut text, &mut data);
+            }
+        }
         let mut lines = Vec::new();
         let mut chars = 0;
         for (index, (at, line)) in self.lines.iter().enumerate().skip(after) {
-            let len = line.text.chars().count();
+            let tabled = tables.iter().any(|(_, lines)| lines.contains(&index));
+            let len = if tabled {
+                place(index)
+                    .map(|t: usize| extras::size(&tables[t].0))
+                    .sum()
+            } else {
+                line.text.chars().count()
+            };
             if !lines.is_empty() && chars + len > max_chars {
                 break;
             }
-            if index > after && self.text[self.lines[index - 1].0.end..at.start].contains("\n\n") {
+            for t in place(index) {
+                self.write_table(t, &mut text, &mut data);
+            }
+            if !tabled
+                && index > after
+                && self.text[self.lines[index - 1].0.end..at.start].contains("\n\n")
+            {
                 text.push('\n');
             }
             let vertical = self.vertical.contains(&index);
             let doubtful = line.confidence < if vertical { DOUBTFUL_COLUMN } else { DOUBTFUL };
             let mark = if doubtful { " ?" } else { "" };
             let n = index + 1;
-            let _ = writeln!(text, "[{n}] {}{mark}", line.text);
+            if !tabled {
+                let _ = writeln!(text, "[{n}] {}{mark}", line.text);
+            }
             lines.push(json!({"n": n, "text": line.text, "box": box_json(self.pixels(line.bounds)), "confidence": line.confidence}));
             if vertical {
                 lines.last_mut().expect("刚放进去")["vertical"] = json!(true);
@@ -351,7 +398,28 @@ fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Reading, ToolError> {
     };
     let page = vision::read(&gray, &options, cancel).map_err(tool_error)?;
     cancel.check()?;
-    let reading = Reading::new(width, height, region, page);
+    let codes = (args["barcodes"] == true)
+        .then(|| barcodes::read(&gray, cancel))
+        .transpose()
+        .map_err(tool_error)?;
+    // 排成阅读顺序以后行序会变，留一份识别时的对照。
+    let found = if args["tables"] != true {
+        None
+    } else if tables::available() {
+        let found = tables::read(&gray, &page, &options, cancel).map_err(tool_error)?;
+        Some(Some((found, page.lines.clone())))
+    } else {
+        Some(None)
+    };
+    let mut reading = Reading::new(width, height, region, page);
+    reading.extras = Extras {
+        codes,
+        tables: found.map(|found| {
+            found.map_or(Tables::Unavailable, |(found, original)| {
+                Tables::found(found, &original, &reading.lines)
+            })
+        }),
+    };
     cancel.check()?;
     Ok(reading)
 }

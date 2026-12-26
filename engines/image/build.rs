@@ -1,6 +1,6 @@
-//! 只在给 macOS 编、又开了 `documents` 时把 `src/sys/documents.swift` 编成静态库（竖排识别的 Swift 垫片）。
+//! 只在给 macOS 编、又开了 `documents` 时把 `src/sys/documents.swift` 编成静态库（竖排和表格识别的 Swift 垫片）。
 //! 编不出来（没有 swiftc、SDK 早于 macOS 26）不让整个编译失败：打一条警告，不设 `documents_shim`，
-//! 代码退到「认不了竖排」。
+//! 代码退到「认不了竖排和表格」。
 
 use std::path::Path;
 use std::process::Command;
@@ -36,7 +36,7 @@ fn main() {
             println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
         }
         Err(reason) => {
-            println!("cargo:warning=没编进竖排识别的 Swift 垫片，竖排中文认不出来：{reason}");
+            println!("cargo:warning=没编进 Swift 垫片，竖排中文和表格的行列认不出来：{reason}");
         }
     }
 }

@@ -1,4 +1,4 @@
-// 竖排中文识别的垫片：RecognizeDocumentsRequest（macOS 26）只有 Swift 的 async 接口，这里包成同步的 C 函数。
+// 竖排中文、表格识别的垫片：RecognizeDocumentsRequest（macOS 26）只有 Swift 的 async 接口，这里包成同步的 C 函数。
 // 由 build.rs 编成静态库，Rust 那半在 sys/documents.rs。
 //
 // 内存：交进来的图由调用方持有，这里自己再留一份引用；文字和坐标的缓冲归这里，只在 `emit` 调用期间有效，
@@ -19,6 +19,12 @@ public typealias Emit = @convention(c) (
     UnsafePointer<Double>, Int
 ) -> Void
 
+/// 表格的一格：第几张表（从 0 起）、首行、末行、首列、末列（从 0 起，含末尾）五个数，UTF-8 文字和长度、各行里最低的
+/// 置信度（没字是 0）、整格的四角（顺序同上，按字的方向）。
+public typealias EmitCell = @convention(c) (
+    UnsafeMutableRawPointer, UnsafePointer<Int>, UnsafePointer<UInt8>, Int, Float, UnsafePointer<Double>
+) -> Void
+
 private struct Row: Sendable {
     let text: String
     let confidence: Float
@@ -26,9 +32,16 @@ private struct Row: Sendable {
     let boxes: [Double]
 }
 
+private struct TableCell: Sendable {
+    let place: [Int]
+    let text: String
+    let confidence: Float
+    let corners: [Double]
+}
+
 /// 信号量保证先写后读；取消以后调用方不再读。
-private final class Answer: @unchecked Sendable {
-    var rows: [Row]?
+private final class Answer<T: Sendable>: @unchecked Sendable {
+    var found: [T]?
 }
 
 /// 函数指针和 `turn` 只在后台那次识别结束时用一次。
@@ -61,15 +74,70 @@ public func documentsRead(
         turn.release(turn.turn)
         return 1
     }
+    return wait(image, languages, context, cancelled, turn, rows) { (row: Row) in
+        withText(row.text) { base, count in
+            emit(
+                context, base, count, row.confidence, row.corners, row.boxes,
+                row.boxes.count / 4)
+        }
+    }
+}
+
+/// 同上，交回各张表的格子。
+@_cdecl("engine_image_documents_tables")
+public func documentsTables(
+    _ image: UnsafeRawPointer,
+    _ languages: UnsafePointer<CChar>,
+    _ context: UnsafeMutableRawPointer,
+    _ cancelled: @convention(c) (UnsafeMutableRawPointer) -> Bool,
+    _ emit: EmitCell,
+    _ turn: UnsafeMutableRawPointer,
+    _ release: @convention(c) (UnsafeMutableRawPointer) -> Void
+) -> Int32 {
+    let turn = Turn(turn: turn, release: release)
+    guard #available(macOS 26.0, *) else {
+        turn.release(turn.turn)
+        return 1
+    }
+    return wait(image, languages, context, cancelled, turn, cells) { (cell: TableCell) in
+        withText(cell.text) { base, count in
+            emit(context, cell.place, base, count, cell.confidence, cell.corners)
+        }
+    }
+}
+
+private func withText(_ text: String, _ body: (UnsafePointer<UInt8>, Int) -> Void) {
+    var text = text
+    text.withUTF8 { text in
+        if let base = text.baseAddress {
+            body(base, text.count)
+        } else {
+            var empty: UInt8 = 0
+            body(&empty, 0)
+        }
+    }
+}
+
+/// 在后台识别，等到结束或取消，再把 `pick` 挑出来的逐个交给 `each`。
+@available(macOS 26.0, *)
+private func wait<T: Sendable>(
+    _ image: UnsafeRawPointer,
+    _ languages: UnsafePointer<CChar>,
+    _ context: UnsafeMutableRawPointer,
+    _ cancelled: @convention(c) (UnsafeMutableRawPointer) -> Bool,
+    _ turn: Turn,
+    _ pick: @escaping @Sendable ([DocumentObservation]) -> [T],
+    _ each: (T) -> Void
+) -> Int32 {
     let image = Unmanaged<CGImage>.fromOpaque(image).takeUnretainedValue()
     let languages = String(cString: languages).split(separator: ",").map {
         Locale.Language(identifier: String($0))
     }
-    let answer = Answer()
+    let answer = Answer<T>()
     let done = DispatchSemaphore(value: 0)
     // 在 Swift 的后台线程池里跑，调用方的线程只等信号量，不占池里的线程，不会死锁。
     let task = Task.detached(priority: .userInitiated) {
-        answer.rows = try? await recognize(image, languages)
+        answer.found = (try? await recognize(image, languages)).map(pick)
         turn.release(turn.turn)
         done.signal()
     }
@@ -79,38 +147,52 @@ public func documentsRead(
             return 3
         }
     } while done.wait(timeout: .now() + poll) == .timedOut
-    guard let rows = answer.rows else { return 2 }
-    for row in rows {
-        var text = row.text
-        text.withUTF8 { text in
-            guard let base = text.baseAddress else { return }
-            emit(
-                context, base, text.count, row.confidence, row.corners, row.boxes,
-                row.boxes.count / 4)
-        }
-    }
+    guard let found = answer.found else { return 2 }
+    found.forEach(each)
     return 0
 }
 
 @available(macOS 26.0, *)
-private func recognize(_ image: CGImage, _ languages: [Locale.Language]) async throws -> [Row] {
+private func recognize(
+    _ image: CGImage, _ languages: [Locale.Language]
+) async throws -> [DocumentObservation] {
     var request = RecognizeDocumentsRequest()
     request.textRecognitionOptions.recognitionLanguages = languages
     request.textRecognitionOptions.automaticallyDetectLanguage = true
     request.barcodeDetectionOptions.enabled = false
-    var rows: [Row] = []
-    for observation in try await request.perform(on: image) {
-        for line in observation.document.text.lines {
-            guard let best = line.topCandidates(1).first else { continue }
-            let corners = [line.topLeft, line.topRight, line.bottomRight, line.bottomLeft]
-            rows.append(
-                Row(
-                    text: best.string, confidence: line.confidence,
-                    corners: corners.flatMap { [Double($0.x), Double($0.y)] },
-                    boxes: boxes(best)))
+    return try await request.perform(on: image)
+}
+
+@available(macOS 26.0, *)
+@Sendable private func rows(_ found: [DocumentObservation]) -> [Row] {
+    found.flatMap(\.document.text.lines).compactMap { line in
+        guard let best = line.topCandidates(1).first else { return nil }
+        let corners = [line.topLeft, line.topRight, line.bottomRight, line.bottomLeft]
+        return Row(
+            text: best.string, confidence: line.confidence,
+            corners: corners.flatMap { [Double($0.x), Double($0.y)] }, boxes: boxes(best))
+    }
+}
+
+/// 合并的格子系统只在它的第一行给一次。四角按字的方向从左上角起，转过的图也是。
+@available(macOS 26.0, *)
+@Sendable private func cells(_ found: [DocumentObservation]) -> [TableCell] {
+    found.flatMap(\.document.tables).enumerated().flatMap { index, table in
+        table.rows.joined().compactMap { cell -> TableCell? in
+            let corners = cell.content.boundingRegion.normalizedPoints
+            guard corners.count == 4 else { return nil }
+            let lines = cell.content.text.lines
+            return TableCell(
+                place: [
+                    index, cell.rowRange.lowerBound, cell.rowRange.upperBound,
+                    cell.columnRange.lowerBound, cell.columnRange.upperBound,
+                ],
+                text: lines.compactMap { $0.topCandidates(1).first?.string }
+                    .joined(separator: "\n"),
+                confidence: lines.map(\.confidence).min() ?? 0,
+                corners: corners.flatMap { [Double($0.x), Double($0.y)] })
         }
     }
-    return rows
 }
 
 @available(macOS 26.0, *)

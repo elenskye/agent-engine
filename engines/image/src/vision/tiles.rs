@@ -218,6 +218,37 @@ fn blocks(w: usize, h: usize) -> (bool, usize) {
     (strip, limit)
 }
 
+/// 是不是长条图：整张识别没有用。
+pub(super) fn strip(w: usize, h: usize) -> bool {
+    blocks(w, h).0
+}
+
+/// 一半一半重叠的窗口（x、y、宽、高）：表格、条码不能像行那样切开再接，得整个落进某一块里。
+/// 窗口的边长照补漏的块。
+pub(super) fn windows(w: usize, h: usize) -> Vec<(usize, usize, usize, usize)> {
+    halves(w, h, blocks(w, h).1)
+}
+
+/// 同上，边长是 `limit`。
+pub(super) fn halves(w: usize, h: usize, limit: usize) -> Vec<(usize, usize, usize, usize)> {
+    let steps = |length: usize| {
+        let mut at = Vec::new();
+        let mut start = 0;
+        while start + limit < length {
+            at.push((start, limit));
+            start += limit / 2;
+        }
+        // 最后一块贴着边，不留窄条。
+        at.push((length.saturating_sub(limit), length.min(limit)));
+        at
+    };
+    let xs = steps(w);
+    steps(h)
+        .into_iter()
+        .flat_map(|(y, h)| xs.iter().map(move |&(x, w)| (x, y, w, h)))
+        .collect()
+}
+
 /// 第一步：照调用方的选项整张认一遍。长条图整张认没有用，交回 None。
 pub(super) fn whole(
     gray: &Gray<'_>,
@@ -1131,6 +1162,26 @@ mod tests {
                 pixels: &pixels,
             };
             assert!(missing(&gray, &[], &Cancel::new()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn half_windows_hold_everything_up_to_half_a_window() {
+        for (w, h) in [(300, 200), (1000, 2500), (2600, 1001)] {
+            let all = halves(w, h, 1000);
+            assert!(all.iter().all(|&(x, y, a, b)| x + a <= w && y + b <= h));
+            for x in (0..w.saturating_sub(500).max(1)).step_by(37) {
+                for y in (0..h.saturating_sub(500).max(1)).step_by(41) {
+                    let (right, bottom) = ((x + 500).min(w), (y + 500).min(h));
+                    assert!(
+                        all.iter().any(|&(a, b, c, d)| a <= x
+                            && b <= y
+                            && right <= a + c
+                            && bottom <= b + d),
+                        "{x} {y}"
+                    );
+                }
+            }
         }
     }
 

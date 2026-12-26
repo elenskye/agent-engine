@@ -1,9 +1,11 @@
 //! 本机 Vision 文字识别，和各平台共用的阅读顺序整理。
 
+pub mod barcodes;
 pub mod documents;
 pub mod order;
 #[cfg(any(target_os = "macos", test))]
 mod pose;
+pub mod tables;
 #[cfg(any(target_os = "macos", test))]
 mod tiles;
 

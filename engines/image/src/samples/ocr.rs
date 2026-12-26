@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use super::{codes, tables};
 use crate::{Cancel, svg};
 
 /// `ocr-vertical.png` 竖排的六列，从右到左。
@@ -104,6 +105,36 @@ pub(super) fn generate() -> Vec<(String, Vec<u8>)> {
     }
     draw("ocr-vertical.png", 1000, 1400, &body);
     draw("ocr-empty.png", 800, 400, "");
+    draw_tables(&mut draw);
+    draw_codes(&mut draw);
+    let image = |name: &str, out: &[(String, Vec<u8>)]| {
+        let (_, png) = out.iter().find(|(n, _)| n == name).expect("刚画过");
+        crate::decode::decode(png, &Cancel::new())
+            .expect("刚画的 PNG")
+            .bitmap
+            .image
+    };
+    let ruled = image("ocr-table.png", &out);
+    out.push((
+        "ocr-table-photo.png".into(),
+        super::raster::png(&tables::photo(&ruled)),
+    ));
+    // 头一帧有表有码，第二帧是空的。
+    let mut first = ruled.clone();
+    let code = image("ocr-code.png", &out);
+    image::imageops::overlay(&mut first, &code, 700, 0);
+    let blank = image::RgbaImage::from_pixel(960, 680, image::Rgba([255; 4]));
+    out.push((
+        "ocr-frames.gif".into(),
+        super::raster::gif([first.clone(), blank]),
+    ));
+    #[cfg(target_os = "macos")]
+    {
+        // 横着存、方向写在盒子里，转正后和原图一样。
+        let stored = image::imageops::rotate270(&first);
+        let heic = crate::sys::imageio::encode_heic(&stored, 6).expect("编 HEIC");
+        out.push(("ocr-table.heic".into(), heic));
+    }
     // 同一份文字正图存成八种方向的 JPEG。
     let text = crate::decode::decode(&out[0].1, &Cancel::new())
         .unwrap()
@@ -116,4 +147,58 @@ pub(super) fn generate() -> Vec<(String, Vec<u8>)> {
         ));
     }
     out
+}
+
+type Draw<'a> = dyn FnMut(&str, u32, u32, &str) + 'a;
+
+fn draw_tables(draw: &mut Draw<'_>) {
+    let ruled = tables::ruled();
+    draw("ocr-table.png", 960, 680, &ruled);
+    for (name, w, h, transform) in [
+        ("mirrored", 960, 680, "translate(960 0) scale(-1 1)"),
+        ("sideways", 680, 960, "translate(680 0) rotate(90)"),
+        ("tilted", 1100, 900, "translate(80 10) rotate(7)"),
+    ] {
+        let turned = format!(r#"<g transform="{transform}">{ruled}</g>"#);
+        draw(&format!("ocr-table-{name}.png"), w, h, &turned);
+    }
+    let plain = tables::plain(&tables::PLAIN, 110);
+    draw("ocr-table-plain.png", 960, 520, &plain);
+    let rules = [108, 166, 448].map(tables::rule).concat();
+    draw("ocr-table-rules.png", 960, 520, &(plain + &rules));
+}
+
+fn draw_codes(draw: &mut Draw<'_>) {
+    draw(
+        "ocr-code.png",
+        250,
+        130,
+        &codes::QR_LINK.draw(120, 10, 4, 1),
+    );
+    let mut body = String::new();
+    for (i, (.., runs)) in codes::BARS.iter().enumerate() {
+        let (column, row) = (i as u32 % 2, i as u32 / 2);
+        body += &codes::bars(runs, 80 + column * 620, 60 + row * 200, 3, 110);
+    }
+    draw("ocr-codes-bars.png", 1300, 860, &body);
+    let body = [
+        codes::QR_LINK.draw(68, 68, 8, 1),
+        codes::QR_BINARY.draw(368, 68, 8, 1),
+        codes::QR_CHINESE.draw(628, 68, 8, 1),
+        codes::AZTEC.draw(920, 100, 10, 1),
+        codes::PDF417.draw(68, 348, 4, 3),
+        codes::DATA_MATRIX.draw(620, 360, 12, 1),
+    ]
+    .concat();
+    draw("ocr-codes.png", 1200, 560, &body);
+    let mirrored = format!(r#"<g transform="translate(1200 0) scale(-1 1)">{body}</g>"#);
+    draw("ocr-codes-mirrored.png", 1200, 560, &mirrored);
+    let tilted = format!(r#"<g transform="translate(330 40) rotate(30)">{body}</g>"#);
+    draw("ocr-codes-tilted.png", 1500, 1200, &tilted);
+    // 长截图、大图里的小码：整张看看不见。
+    let long = codes::QR_CHINESE.draw(824, 3004, 4, 1) + &codes::QR_LINK.draw(804, 8704, 4, 1);
+    draw("ocr-codes-long.png", 1080, 9000, &long);
+    let large =
+        codes::QR_LINK.draw(4600, 3300, 3, 1) + &codes::bars(codes::BARS[0].2, 2000, 1500, 2, 60);
+    draw("ocr-codes-large.png", 5000, 3500, &large);
 }

@@ -292,7 +292,7 @@ fn photo_image(w: u32, h: u32) -> RgbaImage {
     })
 }
 
-fn png(img: &RgbaImage) -> Vec<u8> {
+pub(super) fn png(img: &RgbaImage) -> Vec<u8> {
     crate::encode::png(img).expect("编 PNG")
 }
 
@@ -318,12 +318,14 @@ fn encode(img: &RgbaImage, format: ImageFormat) -> Vec<u8> {
 }
 
 fn anim_gif() -> Vec<u8> {
+    gif([[255, 0, 0], [0, 0, 255]].map(|c| RgbaImage::from_pixel(64, 48, rgba(c))))
+}
+
+pub(super) fn gif(frames: [RgbaImage; 2]) -> Vec<u8> {
     let mut out = Vec::new();
     {
         let mut enc = GifEncoder::new(&mut out);
-        let frames =
-            [[255, 0, 0], [0, 0, 255]].map(|c| Frame::new(RgbaImage::from_pixel(64, 48, rgba(c))));
-        enc.encode_frames(frames).expect("编 GIF");
+        enc.encode_frames(frames.map(Frame::new)).expect("编 GIF");
     }
     out
 }

@@ -14,9 +14,9 @@ publish.workspace = true
 codecs = ["dep:flate2", "dep:serde_json", "dep:roxmltree", "dep:image", "dep:kamadak-exif", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-image-io"]
 # SVG 安全检查和栅格化
 svg = ["dep:resvg", "dep:flate2"]
-# 本机文字识别和阅读顺序，不解码图片
-vision = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-vision", "objc2-foundation/NSArray", "objc2-foundation/NSEnumerator", "objc2-core-graphics/CGDataProvider"]
-# 竖排中文（macOS 26 的文档识别，经 `build.rs` 编一段 Swift；编不了就退到「认不了竖排」）
+# 本机文字、条码识别和阅读顺序，不解码图片
+vision = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-vision", "objc2-foundation/NSArray", "objc2-foundation/NSData", "objc2-foundation/NSEnumerator", "objc2-core-graphics/CGDataProvider"]
+# 竖排中文、表格的行列（macOS 26 的文档识别，经 `build.rs` 编一段 Swift；编不了就退到「认不了」）
 documents = ["vision", "objc2-vision/VNDetectTextRectanglesRequest"]
 # 给 engine 命令和 App 的工具包
 tools = ["codecs", "svg", "documents", "dep:serde_json"]
@@ -38,7 +38,7 @@ objc2-foundation = { version = "^0.3.2", optional = true, default-features = fal
 objc2-core-foundation = { version = "^0.3.2", optional = true, default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFURL"] }
 objc2-core-graphics = { version = "^0.3.2", optional = true, default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGGeometry", "CGImage"] }
 objc2-image-io = { version = "^0.3.2", optional = true, default-features = false, features = ["std", "CGImageSource", "CGImageDestination", "CGImageProperties", "objc2-core-graphics"] }
-objc2-vision = { version = "^0.3.2", optional = true, default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-vision = { version = "^0.3.2", optional = true, default-features = false, features = ["std", "VNDetectBarcodesRequest", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [dev-dependencies]
 flate2 = "^1.1.11"

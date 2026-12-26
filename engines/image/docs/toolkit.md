@@ -25,4 +25,4 @@
 
 ## Rust 库
 
-只要认格式用默认（`sniff::probe`、`sniff::image_format`、`sniff::recognize`）；要整理位图开 `codecs`；要画 SVG 开 `svg`；只用 Vision 开 `vision`，竖排中文再开 `documents`（编译时要 swiftc 和 macOS 26 的 SDK，没有就退到认不了；最后的程序要带 `-rpath /usr/lib/swift`，见 `cli/build.rs`），全部工具开 `tools`。给 Office 三家的插图前处理是 `office::prepare`，独立核对用 `verify`，要 `codecs` 和 `svg` 同开（`design.md` §9）。
+只要认格式用默认（`sniff::probe`、`sniff::image_format`、`sniff::recognize`）；要整理位图开 `codecs`；要画 SVG 开 `svg`；只用 Vision 开 `vision`（文字 `vision::read`、条码 `vision::barcodes`、表格 `vision::tables`，都收灰度位图），竖排中文、表格再开 `documents`（编译时要 swiftc 和 macOS 26 的 SDK，没有就退到认不了；最后的程序要带 `-rpath /usr/lib/swift`，见 `cli/build.rs`），全部工具开 `tools`。给 Office 三家的插图前处理是 `office::prepare`，独立核对用 `verify`，要 `codecs` 和 `svg` 同开（`design.md` §9）。
