@@ -16,7 +16,7 @@ mod webkit;
 #[cfg(feature = "render")]
 pub use webkit::WebKit;
 
-use crate::cache::{How, Variant, Want};
+use crate::cache::{How, Sender, Variant, Want};
 use crate::fetch::{check_host, robots_check};
 use crate::transport::Transport;
 use crate::{Error, FetchOptions, Fetched, LIMITS, Origin, UrlRules, check_url, same_site};
@@ -54,6 +54,8 @@ pub struct RenderJob<'a> {
     pub timeout: Duration,
     /// App 的 User-Agent：取产品名和版本写在 WebKit 的 User-Agent 末尾。
     pub user_agent: &'a str,
+    /// App 给的代理（`FetchOptions::proxy`）：页面的每个连接都要经过它。
+    pub proxy: Option<&'a str>,
 }
 
 /// 渲染出的页面。
@@ -73,6 +75,10 @@ pub trait Renderer: Send + Sync {
     fn name(&self) -> &str;
     /// 渲染一页。超时、出错交 [`Error::RenderFailed`]；这台机器不能渲染交 [`Error::Unsupported`]。
     fn render(&self, job: &RenderJob<'_>, cancel: &Cancel) -> Result<RenderedPage, Error>;
+    /// 会不会让每个连接都走 [`RenderJob::proxy`]。默认不会：App 给了代理时就不拿它渲染，免得绕开代理。
+    fn uses_proxy(&self) -> bool {
+        false
+    }
 }
 
 /// 这台机器上默认的渲染器：Mac 上开了 feature `render` 是 WebKit，别的是 `None`。App 放进 `FetchOptions::renderer`。
@@ -112,18 +118,24 @@ pub fn render(
             follow_other_sites: false,
             max_bytes,
             variant: Variant::Rendered,
+            sender: Sender::default(),
         };
         if let Some(hit) = cache.get(&start, &want) {
             return Ok(hit);
         }
     }
-    if opts.proxy.is_some() {
+    let proxy = opts
+        .proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    if proxy.is_some() && !renderer.uses_proxy() {
         return Err(Error::RenderFailed {
-            why: "App 给了代理，渲染不经过它，就没有渲染。".into(),
+            why: "App 给了代理，这个渲染器不经过它，就没有渲染。".into(),
         });
     }
     if !opts.allow_private {
-        check_host(&start, false, transport)?;
+        check_host(&start, proxy.is_some(), transport)?;
     }
     let job = RenderJob {
         url: &start,
@@ -132,6 +144,7 @@ pub fn render(
         max_bytes,
         timeout: opts.timeout.min(RENDER_TIMEOUT),
         user_agent: &opts.user_agent,
+        proxy,
     };
     let page = renderer.render(&job, cancel)?;
     cancel.check().map_err(|_| Error::Cancelled)?;
@@ -163,6 +176,7 @@ pub fn render(
             left_site: false,
             limit: max_bytes,
             variant: Variant::Rendered,
+            sender: Sender::default(),
         };
         cache.put(&start, &got, how);
     }

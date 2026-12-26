@@ -12,7 +12,7 @@
 
 - 解析出的地址有一个不是公网的就拒（IPv4 映射、兼容、NAT64 的 IPv6 也看），检查过的地址钉住再连。
 - 放开跨站跳转时，Cookie、Authorization 不带过去；调用方的 Cookie 头只给起点那个主机（只差 `www.` 也算）。
-- **超了大小**标 `truncated`；工具层：原件报 `file_too_large`，网页、文字类读前面那部分、`body_truncated` 为真。
+- **超了大小**：回复头（`Content-Length`，没压缩过的才算数）就说超了、又看得出是原件的，读正文之前停，报 `file_too_large`；没写、说不清类型的边读边数。原件都报错，网页、文字类读前面那部分、`body_truncated` 为真。
 - 不是网页的（PDF、图片、Office、压缩包、音视频等）交 `Error::NotWeb`，工具层作附件交回。
 - 不带来源页；先要网页（`Accept` 里网页在 Markdown 前面）。
 - **网页太薄时要 Markdown 版**（`needs_js` 或没读到正文；有站点规则的、验证页、调用方关了的不要）：先取网页写的 `rel=alternate type=text/markdown`，没有就用 `Accept: text/markdown` 再要一次；拿到的真是 Markdown、字更多才换，元数据照网页补。接着抓的下一页不做。
@@ -31,6 +31,7 @@
 
 - **`article`（默认）**：Readability（`dom_smoothie`）抽正文转 Markdown；抽出来太少或像页脚就退回整个 `<body>` 再去噪声。
 - **`full`**：整棵树看得见的文字，不抽正文；链接只留文字。用来核对摘录。
+- **面包屑**：抽正文前去掉网页自己标明的（`aria-label` 叫 breadcrumb、schema.org 的 `BreadcrumbList`），不按样子猜。
 - **标题**末尾一段和站名或域名一样才去掉（不猜站名）。
 - **`needs_js`**：正文很短而脚本多，或几乎是空的而有脚本。`web_extract` 正文为空报 `no_article`。
 - **站点规则**只改写法、不删正文；选不到就退回通用做法。
@@ -44,8 +45,8 @@
 
 ## 6. 渲染
 
-- **什么时候**：`RenderMode::Auto`（默认）在先试过 Markdown 版后还薄时渲染，渲染后字没多出来就留原来的；`Always`（模型给 `render: true`）直接渲染。都先照常抓原件（认出不是网页、验证页、robots.txt 都在这一步），验证页不渲染。调用方没交渲染器就不渲染；给了代理时也不渲染（报 `render_failed`）。
-- **怎么做**见 `src/render/` 各文件开头：沙盒里的 `osascript` 子进程，一个进程里同时只开一个，连接都经引擎只活这一次的 SOCKS5 代理。等网络和页面安静 750 ms、最多 5 s 就取 HTML，整次最多 30 s。User-Agent 是 WebKit 自己的，末尾加调用方的产品名和版本。取回的 HTML 留 JSON 数据块（站点规则要读），别的脚本、样式去掉。
+- **什么时候**：`RenderMode::Auto`（默认）在先试过 Markdown 版后还薄时渲染，渲染后字没多出来就留原来的；`Always`（模型给 `render: true`）直接渲染。都先照常抓原件（认出不是网页、验证页、robots.txt 都在这一步），验证页不渲染。调用方没交渲染器就不渲染。
+- **怎么做**见 `src/render/` 各文件开头：沙盒里的 `osascript` 子进程，一个进程里同时只开一个，连接都经引擎只活这一次的 SOCKS5 代理；调用方给了代理时再转给它（`http://` 用 CONNECT、`socks5://`，别的报 `render_failed`），名字不在本机解析。等网络和页面安静 750 ms、最多 5 s 就取 HTML，整次最多 30 s。User-Agent 是 WebKit 自己的，末尾加调用方的产品名和版本。取回的 HTML 留 JSON 数据块（站点规则要读），别的脚本、样式去掉。
 - **名单**：禁止名单管每个连接；允许名单只管页面本身（开头和渲染完的网址，页面只能在同一网站）。渲染完到了禁止的网址报 `url_blocked`。
 - **没成**：原页有字就交原页、开头写「渲染没成（原因）」；没字报 `render_failed`，`via: auto` 接着试后备。
 
@@ -55,14 +56,14 @@
 - `auto` 先用本机。取不到正文、被网站挡（401、403、429、验证页）、连不上、超时或 robots.txt 暂时取不到时才试后备。内网、网址不对、跨站跳转或 robots.txt 明写不让时停止。
 - 有 Tavily 密钥就只试 Tavily；没有时按密钥依次试 Parallel、DeepSeek。按第一家有密钥的服务报价，换到第二家前按实际待取网址、该服务的账本和调用方覆盖后的确认方式重新判断，需要确认时跳过并写明原因。
 - 后备请求去掉网址片段；交给后备前按当前私网设置独立检查主机。
-- 记账：Parallel 按回复 `usage[].count`（解析失败也记，缺用量按页数估），DeepSeek 只计取到正文的页。
+- 记账：Parallel 按回复 `usage[].count`（解析失败也记，缺用量按页数估），DeepSeek 只计取到正文的页。哪一家回了 200、内容却残缺读不出来，都照报价估着记（`Error::BadReply`）；超时、连不上不知道收没收，不记，但换下一家前算进这次可能已花的。
 - 付费服务交回 Markdown，不写缓存；结果写明 `via` 和 `fallback_from`。最后才调 App 的 `Fallback`（费用由 App 处理）。全部失败返回本机错误并追加后备的原因。
 
 ## 8. 缓存和站点间隔
 
 细则见 `src/cache.rs`、`src/cache/disk.rs`、`src/store.rs`、`src/pacer.rs` 开头。
 
-- **调用方持有**：`PageCache` 和 `HostPacer` 放进 `FetchOptions`；不给就每次都抓、不隔开。Markdown 版、渲染出的 HTML、robots.txt 各存一格；出错的和后备取回的不存。
+- **调用方持有**：`PageCache` 和 `HostPacer` 放进 `FetchOptions`；不给就每次都抓、不隔开。Markdown 版、渲染出的 HTML、robots.txt 各存一格，换了请求头（User-Agent、Cookie、Accept-Language……）也另存；出错的和后备取回的不存。
 - **命中**：不联网、不等间隔，但网址、名单、出现过的网址、robots.txt 在查缓存之前照查；当初放开内网、跳到别的网站、上限比这次大时抓的，这次不放开就重抓。
 - **磁盘上的**（`engine` 命令默认用，跨调用、跨进程）：锁拿不到、索引读不懂、磁盘满、没权限都当这次没有缓存，不报错（间隔退回只管本进程）。带了 `Accept`、`Accept-Language` 以外请求头的抓取，不查也不存。
 
@@ -95,7 +96,7 @@
 - **合成样本**（进 Git）：`tests/fixtures/html/`，写法见那里的 `README.md`。
 - **模拟服务**：feature `fake` 的 `Fake` 按网址回放回复、记录请求，也能当渲染器。
 - **真实网页**（只在本机、不进 Git）：网址清单在 `docs/real-pages.txt`（通用）、`docs/real-pages-sites.txt`（站点规则，行序就是快照编号，只往后加）。复制成 `local/web/pages/urls.txt`（或子目录里的 `urls.txt`），`scripts/snapshot.sh [清单]` 存快照和 `.meta.json`，`cargo run --release --example pages [-- 目录]` 两种模式各跑一遍，结果写进 `local/tmp/web/out/`，人看有没有把导航当正文、丢表格和链接。改了通用的取正文，在同一批快照上比改之前和改之后。
-- **真跑**：`tests/real.rs`，用法见 `README.md`。
+- **真跑**：`tests/real.rs`、`tests/live_auto.rs`（`via: auto` 整条链），用法见 `README.md`。
 
 ## 14. 已知的限制
 
@@ -115,9 +116,7 @@
 | 带站名的作者照网页写（@IT 的「村上純一（PwC），＠IT」） | 网页的 meta 就这么写 | — |
 | 渲染只在 Mac 上、要调用方开 feature `render` 并交渲染器 | WebKit 是系统的，引擎用 `osascript` 子进程开它 | 别的平台报 `render_failed`，换 `via: auto` 或指定付费来源 |
 | 渲染等页面安静 750 ms、最多 5 s 就取：滚动才加载的列表只有第一屏（YC 公司目录只读到筛选栏） | 不点、不滚动（只为让字显示出来） | 要全的换 `via: auto` 或指定付费来源，或请用户从浏览器存网页再 `web_extract` |
-| App 给了代理（`FetchOptions::proxy`）时不渲染 | 渲染里的连接走引擎自己的代理，不经过 App 的；宁可不渲染也不绕开它 | 要用代理又要渲染，得先给引擎的代理接上游代理 |
 | 网页太薄、网站又不给 Markdown 版时，多花一次请求（再要一次 Markdown） | 先要网页拿元数据，太薄才问 Markdown | 给了缓存时这一格也存，接着读不再要 |
-| 缓存不按 Cookie、User-Agent 分开存 | 一份缓存对一套请求头 | App 换了请求头另建一份或 `clear()` |
 | robots.txt 不认 `Crawl-delay` | RFC 9309 没有它 | 间隔由 App 的 `HostPacer` 管 |
 | 模型可能把资料写进搜索词 | 已出现的网址限制只管网页抓取 | 站主接受此局限 |
 | DeepSeek 搜索结果的日期是 UTC，北京时间凌晨发的页会早一天 | DeepSeek 只给 UTC 时间，不知道网页本来的时区 | 日期只作参考；要准的读原页 |

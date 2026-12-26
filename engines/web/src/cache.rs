@@ -4,16 +4,17 @@
 //! - 按网址（去掉 `#…`）存；跳转过的另用最后的网址存一份，指同一份字节。出错的不存。
 //! - 过期的不用；满了先扔过期的，再扔最久没用的；比总上限还大的一页不存。
 //! - 命中也照这次的规矩：当初放开内网抓的、跳到过别的网站的、比这次的大小上限大的，这次不放开就不用（去重抓）。
-//! - 一份缓存对一套请求头：不按 Cookie、User-Agent 分开存，App 换了就另建一份或 `clear`。
+//! - 换了请求头（User-Agent、Cookie、Accept-Language……）各存各的，键里只有它们的摘要（[`Sender`]）；渲染不带 App 的请求头，不分。
 //! - 存法两种：内存里的（`new`、`with_limits`，App 持有，Pith 用）；磁盘上的（`on_disk`、`shared`，
 //!   几次调用、几个进程共用，`engine` 命令用，见 [`disk`]）。
 
 mod disk;
 
-use crate::Fetched;
 use crate::robots::Source;
+use crate::{FetchOptions, Fetched};
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -75,6 +76,7 @@ pub(crate) struct Want {
     pub max_bytes: u64,
     /// 要的是哪一格（网页、Markdown 版、渲染过的，分开存）。
     pub variant: Variant,
+    pub sender: Sender,
 }
 
 /// 存进去的那一次抓取是怎么抓的。
@@ -83,6 +85,27 @@ pub(crate) struct How {
     pub left_site: bool,
     pub limit: u64,
     pub variant: Variant,
+    pub sender: Sender,
+}
+
+/// 用哪一套请求头抓的：默认的那套是 `None`，别的是 User-Agent 和各请求头的摘要（值不留）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Sender(Option<u64>);
+
+impl Sender {
+    pub(crate) fn of(opts: &FetchOptions) -> Self {
+        if opts.headers.is_empty() && opts.user_agent == FetchOptions::default().user_agent {
+            return Self(None);
+        }
+        // 固定的种子：几个进程算出来一样
+        let mut hash = DefaultHasher::new();
+        opts.user_agent.hash(&mut hash);
+        for (name, value) in &opts.headers {
+            name.to_ascii_lowercase().hash(&mut hash);
+            value.as_str().hash(&mut hash);
+        }
+        Self(Some(hash.finish()))
+    }
 }
 
 /// 同一个网址分开存的几格。
@@ -208,30 +231,27 @@ impl PageCache {
         }
     }
 
-    /// 扔掉这个网址那一页（连同指它的别的网址，和它的 Markdown 版、渲染过的）。
+    /// 扔掉这个网址那一页（连同指它的别的网址，和它的 Markdown 版、渲染过的、别的请求头抓的）。
     pub fn forget(&self, url: &str) {
         let Some(key) = key_of_str(url) else {
             return;
         };
-        let keys: Vec<String> = [Variant::Markdown, Variant::Rendered, Variant::Page]
-            .into_iter()
-            .map(|v| variant(key.clone(), v))
-            .collect();
         match &self.store {
-            Store::Memory(m) => m.forget(&keys),
-            Store::Disk(d) => d.forget(&keys),
+            Store::Memory(m) => m.forget(&key),
+            Store::Disk(d) => d.forget(&key),
         }
     }
 
     /// 查这个网址：没过期、合得上这次的规矩才交回（`cached_at` 填上取的时间）。
     pub(crate) fn get(&self, url: &Url, want: &Want) -> Option<Fetched> {
-        let key = variant(key_of(url), want.variant);
+        let plain = key_of(url);
+        let key = slot_key(&plain, want.variant, want.sender);
         let mut hit = match &self.store {
             Store::Memory(m) => m.get(&key, want)?,
             Store::Disk(d) => d.get(&key, want)?,
         };
         // 直接问的是最后的网址：没有跳转
-        if key_of_str(&hit.url).as_deref() == Some(key.as_str()) {
+        if key_of_str(&hit.url).as_deref() == Some(plain.as_str()) {
             hit.redirects.clear();
         }
         Some(hit)
@@ -239,9 +259,9 @@ impl PageCache {
 
     /// 存一次抓到的（换掉这几个网址原来的）。`requested` 是一开始要的网址。
     pub(crate) fn put(&self, requested: &Url, fetched: &Fetched, how: How) {
-        let mut keys = vec![variant(key_of(requested), how.variant)];
+        let mut keys = vec![slot_key(&key_of(requested), how.variant, how.sender)];
         if let Some(last) = key_of_str(&fetched.url)
-            .map(|k| variant(k, how.variant))
+            .map(|k| slot_key(&k, how.variant, how.sender))
             .filter(|k| !keys.contains(k))
         {
             keys.push(last);
@@ -307,12 +327,16 @@ impl Memory {
         *self.lock() = Inner::default();
     }
 
-    fn forget(&self, keys: &[String]) {
+    fn forget(&self, key: &str) {
         let mut inner = self.lock();
-        for k in keys {
-            if let Some(id) = inner.keys.get(k).copied() {
-                inner.remove(id);
-            }
+        let ids: Vec<u64> = inner
+            .keys
+            .iter()
+            .filter(|(k, _)| is_for(k, key))
+            .map(|(_, id)| *id)
+            .collect();
+        for id in ids {
+            inner.remove(id);
         }
     }
 
@@ -451,13 +475,23 @@ fn key_of(url: &Url) -> String {
     u.into()
 }
 
-/// Markdown 版、渲染过的另存一格：键前面加「markdown 」「rendered 」（网址里不会有空格）。
-fn variant(key: String, variant: Variant) -> String {
-    match variant {
-        Variant::Page => key,
-        Variant::Markdown => format!("markdown {key}"),
-        Variant::Rendered => format!("rendered {key}"),
+/// 哪一格：Markdown 版、渲染过的、别的请求头抓的另存，键前面加「markdown 」「rendered 」「摘要 」（网址里不会有空格）。
+fn slot_key(key: &str, variant: Variant, sender: Sender) -> String {
+    let kind = match variant {
+        Variant::Page => "",
+        Variant::Markdown => "markdown ",
+        Variant::Rendered => "rendered ",
+    };
+    match sender.0 {
+        None => format!("{kind}{key}"),
+        Some(id) => format!("{kind}{id:016x} {key}"),
     }
+}
+
+/// 这一格存的是不是这个网址（不管哪一种、哪套请求头）。
+fn is_for(slot: &str, key: &str) -> bool {
+    slot.strip_suffix(key)
+        .is_some_and(|kind| kind.is_empty() || kind.ends_with(' '))
 }
 
 fn key_of_str(url: &str) -> Option<String> {
@@ -522,6 +556,7 @@ mod tests {
             left_site: false,
             limit: 1 << 20,
             variant: Variant::Page,
+            sender: Sender(None),
         }
     }
 
@@ -530,6 +565,7 @@ mod tests {
         follow_other_sites: false,
         max_bytes: 1 << 20,
         variant: Variant::Page,
+        sender: Sender(None),
     };
 
     #[test]

@@ -2,11 +2,13 @@
 //!
 //! - WebKit 的每条连接（页面、图片、脚本、fetch、WebSocket）都经过这里：引擎自己解析主机名，解析出来有一个本机、内网地址
 //!   就拒（和抓取的 `check_host` 同一条规矩），连的是查过的那个 IP（DNS 重绑换不了）。只认 CONNECT，UDP 不转。
+//! - App 给了代理（[`Upstream`]）时，查过名字和 IP 就交给它连，不在本机解析（和抓取走代理时一样）。
 //! - App 的禁止名单按主机名查（网址前缀的规则由 WebKit 的内容规则管）。
 //! - 线程只活这一次渲染：一个收连接的，每条连接两个（两个方向各一个）；最多同时 [`MAX_CONNS`] 条。丢掉 [`Proxy`] 就全关。
 
 use crate::UrlRules;
 use crate::fetch::{is_public, local_name};
+use engine_core::call::Zeroizing;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{
@@ -16,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
+use url::Url;
 
 /// 同时最多几条连接（一个网页的子资源一般几十条）。
 pub(crate) const MAX_CONNS: usize = 96;
@@ -39,6 +42,208 @@ pub(crate) struct Guard {
     pub rules: UrlRules,
     /// 另外放行的那一个地址（只有测试用：本机起的夹具）。
     pub test_allow: Option<SocketAddr>,
+    /// App 给的代理：连接都转给它。
+    pub upstream: Option<Upstream>,
+}
+
+/// App 给的代理：`http://`（用 CONNECT）、`socks5://`，都可以带 `用户名:密码@`。
+#[derive(Clone)]
+pub(crate) struct Upstream {
+    socks: bool,
+    host: String,
+    port: u16,
+    auth: Option<(Zeroizing<String>, Zeroizing<String>)>,
+}
+
+/// 查过、可以连的目标。
+enum Target {
+    /// 本机解析好的地址。
+    Addrs(Vec<SocketAddr>),
+    /// 交给 App 的代理去连的。
+    Remote(Host, u16),
+}
+
+type Host = Result<String, IpAddr>;
+
+impl Upstream {
+    /// 认不出、或渲染走不了的（`https://`、`socks4://`）交 `None`。没写协议的当 `http://`（和抓取一样）。
+    pub(crate) fn parse(proxy: &str) -> Option<Self> {
+        let proxy = proxy.trim();
+        let url = if proxy.contains("://") {
+            Url::parse(proxy)
+        } else {
+            Url::parse(&format!("http://{proxy}"))
+        }
+        .ok()?;
+        let socks = match url.scheme() {
+            "http" => false,
+            "socks" | "socks5" | "socks5h" => true,
+            _ => return None,
+        };
+        let name = Zeroizing::new(unescape(url.username())?);
+        let password = Zeroizing::new(unescape(url.password().unwrap_or(""))?);
+        if socks && (name.len() > 255 || password.len() > 255) {
+            return None;
+        }
+        Some(Self {
+            socks,
+            host: url
+                .host_str()?
+                .trim_matches(|c| matches!(c, '[' | ']'))
+                .to_string(),
+            port: url.port().unwrap_or(if socks { 1080 } else { 80 }),
+            auth: (!name.is_empty() || !password.is_empty()).then_some((name, password)),
+        })
+    }
+
+    /// 经代理连到目标。
+    fn connect(&self, host: &Host, port: u16) -> io::Result<TcpStream> {
+        let mut stream = (self.host.as_str(), self.port)
+            .to_socket_addrs()?
+            .find_map(|a| TcpStream::connect_timeout(&a, CONNECT).ok())
+            .ok_or(io::ErrorKind::NotConnected)?;
+        stream.set_read_timeout(Some(CONNECT))?;
+        if self.socks {
+            self.socks5(&mut stream, host, port)?;
+        } else {
+            self.tunnel(&mut stream, host, port)?;
+        }
+        stream.set_read_timeout(None)?;
+        Ok(stream)
+    }
+
+    fn tunnel(&self, stream: &mut TcpStream, host: &Host, port: u16) -> io::Result<()> {
+        let host = shown(host);
+        let mut head = Zeroizing::new(format!(
+            "CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+        ));
+        if let Some((name, password)) = &self.auth {
+            let pair = Zeroizing::new(format!("{}:{}", name.as_str(), password.as_str()));
+            let coded = Zeroizing::new(base64(pair.as_bytes()));
+            head.push_str("Proxy-Authorization: Basic ");
+            head.push_str(&coded);
+            head.push_str("\r\n");
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes())?;
+        // 一个字节一个字节读到头结束：后面就是目标网站的字节，不能多读
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") {
+            if answer.len() >= 16 * 1024 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte)?;
+            answer.push(byte[0]);
+        }
+        let ok = answer.starts_with(b"HTTP/1.")
+            && answer
+                .split(|b| *b == b' ')
+                .nth(1)
+                .is_some_and(|status| status.starts_with(b"2"));
+        ok.then_some(())
+            .ok_or_else(|| io::ErrorKind::ConnectionRefused.into())
+    }
+
+    fn socks5(&self, stream: &mut TcpStream, host: &Host, port: u16) -> io::Result<()> {
+        let refused = || io::Error::from(io::ErrorKind::ConnectionRefused);
+        stream.write_all(match self.auth {
+            Some(_) => &[5, 2, 0, 2],
+            None => &[5, 1, 0],
+        })?;
+        let mut method = [0u8; 2];
+        stream.read_exact(&mut method)?;
+        match (method, &self.auth) {
+            ([5, 0], _) => {}
+            ([5, 2], Some((name, password))) => {
+                let mut login = Zeroizing::new(vec![1, name.len() as u8]);
+                login.extend_from_slice(name.as_bytes());
+                login.push(password.len() as u8);
+                login.extend_from_slice(password.as_bytes());
+                stream.write_all(&login)?;
+                let mut answer = [0u8; 2];
+                stream.read_exact(&mut answer)?;
+                if answer[1] != 0 {
+                    return Err(refused());
+                }
+            }
+            _ => return Err(refused()),
+        }
+        let mut req = vec![5, 1, 0];
+        match host {
+            Ok(name) => {
+                req.extend([3, u8::try_from(name.len()).map_err(|_| refused())?]);
+                req.extend_from_slice(name.as_bytes());
+            }
+            Err(IpAddr::V4(ip)) => {
+                req.push(1);
+                req.extend(ip.octets());
+            }
+            Err(IpAddr::V6(ip)) => {
+                req.push(4);
+                req.extend(ip.octets());
+            }
+        }
+        req.extend(port.to_be_bytes());
+        stream.write_all(&req)?;
+        let mut answer = [0u8; 4];
+        stream.read_exact(&mut answer)?;
+        if answer[..2] != [5, 0] {
+            return Err(refused());
+        }
+        // 代理那头用的地址，读掉不用
+        let rest = match answer[3] {
+            1 => 4,
+            4 => 16,
+            3 => {
+                let mut len = [0u8; 1];
+                stream.read_exact(&mut len)?;
+                len[0] as usize
+            }
+            _ => return Err(refused()),
+        };
+        stream.read_exact(&mut vec![0u8; rest + 2])
+    }
+}
+
+/// 网址里的写法：IPv6 带方括号。
+fn shown(host: &Host) -> String {
+    match host {
+        Ok(name) => name.clone(),
+        Err(IpAddr::V6(ip)) => format!("[{ip}]"),
+        Err(ip) => ip.to_string(),
+    }
+}
+
+/// `%XX` 还原（代理的用户名、密码；`+` 照原样）。
+fn unescape(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        out.push(if b == b'%' {
+            let hex = [bytes.next()?, bytes.next()?];
+            u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?
+        } else {
+            b
+        });
+    }
+    String::from_utf8(out).ok()
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                ABC[(n >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
 }
 
 /// 在跑的代理；丢掉就关（连着的连接一起断）。
@@ -141,12 +346,16 @@ fn serve(
     live: &Mutex<HashMap<u64, Vec<TcpStream>>>,
 ) -> io::Result<()> {
     client.set_read_timeout(Some(HANDSHAKE))?;
-    let Some(addrs) = handshake(&mut client, guard)? else {
+    let Some(target) = handshake(&mut client, guard)? else {
         return Ok(());
     };
-    let upstream = addrs
-        .iter()
-        .find_map(|a| TcpStream::connect_timeout(a, CONNECT).ok());
+    let upstream = match (&target, &guard.upstream) {
+        (Target::Remote(host, port), Some(proxy)) => proxy.connect(host, *port).ok(),
+        (Target::Remote(..), None) => None,
+        (Target::Addrs(addrs), _) => addrs
+            .iter()
+            .find_map(|a| TcpStream::connect_timeout(a, CONNECT).ok()),
+    };
     let Some(upstream) = upstream else {
         return reply(&mut client, UNREACHABLE);
     };
@@ -172,8 +381,8 @@ fn serve(
     Ok(())
 }
 
-/// 握手到 CONNECT：交回查过、能连的地址；拒了（已经回过拒绝）是 `None`。
-fn handshake(stream: &mut TcpStream, guard: &Guard) -> io::Result<Option<Vec<SocketAddr>>> {
+/// 握手到 CONNECT：交回查过、能连的目标；拒了（已经回过拒绝）是 `None`。
+fn handshake(stream: &mut TcpStream, guard: &Guard) -> io::Result<Option<Target>> {
     let mut head = [0u8; 2];
     stream.read_exact(&mut head)?;
     let mut methods = vec![0u8; head[1] as usize];
@@ -217,28 +426,47 @@ fn handshake(stream: &mut TcpStream, guard: &Guard) -> io::Result<Option<Vec<Soc
         reply(stream, COMMAND_NOT_SUPPORTED)?;
         return Ok(None);
     }
-    let name = match &host {
-        Ok(name) => name.clone(),
-        Err(IpAddr::V6(ip)) => format!("[{ip}]"),
-        Err(ip) => ip.to_string(),
-    };
-    if denied(&guard.rules, &name) {
+    if denied(&guard.rules, &shown(&host)) {
         reply(stream, NOT_ALLOWED)?;
         return Ok(None);
     }
+    let ok =
+        |a: &SocketAddr| guard.allow_private || is_public(a.ip()) || guard.test_allow == Some(*a);
+    let remote = guard.upstream.is_some();
     let addrs: Vec<SocketAddr> = match host {
+        Err(ip) if remote && ok(&SocketAddr::new(ip, port)) => {
+            return Ok(Some(Target::Remote(host, port)));
+        }
         Err(ip) => vec![SocketAddr::new(ip, port)],
         Ok(name) if local_name(&name) && !guard.allow_private => {
             reply(stream, NOT_ALLOWED)?;
             return Ok(None);
+        }
+        // 写成名字的 IP（`2130706433`、`0x7f.1`）代理那头会当地址连：照网址的写法还原了再查
+        Ok(name) if remote => {
+            // 名字要原样写进给代理的请求
+            if !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._[]:".contains(&b))
+            {
+                reply(stream, NOT_ALLOWED)?;
+                return Ok(None);
+            }
+            let host = match as_ip(&name) {
+                Some(ip) if !ok(&SocketAddr::new(ip, port)) => {
+                    reply(stream, NOT_ALLOWED)?;
+                    return Ok(None);
+                }
+                Some(ip) => Err(ip),
+                None => Ok(name),
+            };
+            return Ok(Some(Target::Remote(host, port)));
         }
         Ok(name) => (name.as_str(), port)
             .to_socket_addrs()
             .map(Iterator::collect)
             .unwrap_or_default(),
     };
-    let ok =
-        |a: &SocketAddr| guard.allow_private || is_public(a.ip()) || guard.test_allow == Some(*a);
     if addrs.is_empty() || !addrs.iter().all(ok) {
         reply(
             stream,
@@ -250,7 +478,20 @@ fn handshake(stream: &mut TcpStream, guard: &Guard) -> io::Result<Option<Vec<Soc
         )?;
         return Ok(None);
     }
-    Ok(Some(addrs))
+    Ok(Some(Target::Addrs(addrs)))
+}
+
+/// 名字其实是 IP 的几种写法（十进制、十六进制、少几段）。
+fn as_ip(name: &str) -> Option<IpAddr> {
+    let bare = name.trim_matches(|c| matches!(c, '[' | ']'));
+    if let Ok(ip) = bare.parse() {
+        return Some(ip);
+    }
+    match Url::parse(&format!("http://{name}/")).ok()?.host()? {
+        url::Host::Ipv4(ip) => Some(ip.into()),
+        url::Host::Ipv6(ip) => Some(ip.into()),
+        url::Host::Domain(_) => None,
+    }
 }
 
 /// 禁止名单里按主机名能定的：域名规则、只写到网站为止的前缀（`https://example.com`、`example.com/`）。
@@ -346,6 +587,125 @@ mod tests {
             &ip([127, 0, 0, 1]),
             fixture.port()
         ));
+    }
+
+    #[test]
+    fn upstream_proxies_are_parsed() {
+        let p = Upstream::parse("socks5://me%40x:p%3Ass+@127.0.0.1").unwrap();
+        assert!(p.socks);
+        assert_eq!((p.host.as_str(), p.port), ("127.0.0.1", 1080));
+        let (name, password) = p.auth.unwrap();
+        assert_eq!((name.as_str(), password.as_str()), ("me@x", "p:ss+"));
+        let p = Upstream::parse("proxy.example:8080").unwrap();
+        assert_eq!(
+            (p.socks, p.host.as_str(), p.port),
+            (false, "proxy.example", 8080)
+        );
+        assert!(p.auth.is_none());
+        assert_eq!(Upstream::parse("http://[::1]:3128").unwrap().host, "::1");
+        for bad in [
+            "https://proxy.example",
+            "socks4://proxy.example",
+            "",
+            "http://%zz@h",
+        ] {
+            assert!(Upstream::parse(bad).is_none(), "{bad}");
+        }
+        for (plain, coded) in [
+            ("", ""),
+            ("a", "YQ=="),
+            ("ab", "YWI="),
+            ("a:b", "YTpi"),
+            ("me@x:p", "bWVAeDpw"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), coded);
+        }
+    }
+
+    /// 模拟的上游代理：记下要它连哪里、给了什么密码，都答「通了」并接着写 `hi`。
+    fn fake_upstream(socks: bool) -> (u16, std::sync::mpsc::Receiver<String>) {
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let (tell, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut s in server.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                if socks {
+                    let n = s.read(&mut buf).unwrap();
+                    assert_eq!(buf[..n], [5, 2, 0, 2]);
+                    s.write_all(&[5, 2]).unwrap();
+                    let n = s.read(&mut buf).unwrap();
+                    assert_eq!(&buf[..n], b"\x01\x02me\x02pw");
+                    s.write_all(&[1, 0]).unwrap();
+                    let n = s.read(&mut buf).unwrap();
+                    assert_eq!(buf[..4], [5, 1, 0, 3]);
+                    let name = String::from_utf8_lossy(&buf[5..n - 2]).to_string();
+                    let port = u16::from_be_bytes([buf[n - 2], buf[n - 1]]);
+                    tell.send(format!("{name}:{port}")).unwrap();
+                    s.write_all(&[5, 0, 0, 3, 1, b'x', 0, 1, b'h', b'i'])
+                        .unwrap();
+                } else {
+                    let n = s.read(&mut buf).unwrap();
+                    tell.send(String::from_utf8_lossy(&buf[..n]).to_string())
+                        .unwrap();
+                    s.write_all(b"HTTP/1.1 200 OK\r\nVia: x\r\n\r\nhi").unwrap();
+                }
+            }
+        });
+        (port, asked)
+    }
+
+    #[test]
+    fn the_app_proxy_gets_checked_names_and_never_local_ones() {
+        let name = |n: &str| [&[3u8, n.len() as u8][..], n.as_bytes()].concat();
+        for socks in [false, true] {
+            let (upstream, asked) = fake_upstream(socks);
+            let scheme = if socks { "socks5" } else { "http" };
+            let proxy = Proxy::start(Guard {
+                rules: UrlRules {
+                    allow: Vec::new(),
+                    deny: vec!["blocked.example".into()],
+                },
+                upstream: Upstream::parse(&format!("{scheme}://me:pw@127.0.0.1:{upstream}")),
+                ..Guard::default()
+            })
+            .unwrap();
+            // 本机解析不出的名字也交得过去：不在本机解析
+            assert_eq!(connect(proxy.port, &name("page.invalid"), 443), 0);
+            let got = asked.recv_timeout(Duration::from_secs(5)).unwrap();
+            if socks {
+                assert_eq!(got, "page.invalid:443");
+            } else {
+                assert_eq!(
+                    got,
+                    "CONNECT page.invalid:443 HTTP/1.1\r\nHost: page.invalid:443\r\nProxy-Authorization: Basic bWU6cHc=\r\n\r\n"
+                );
+            }
+            for bad in [
+                name("localhost"),
+                name("printer.local"),
+                name("127.0.0.1"),
+                name("2130706433"),
+                name("0x7f.1"),
+                name("[::1]"),
+                name("a.example\r\nx"),
+                name("cdn.blocked.example"),
+                vec![1, 10, 0, 0, 1],
+            ] {
+                assert_eq!(connect(proxy.port, &bad, 443), NOT_ALLOWED, "{bad:?}");
+            }
+            assert!(asked.try_recv().is_err(), "拒了的没有交给代理");
+        }
+        // 上游连不上：报连不上，不改成直连
+        let gone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = gone.local_addr().unwrap().port();
+        drop(gone);
+        let proxy = Proxy::start(Guard {
+            upstream: Upstream::parse(&format!("127.0.0.1:{port}")),
+            ..Guard::default()
+        })
+        .unwrap();
+        assert_eq!(connect(proxy.port, &[1, 1, 1, 1, 1], 443), UNREACHABLE);
     }
 
     /// 这个端口上还有没有代理放行这个地址（连不上、不是代理、不放行都算没有）。

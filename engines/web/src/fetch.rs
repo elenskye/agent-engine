@@ -12,7 +12,7 @@
 //!   （[`Origin::Model`]）先看网站的 robots.txt；同一网站按可注册域名算（公共后缀表）；跳转里网站设的 cookie 只在这一次抓取里带。
 
 use crate::Error;
-use crate::cache::{How, PageCache, Variant, Want};
+use crate::cache::{How, PageCache, Sender, Variant, Want};
 use crate::cookies::Jar;
 use crate::pacer::HostPacer;
 use crate::render::{RenderMode, Renderer};
@@ -260,6 +260,7 @@ pub fn fetch(
             follow_other_sites: opts.follow_other_sites,
             max_bytes,
             variant: Variant::of(opts.markdown),
+            sender: Sender::of(opts),
         };
         if let Some(hit) = cache.get(&start, &want) {
             return Ok(hit);
@@ -272,6 +273,7 @@ pub fn fetch(
             left_site,
             limit: max_bytes,
             variant: Variant::of(opts.markdown),
+            sender: Sender::of(opts),
         };
         cache.put(&start, &got, how);
     }

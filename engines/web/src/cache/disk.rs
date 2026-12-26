@@ -12,7 +12,7 @@
 //! - 满了按存进来的先后扔（内存版按最久没用）：读不改索引，几个进程读不互相挡。
 //! - 拿不到锁、读不懂、写不进：当没有缓存，不报错；索引读不懂的在下一次写时清掉重建。
 
-use super::{How, Want, fits};
+use super::{How, Want, fits, is_for};
 use crate::Fetched;
 use crate::robots::Source;
 use crate::store::{Dir, Guard, now_ms};
@@ -280,16 +280,20 @@ impl Disk {
         let _ = fs::remove_file(self.dir.path.join(INDEX));
     }
 
-    pub(super) fn forget(&self, keys: &[String]) {
+    pub(super) fn forget(&self, key: &str) {
         let Some(_guard) = self.lock(false) else {
             return;
         };
         let mut index = self.index_for_write();
         let mut gone = Vec::new();
-        for k in keys {
-            if let Some(id) = index.keys.get(k).copied() {
-                index.remove(id, &mut gone);
-            }
+        let ids: Vec<u64> = index
+            .keys
+            .iter()
+            .filter(|(k, _)| is_for(k, key))
+            .map(|(_, id)| *id)
+            .collect();
+        for id in ids {
+            index.remove(id, &mut gone);
         }
         self.save(&index, &gone);
     }

@@ -3,11 +3,11 @@
 //!
 //! - 一次一个子进程（几个线程同时要渲染就排队），每次新开；取消、超时就杀子进程。不在引擎进程里开 WebKit。
 //! - 每次不留数据的存储（`nonPersistentDataStore`），不带站主的 cookie 和登录；App 的 Cookie 头也不带进去。
-//! - 连接都走引擎自己的 SOCKS5 代理（`socks.rs`，只听 127.0.0.1、随机端口、只活这一次）：照抓取的规矩查地址、钉 IP。
+//! - 连接都走引擎自己的 SOCKS5 代理（`socks.rs`，只听 127.0.0.1、随机端口、只活这一次）：照抓取的规矩查地址、钉 IP；App 给了代理时再转给它。
 //! - 内容规则：页面本身只能在同一个网站；网址里写明的本机、内网地址拦下；App 的禁止名单每种资源都拦。关 WebRTC。
 //! - 沙盒：子进程不能开别的 App（`lsopen`）、发 Apple Events、碰钥匙串（照 Peck）。
 
-use super::socks::{Guard, Proxy};
+use super::socks::{Guard, Proxy, Upstream};
 use super::{RenderJob, RenderedPage, Renderer, deny_filters, document_filters};
 use crate::Error;
 use engine_core::Cancel;
@@ -37,6 +37,10 @@ impl WebKit {
 impl Renderer for WebKit {
     fn name(&self) -> &str {
         "WebKit"
+    }
+
+    fn uses_proxy(&self) -> bool {
+        true
     }
 
     fn render(&self, job: &RenderJob<'_>, cancel: &Cancel) -> Result<RenderedPage, Error> {
@@ -157,6 +161,14 @@ mod mac {
                 }
             }
         };
+        let upstream = job
+            .proxy
+            .map(|p| {
+                Upstream::parse(p).ok_or_else(|| Error::RenderFailed {
+                    why: "渲染只能走 http:// 和 socks5:// 的代理。".into(),
+                })
+            })
+            .transpose()?;
         // WebKit 内容规则编译进去的临时目录，用完就删
         let dir = TempFileBuilder::new()
             .prefix("engine-web-render-")
@@ -168,6 +180,7 @@ mod mac {
             allow_private: job.allow_private,
             rules: job.rules.clone(),
             test_allow: test_origin,
+            upstream,
         })
         .map_err(|_| Error::RenderFailed {
             why: "起不了渲染用的代理。".into(),
@@ -258,6 +271,7 @@ mod tests {
             max_bytes: 1000,
             timeout: Duration::from_secs(30),
             user_agent: "Pith/1.3.0",
+            proxy: None,
         };
         let cfg = config(&job, "/tmp/x", 4242, None);
         assert_eq!(cfg["timeoutMs"], 29_000);
@@ -322,6 +336,7 @@ mod tests {
             max_bytes: 10 * 1024 * 1024,
             timeout: Duration::from_secs(20),
             user_agent: "engine-web-test/0.5.0",
+            proxy: None,
         }
     }
 

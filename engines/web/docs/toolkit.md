@@ -40,17 +40,17 @@ let toolkit = tools::toolkit_with(web).with_overrides(&overrides)?;
 ```
 
 - **`fetch: FetchOptions`**：
-  - 超时、大小、跳转次数只能在引擎的上限（`LIMITS`）之内改。原件超过 `max_bytes` 报 `file_too_large`；要更大的原件就调高它。
-  - `headers`（Cookie、Accept-Language……，值用 `Zeroizing`，不进日志）、`proxy`。给了代理就不渲染。
+  - 超时、大小、跳转次数只能在引擎的上限（`LIMITS`）之内改。原件超过 `max_bytes` 报 `file_too_large`（回复头写了大小就不下载）；要更大的原件就调高它。
+  - `headers`（Cookie、Accept-Language……，值用 `Zeroizing`，不进日志）、`proxy`（渲染也走它，只认 `http://`、`socks5://`；自己写的 `Renderer` 要实现 `uses_proxy`，不然给了代理就不渲染）。
   - `follow_other_sites`：用户自己给的网址可以放开；`allow_private`：只在用户明说要读内网时放开。
-  - `pacer`、`cache`：同一网站的间隔、网页缓存，调用方持有，几个工具包、线程共用；不给就不隔开、每次都抓。一份缓存对一套请求头：换了 Cookie 另建一份或 `clear()`。内存的 `PageCache::new()` / `HostPacer::new(间隔)`，磁盘上的 `PageCache::on_disk(目录)`、`shared()` / `HostPacer::on_disk(目录, 间隔)`、`shared(间隔)`（几个进程共用，见 `docs/design.md` §8）。没给缓存时 robots.txt 只在这一次调用里存。
+  - `pacer`、`cache`：同一网站的间隔、网页缓存，调用方持有，几个工具包、线程共用；不给就不隔开、每次都抓。换了请求头自动分开存。内存的 `PageCache::new()` / `HostPacer::new(间隔)`，磁盘上的 `PageCache::on_disk(目录)`、`shared()` / `HostPacer::on_disk(目录, 间隔)`、`shared(间隔)`（几个进程共用，见 `docs/design.md` §8）。没给缓存时 robots.txt 只在这一次调用里存。
   - `rules: UrlRules { allow, deny }`：允许 / 禁止名单，报 `url_blocked`。
   - `markdown_rescue`：网页太薄时再要 Markdown 版，默认开。
   - `render`、`renderer`：要渲染得开 feature `render`（只在 Mac 上）并交渲染器，不交就不渲染（`docs/design.md` §6）。
 - **`seen: Option<Arc<SeenUrls>>`**：给了就只取对话里出现过的网址（`url_not_seen`）。用户每发一句话调 `seen.add_text(&那句话)`；工具交回的网址自动放进去。所以一个对话建一份工具包（`toolkit_with` 只读清单，很快）。不给就不查。
 - **`fallback: Option<Arc<dyn Fallback>>`**：`web_fetch` 的 `via: auto` 本机和付费服务都没成时交给它，交回网址、类型、字节。网址已经照名单、出现过的、robots.txt 查过。
 - **`app_article`**：调用方要自己存网页（快照、切块、引用回跳）时打开：`web_fetch` 取一页时 `data.article` 另带整篇的分段、图、文献信息，附件里带原件；给模型的文字不变。`urls` 时不带。
-- **`transport`**：默认 `Ureq`；模拟模式交 feature `fake` 的 `Fake`（也能当渲染器）。自己写的模拟 `Transport` 让 `simulated()` 交 `true`（不记账）。
+- **`transport`**：默认 `Ureq`；模拟模式交 feature `fake` 的 `Fake`（也能当渲染器）。自己写的模拟 `Transport` 让 `simulated()` 交 `true`（不记账）。自己真联网的可以实现 `send_checked`（看完回复头再决定读不读正文），不实现就读完再判断。
 - **`tavily_base`、`parallel_base`、`deepseek_base`、`qianfan_base`**：换服务地址，默认是各家官方的。
 - **`ledger`**：默认 `Ledger::Shared`；开发版、测试用 `Ledger::At(底)` 或 `Ledger::Off`。
 

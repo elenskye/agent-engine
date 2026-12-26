@@ -149,6 +149,10 @@ impl Renderer for Fake {
         "WebKit"
     }
 
+    fn uses_proxy(&self) -> bool {
+        true
+    }
+
     fn render(&self, job: &RenderJob<'_>, cancel: &Cancel) -> Result<RenderedPage, Error> {
         cancel.check().map_err(|_| Error::Cancelled)?;
         let url = job.url.as_str().to_string();

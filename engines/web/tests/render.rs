@@ -7,8 +7,8 @@ use engine_web::engine_core::call::{Ctx, Keys, LocalHost, Zeroizing};
 use engine_web::tools::{self, Web};
 use engine_web::transport::{Method, Response};
 use engine_web::{
-    Error, ExtractOptions, Fake, Fallback, Fallen, FetchOptions, PageCache, RenderMode, UrlRules,
-    fetch_article,
+    Error, ExtractOptions, Fake, Fallback, Fallen, FetchOptions, PageCache, RenderJob, RenderMode,
+    RenderedPage, Renderer, UrlRules, fetch_article, render,
 };
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -483,4 +483,58 @@ fn several_urls_use_the_fallback_one_by_one() {
     assert_eq!(results[1]["via"], "app");
     assert_eq!(results[2]["rendered"], true);
     assert_eq!(*fallback.asked.lock().unwrap(), [SHOP]);
+}
+
+/// 会走代理的渲染器记下代理；不会的（trait 默认）不拿来用。
+struct Proxied {
+    honest: bool,
+    seen: Mutex<Vec<Option<String>>>,
+}
+
+impl Renderer for Proxied {
+    fn name(&self) -> &str {
+        "Proxied"
+    }
+
+    fn uses_proxy(&self) -> bool {
+        self.honest
+    }
+
+    fn render(&self, job: &RenderJob<'_>, _: &Cancel) -> Result<RenderedPage, Error> {
+        self.seen.lock().unwrap().push(job.proxy.map(str::to_owned));
+        Ok(RenderedPage {
+            url: job.url.to_string(),
+            html: dashboard(),
+            truncated: false,
+        })
+    }
+}
+
+#[test]
+fn renderers_get_the_app_proxy_or_do_not_run() {
+    for (honest, proxy) in [
+        (true, None),
+        (false, None),
+        (true, Some("socks5://127.0.0.1:1080")),
+        (false, Some("socks5://127.0.0.1:1080")),
+    ] {
+        let renderer = Arc::new(Proxied {
+            honest,
+            seen: Mutex::default(),
+        });
+        let opts = FetchOptions {
+            proxy: proxy.map(str::to_owned),
+            renderer: Some(renderer.clone()),
+            ..FetchOptions::default()
+        };
+        let got = render(SHELL, &opts, &fake(), &Cancel::new());
+        let seen = renderer.seen.lock().unwrap();
+        if honest || proxy.is_none() {
+            assert!(got.is_ok());
+            assert_eq!(*seen, [proxy.map(str::to_owned)]);
+        } else {
+            assert!(matches!(got, Err(Error::RenderFailed { .. })), "{got:?}");
+            assert!(seen.is_empty());
+        }
+    }
 }

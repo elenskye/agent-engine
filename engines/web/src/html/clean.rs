@@ -33,6 +33,7 @@ pub(super) fn prepare(html: &str) -> String {
                     || screen_reader_only(n)
                     || skip_link(n)
                     || chrome_role(n)
+                    || breadcrumb(n)
                     || empty_inline(n))
         })
         .collect();
@@ -167,6 +168,27 @@ fn chrome_role(node: &NodeRef) -> bool {
         .is_some_and(|r| CHROME_ROLES.contains(&r.trim().to_ascii_lowercase().as_str()))
 }
 
+/// 网页自己标明的面包屑（「首页 / 文档 / 安装」）：`aria-label` 就叫 breadcrumb，或 schema.org 的 `BreadcrumbList`。
+/// 只认这两种写明的，不按类名、不按样子猜；里面有小标题、段落、表格、代码的不算。
+fn breadcrumb(node: &NodeRef) -> bool {
+    let labelled = node.attr("aria-label").is_some_and(|l| {
+        matches!(
+            l.trim().to_lowercase().as_str(),
+            "breadcrumb" | "breadcrumbs" | "面包屑" | "面包屑导航" | "パンくずリスト" | "パンくず"
+        )
+    });
+    let listed = node
+        .attr("itemtype")
+        .is_some_and(|t| t.trim().ends_with("schema.org/BreadcrumbList"));
+    (labelled || listed)
+        && !node.descendants().iter().any(|n| {
+            matches!(
+                name_of(n).as_str(),
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "table" | "pre" | "blockquote"
+            )
+        })
+}
+
 /// 读屏专用的元素：看得见的地方通常另有一份，留着会重复。类名常带哈希（`visuallyHidden__TIbnmb`），
 /// 所以看去掉 `-`、`_` 后的小写：含 `visuallyhidden`、`screenreader`，或以 `sronly` 开头。
 fn screen_reader_only(node: &NodeRef) -> bool {
@@ -225,6 +247,32 @@ pub(super) fn strip_chrome(doc: &Document) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_declared_breadcrumbs_are_dropped() {
+        let crumbs = "<ol><li><a href=\"/\">Home</a></li><li>Guide</li></ol>";
+        for gone in [
+            format!("<nav aria-label=\"Breadcrumb\">{crumbs}</nav>"),
+            format!("<div aria-label=' breadcrumbs '>{crumbs}</div>"),
+            format!("<nav aria-label=\"面包屑\">{crumbs}</nav>"),
+            format!("<ul itemscope itemtype=\"https://schema.org/BreadcrumbList\">{crumbs}</ul>"),
+        ] {
+            let html = prepare(&format!("<main>{gone}<p>Body.</p></main>"));
+            assert!(!html.contains("Home") && html.contains("Body."), "{html}");
+        }
+        for kept in [
+            // 没写明的、讲面包屑的、把标题和正文也包进去的
+            crumbs.to_string(),
+            format!("<div class=\"breadcrumb\">{crumbs}</div>"),
+            format!("<section aria-label=\"Breadcrumb recipes\">{crumbs}</section>"),
+            format!("<nav aria-label=\"Table of contents\">{crumbs}</nav>"),
+            format!("<div aria-label=\"breadcrumb\">{crumbs}<h1>Title</h1></div>"),
+            format!("<div aria-label=\"breadcrumb\">{crumbs}<p>Lead.</p></div>"),
+        ] {
+            let html = prepare(&format!("<main>{kept}<p>Body.</p></main>"));
+            assert!(html.contains("Home") && html.contains("Body."), "{html}");
+        }
+    }
 
     #[test]
     fn page_chrome_is_stripped_for_the_body_fallback() {

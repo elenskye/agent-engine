@@ -47,4 +47,5 @@ engine call web_find '{"file":"engines/web/tests/fixtures/html/zh-news.html","qu
 ```
 
 - 下面的命令在 `engines/web` 里跑。真跑（联网、花 Tavily 点数）的测试在 `tests/real.rs`，标 `#[ignore]`。Tavily 密钥放 600 权限的临时文件，用 `ENGINE_WEB_TAVILY_KEY_FILE` 交：`ENGINE_WEB_TAVILY_KEY_FILE=<密钥文件> cargo test --release --test real -- --ignored --nocapture`。渲染的现网测试不花钱：`cargo test --release --features render --test real real_render -- --ignored --nocapture`。
+- `via: auto` 整条后备链的真跑在 `tests/live_auto.rs`（约 $0.03，用 Tavily、Parallel、DeepSeek 三把密钥），命令在它开头。
 - 合成样本、真实网页快照怎么跑见 `docs/design.md` §13。

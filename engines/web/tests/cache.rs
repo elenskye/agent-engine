@@ -2,7 +2,7 @@
 #![cfg(feature = "fake")]
 
 use engine_web::engine_core::Cancel;
-use engine_web::engine_core::call::LocalHost;
+use engine_web::engine_core::call::{LocalHost, Zeroizing};
 use engine_web::tools::{self, Web};
 use engine_web::transport::Method;
 use engine_web::{Error, ExtractOptions, Fake, FetchOptions, HostPacer, PageCache, extract, fetch};
@@ -391,4 +391,60 @@ fn tools_hand_keys_in_data_only() {
         .collect();
     let unique: std::collections::HashSet<&&str> = all.iter().collect();
     assert_eq!(unique.len(), all.len());
+}
+
+#[test]
+fn each_set_of_request_headers_has_its_own_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    for cache in [PageCache::new(), PageCache::on_disk(tmp.path())] {
+        let on_disk = cache.on_disk_dir().is_some();
+        let fake = fake();
+        let cache = Arc::new(cache);
+        let with = |agent: Option<&str>, headers: &[(&str, &str)], markdown| {
+            let mut o = FetchOptions {
+                cache: Some(cache.clone()),
+                markdown,
+                ..FetchOptions::default()
+            };
+            if let Some(agent) = agent {
+                o.user_agent = agent.into();
+            }
+            for (name, value) in headers {
+                o.headers
+                    .push((name.to_string(), Zeroizing::new(value.to_string())));
+            }
+            o
+        };
+        let get = |o: &FetchOptions| {
+            fetch(ARTICLE, o, &*fake, &Cancel::new())
+                .unwrap()
+                .cached_at
+                .is_some()
+        };
+        let mut kinds = vec![
+            with(None, &[], false),
+            with(None, &[], true),
+            with(Some("App/2"), &[], false),
+            with(None, &[("Accept-Language", "zh")], false),
+            with(None, &[("Accept-Language", "en")], false),
+        ];
+        // 带 Cookie 的磁盘上本来就不存
+        if !on_disk {
+            kinds.push(with(None, &[("Cookie", "id=secret-one")], false));
+            kinds.push(with(None, &[("Cookie", "id=secret-two")], false));
+        }
+        for (i, o) in kinds.iter().enumerate() {
+            assert!(!get(o), "第 {i} 套第一次要抓");
+        }
+        for (i, o) in kinds.iter().enumerate() {
+            assert!(get(o), "第 {i} 套第二次从缓存拿");
+        }
+        assert_eq!(cache.len(), kinds.len());
+        // forget 连各套请求头的一起扔，别的网址留着
+        fetch(&story(1), &kinds[2], &*fake, &Cancel::new()).unwrap();
+        cache.forget(ARTICLE);
+        assert_eq!(cache.len(), 1);
+    }
+    let index = std::fs::read_to_string(tmp.path().join("pages.json")).unwrap();
+    assert!(!index.contains("App/2"), "只存摘要");
 }
