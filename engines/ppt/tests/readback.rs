@@ -226,6 +226,7 @@ fn real_files() {
             }
         }
     }
+    fs::create_dir_all("../../local/tmp/p7").unwrap();
     fs::write(
         "../../local/tmp/p7/resaves-out.json",
         serde_json::to_vec_pretty(&summary).unwrap(),
