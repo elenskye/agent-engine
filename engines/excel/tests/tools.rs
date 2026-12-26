@@ -82,9 +82,12 @@ fn read_wraps_the_rows_and_hands_back_next() {
     );
     assert!(
         out.text
-            .ends_with("……还有，接着读：rows=\"5-9\"\n</file-text>")
+            .contains("……还有，接着读：rows=\"5-9\"\n</file-text>")
     );
-    assert_eq!(out.next, Some(json!({ "rows": "5-9" })));
+    let mut resume = out.next.clone().unwrap();
+    assert_eq!(resume["rows"], "5-9");
+    resume["file"] = json!("samples/out/xlsx/kinds.xlsx");
+    assert_eq!(call("excel_read", resume).unwrap_err().kind, "stale_cursor");
     // data：没有 text，顶层没有 null
     assert_eq!(out.data["next"], json!("5-9"));
     assert!(out.data.get("text").is_none() && out.data.get("matched").is_none());

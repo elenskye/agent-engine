@@ -285,8 +285,18 @@ pub(crate) fn open_docx(
 ) -> Result<(crate::Document, String), ToolError> {
     let file = args["file"].as_str().unwrap_or_default().to_string();
     let bytes = ctx.files.read(&file)?;
+    let doc = parse_docx(&bytes, args, ctx, what)?;
+    Ok((doc, file))
+}
+
+fn parse_docx(
+    bytes: &[u8],
+    args: &Value,
+    ctx: &Ctx<'_>,
+    what: &str,
+) -> Result<crate::Document, ToolError> {
     ctx.cancel.check()?;
-    let doc = crate::Document::open(&bytes).map_err(|e| match e {
+    let doc = crate::Document::open(bytes).map_err(|e| match e {
         Error::NotDocx { .. } => ToolError::new(
             "not_docx",
             format!("{e}：只能{what} Word 文件（.docx）"),
@@ -299,10 +309,10 @@ pub(crate) fn open_docx(
     let doc = if matches!(what, "检查" | "读") {
         doc
     } else {
-        crate::strict::writable(doc, &bytes, crate::preview::check_only(args), ctx.cancel)
+        crate::strict::writable(doc, bytes, crate::preview::check_only(args), ctx.cancel)
             .map_err(tool_error)?
     };
-    Ok((doc, file))
+    Ok(doc)
 }
 
 /// 报告里写的文件名（路径的最后一段）

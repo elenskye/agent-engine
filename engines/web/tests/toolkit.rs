@@ -36,6 +36,14 @@ fn extract_pages_through_long_text_with_next() {
     let total = first.data["chars"].as_u64().unwrap();
     let mut text = first.data["markdown"].as_str().unwrap().to_string();
     let mut next = first.next.clone().expect("没交完要给 next");
+    let mut changed = next.clone();
+    changed["file"] = json!("tests/fixtures/html/zh-news.html");
+    assert_eq!(
+        tools::call("web_extract", &changed, &host.ctx(&cancel))
+            .unwrap_err()
+            .kind,
+        "stale_cursor"
+    );
     let mut rounds = 1;
     loop {
         let out = tools::call("web_extract", &next, &host.ctx(&cancel)).unwrap();

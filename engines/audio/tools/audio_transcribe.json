@@ -164,9 +164,9 @@
     },
     {
       "kind": "stale_cursor",
-      "message": "after 对不上这份录音、这一版稿或转写设置。",
-      "hint": "去掉 after，用原来的设置再调；还在的稿会自动接上。",
-      "retry": false
+      "message": "续取位置已失效。",
+      "hint": "去掉续取参数，从头读取。",
+      "retry": true
     }
   ],
   "cost": {

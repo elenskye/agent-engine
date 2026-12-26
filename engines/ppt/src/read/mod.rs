@@ -197,9 +197,8 @@ impl Document {
             None => (0, 0, 0, 0),
             Some(after) => {
                 let mut parts = after.split(':');
-                if parts.next() != Some(key.as_str()) {
-                    return Err(Error::StaleCursor);
-                }
+                engine_core::cursor::check(parts.next(), key.as_str())
+                    .map_err(|_| Error::StaleCursor)?;
                 let mut num = || {
                     parts
                         .next()

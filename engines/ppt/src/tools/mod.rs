@@ -80,7 +80,7 @@ fn tool_error(e: Error) -> ToolError {
         Error::Cancelled => "cancelled",
         Error::BadArgs => "bad_args",
         Error::BadPage(_) => "bad_page",
-        Error::StaleCursor => "stale_cursor",
+        Error::StaleCursor => return engine_core::cursor::stale(),
         Error::NoOffice(_) => "no_powerpoint",
         Error::PageMismatch => "page_mismatch",
         Error::Office(engine_core::office::Error::Busy(_)) => "powerpoint_busy",
@@ -99,12 +99,7 @@ fn tool_error(e: Error) -> ToolError {
         "unsupported" => ("请用户在 PowerPoint 里另存一遍。", false),
         _ => ("请用户另存成普通 .pptx。", false),
     };
-    let message = if matches!(e, Error::StaleCursor) {
-        "游标对不上：文件、pages 或 parts 和上次不一样，或游标抄错了".into()
-    } else {
-        format!("{e}。")
-    };
-    ToolError::new(kind, message, hint, retry)
+    ToolError::new(kind, format!("{e}。"), hint, retry)
 }
 
 fn load_raw(limits: &Limits, args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolError> {

@@ -215,9 +215,7 @@ impl Reading {
         let next = truncated.then(|| {
             let cursor = end.to_string();
             data["next"] = json!(cursor);
-            let param = json!({"after": cursor});
-            let _ = write!(text, "\n没读完。接着读：image_ocr 加参数 {param}");
-            param
+            json!({"after":cursor})
         });
         let mut output = Output {
             text,
@@ -319,7 +317,7 @@ fn gray_pixels(image: &RgbaImage) -> Vec<u8> {
         .collect()
 }
 
-fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Reading, ToolError> {
+fn read(args: &Value, ctx: &Ctx<'_>) -> Result<(Reading, engine_core::cursor::Stamp), ToolError> {
     if !cfg!(target_os = "macos") {
         return Err(ToolError::new(
             "unsupported",
@@ -329,6 +327,7 @@ fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Reading, ToolError> {
         ));
     }
     let input = read_input(args, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, &input.bytes)?;
     let probe = sniff::probe(&input.bytes).map_err(tool_error)?;
     let crop = parse_rect(&args["box"]);
     let cancel = ctx.cancel;
@@ -421,7 +420,7 @@ fn read(args: &Value, ctx: &Ctx<'_>) -> Result<Reading, ToolError> {
         }),
     };
     cancel.check()?;
-    Ok(reading)
+    Ok((reading, stamp))
 }
 
 pub(super) fn ocr(
@@ -439,7 +438,14 @@ pub(super) fn ocr(
         None => 0,
     };
     let max_chars = args["max_chars"].as_u64().unwrap_or(20_000) as usize;
-    read(args, ctx)?.page(after, max_chars)
+    let (reading, stamp) = read(args, ctx)?;
+    let mut page = reading.page(after, max_chars)?;
+    if let Some(next) = page.next.take() {
+        let bound = stamp.bind(next);
+        let _ = write!(page.text, "\n没读完。接着读：image_ocr 加参数 {bound}");
+        page.next = Some(bound);
+    }
+    Ok(page)
 }
 
 pub(super) fn find(
@@ -453,7 +459,7 @@ pub(super) fn find(
     if query.text.trim().is_empty() {
         return Err(ToolError::of("bad_args"));
     }
-    Ok(read(args, ctx)?.find(&query))
+    Ok(read(args, ctx)?.0.find(&query))
 }
 
 #[cfg(test)]

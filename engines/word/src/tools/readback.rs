@@ -65,14 +65,7 @@ pub(crate) fn word_readback(
     let (file_bytes, file_sha256) = read(file, "站主那份")?;
     let digest = Sha256::digest(format!("{original_sha256}{file_sha256}"));
     let files = u64::from_be_bytes(digest[..8].try_into().unwrap());
-    if after.and_then(|p| p.files).is_some_and(|id| id != files) {
-        return Err(ToolError::new(
-            "stale_cursor",
-            "文件在两次读回之间变了",
-            "不带 after，从头读回。",
-            true,
-        ));
-    }
+    engine_core::cursor::check(after.and_then(|p| p.files), files)?;
     let original = open(original_bytes, original, "原样副本")?;
     let file = open(file_bytes, file, "站主那份")?;
     let mut out = readback::run_after(&original, &file, &Options { limit }, after, ctx.cancel)
@@ -380,12 +373,14 @@ pub(crate) fn word_readback(
         );
     }
     add_line(&mut text, DATA_NOTE);
+    let next = out.next.first().map(engine_core::cursor::after);
     let mut data = serde_json::to_value(out).map_err(|_| ToolError::of("internal"))?;
     data["fingerprint"]["original_sha256"] = json!(original_sha256);
     data["fingerprint"]["file_sha256"] = json!(file_sha256);
     Ok(Output {
         text,
         data,
+        next,
         ..Output::default()
     })
 }

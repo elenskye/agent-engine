@@ -151,11 +151,15 @@ fn url_arg(args: &Value) -> Result<Option<String>, ToolError> {
 }
 
 /// 读 App 交的文件、取正文。
-fn load_file(args: &Value, ctx: &Ctx<'_>) -> Result<(Article, Option<String>, Mode), ToolError> {
+fn load_file(
+    args: &Value,
+    ctx: &Ctx<'_>,
+) -> Result<(Article, Option<String>, Mode, engine_core::cursor::Stamp), ToolError> {
     let url = url_arg(args)?;
     let mode = mode_of(args);
     let bytes = ctx.files.read(args["file"].as_str().unwrap_or_default())?;
     ctx.cancel.check()?;
+    let stamp = engine_core::cursor::Stamp::new(args, &bytes)?;
     let article = article_of(
         &bytes,
         args["content_type"].as_str(),
@@ -163,7 +167,7 @@ fn load_file(args: &Value, ctx: &Ctx<'_>) -> Result<(Article, Option<String>, Mo
         mode,
     )?;
     ctx.cancel.check()?;
-    Ok((article, url, mode))
+    Ok((article, url, mode, stamp))
 }
 
 pub(super) fn web_extract(
@@ -172,14 +176,24 @@ pub(super) fn web_extract(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let (article, url, mode) = load_file(args, ctx)?;
+    let (article, url, mode, stamp) = load_file(args, ctx)?;
     let mut head: Vec<String> = url.iter().map(|u| format!("网址：{u}")).collect();
     if let Some(next) = &article.next_page {
         head.push(format!(
             "下一页：{next}（存好的网页只读这一页；要读后面几页用 web_fetch 取第一页的网址，会自动接着抓）"
         ));
     }
-    render(&article, url.as_deref(), head, mode, args, json!({}))
+    let mut shape = Shape::of(args)?;
+    shape.stamp = Some(stamp);
+    render_as(
+        &article,
+        url.as_deref(),
+        head,
+        mode,
+        &shape,
+        args,
+        json!({}),
+    )
 }
 
 /// 这一次怎么交正文：从第几个字起、最多几个字、按问题挑段，是不是几个网址里的一节。
@@ -190,6 +204,7 @@ pub(super) struct Shape<'a> {
     pub focus: Option<&'a str>,
     /// 几个网址里的一节（`urls`）：不写「资料」那句（开头写过一次），截断时写怎么单独接着取，没有 `next`。
     pub section: bool,
+    pub stamp: Option<engine_core::cursor::Stamp>,
 }
 
 impl<'a> Shape<'a> {
@@ -213,6 +228,7 @@ impl<'a> Shape<'a> {
             max_chars: max_chars_of(args),
             focus,
             section: false,
+            stamp: None,
         })
     }
 }
@@ -220,18 +236,6 @@ impl<'a> Shape<'a> {
 /// 参数里的 `max_chars`（默认 20000）。
 pub(super) fn max_chars_of(args: &Value) -> usize {
     args["max_chars"].as_u64().unwrap_or(20_000) as usize
-}
-
-/// 正文分段交回（`web_extract`、`web_fetch` 共用）。`head` 是标题下面另加的几行，`more` 是 `data` 里另加的字段。
-pub(super) fn render(
-    article: &Article,
-    url: Option<&str>,
-    head: Vec<String>,
-    mode: Mode,
-    args: &Value,
-    more: Value,
-) -> Result<Output, ToolError> {
-    render_as(article, url, head, mode, &Shape::of(args)?, args, more)
 }
 
 /// 照 `shape` 交正文：给了 `focus` 就只交挑出的几段（`docs/design.md` §10），不然从 `offset` 起交 `max_chars` 字。
@@ -244,6 +248,13 @@ pub(super) fn render_as(
     args: &Value,
     more: Value,
 ) -> Result<Output, ToolError> {
+    let remote;
+    let stamp = if let Some(local) = &shape.stamp {
+        local
+    } else {
+        remote = engine_core::cursor::Stamp::new(args, article.markdown.as_bytes())?;
+        &remote
+    };
     let total = article.markdown.chars().count();
     let Shape {
         offset, max_chars, ..
@@ -408,7 +419,8 @@ pub(super) fn render_as(
         if truncated && !shape.section {
             let mut n = args.clone();
             n["offset"] = json!(end);
-            next = Some(n);
+            next = Some(stamp.bind(n));
+            text.push_str("\n续取时把 next 整个并入原参数。");
         }
     }
     for (key, value) in [
@@ -787,7 +799,8 @@ pub(super) fn web_find(
     // 多页的说明（只给网址时）
     let mut notes: Vec<String> = Vec::new();
     let (article, _, _) = if args["file"].as_str().is_some_and(|f| !f.trim().is_empty()) {
-        load_file(args, ctx)?
+        let (article, url, mode, _) = load_file(args, ctx)?;
+        (article, url, mode)
     } else {
         let Some(url) = url_arg(args)? else {
             return Err(ToolError::new(

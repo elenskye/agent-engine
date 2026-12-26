@@ -1360,6 +1360,7 @@ fn audit_13_continuation_reaches_past_maximum_page_size() {
             break;
         }
         let cursor = &out.data["next"][0];
+        assert_eq!(out.next, Some(json!({"after":cursor})));
         assert_eq!(cursor["section"], "text");
         assert_eq!(cursor["offset"], seen);
         args["after"] = cursor.clone();

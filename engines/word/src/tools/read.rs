@@ -15,21 +15,50 @@ use crate::read::{Container, ReadOptions, Reading, View};
 
 /// 读文件、认格式、打开。App 交的是字节（`Ctx.files.read`）；文件夹式的 Pages 包读不成字节，
 /// 用 App 给的本机路径（`Ctx.files.local_path`）。
-fn load(args: &Value, ctx: &Ctx<'_>) -> Result<Opened, ToolError> {
+fn load(args: &Value, ctx: &Ctx<'_>) -> Result<(Opened, engine_core::cursor::Stamp), ToolError> {
     let file = args["file"].as_str().unwrap_or_default();
-    let opened = match ctx.files.read(file) {
+    let (opened, stamp) = match ctx.files.read(file) {
         Ok(bytes) => {
             ctx.cancel.check()?;
-            legacy::open(&bytes, ctx.cancel)
+            let stamp = engine_core::cursor::Stamp::new(args, &bytes)?;
+            (legacy::open(&bytes, ctx.cancel).map_err(tool_error)?, stamp)
         }
-        Err(e) => match ctx.files.local_path(file) {
-            Some(p) if p.is_dir() => legacy::open_at(&p, ctx.cancel),
-            _ => return Err(e),
-        },
+        Err(e) => {
+            let Some(path) = ctx.files.local_path(file).filter(|p| p.is_dir()) else {
+                return Err(e);
+            };
+            // Pages 每次导出的包会带新时间。按原包内的文件内容认版本。
+            use sha2::{Digest, Sha256};
+            let mut dirs = vec![path.clone()];
+            let mut files = vec![];
+            while let Some(dir) = dirs.pop() {
+                ctx.cancel.check()?;
+                for entry in std::fs::read_dir(dir).map_err(|_| ToolError::of("file"))? {
+                    let entry = entry.map_err(|_| ToolError::of("file"))?;
+                    let ty = entry.file_type().map_err(|_| ToolError::of("file"))?;
+                    if ty.is_dir() {
+                        dirs.push(entry.path());
+                    } else if ty.is_file() {
+                        files.push(entry.path());
+                    }
+                }
+            }
+            files.sort();
+            let mut digest = Sha256::new();
+            for item in files {
+                ctx.cancel.check()?;
+                let bytes = std::fs::read(item).map_err(|_| ToolError::of("file"))?;
+                digest.update(Sha256::digest(bytes));
+            }
+            let stamp = engine_core::cursor::Stamp::new(args, &digest.finalize())?;
+            (
+                legacy::open_at(&path, ctx.cancel).map_err(tool_error)?,
+                stamp,
+            )
+        }
     };
-    let opened = opened.map_err(tool_error)?;
     ctx.cancel.check()?;
-    Ok(opened)
+    Ok((opened, stamp))
 }
 
 /// 结果开头的一行：什么文件、能不能改
@@ -89,7 +118,7 @@ pub(super) fn word_read(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let opened = load(args, ctx)?;
+    let (opened, stamp) = load(args, ctx)?;
     let opts = ReadOptions {
         from: usize_arg(args, "from", 1),
         limit: usize_arg(args, "limit", 200),
@@ -115,7 +144,8 @@ pub(super) fn word_read(
     if let Some(rest) = r.rest() {
         let _ = write!(text, "\n{rest}（要读就把它们加进 parts。）");
     }
-    let next = r.next.map(|n| json!({ "from": n }));
+    let position = r.next.map(|n| json!({"from":n}));
+    let next = position.as_ref().map(|n| stamp.bind(n.clone()));
     if let Some(n) = &next {
         let _ = write!(text, "\n没读完。接着读：word_read 加参数 {n}");
     }
@@ -131,8 +161,8 @@ pub(super) fn word_read(
         "tables": r.tables.iter().map(|t| table_json(t, table_caption(&r, t))).collect::<Vec<_>>(),
         "counts": r.counts,
     });
-    if let Some(n) = &next {
-        data["next"] = n.clone();
+    if let Some(position) = position {
+        data["next"] = position;
     }
     if !r.revisions.is_empty() {
         data["revisions"] = json!(r.revisions);
@@ -169,7 +199,7 @@ pub(super) fn word_outline(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let opened = load(args, ctx)?;
+    let (opened, _) = load(args, ctx)?;
     let depth = usize_arg(args, "depth", 3).clamp(1, 9) as u8;
     let Some(doc) = opened.document() else {
         let r = opened.read(&ReadOptions::ALL).map_err(tool_error)?;
@@ -487,7 +517,7 @@ pub(super) fn word_find(
     };
     let query: Query =
         serde_json::from_value(args.clone()).map_err(|_| ToolError::of("bad_args"))?;
-    let opened = load(args, ctx)?;
+    let (opened, _) = load(args, ctx)?;
     let found = opened
         .find(&query, &scope, ctx.cancel)
         .map_err(|e| tool_error_in("word_find", e))?;

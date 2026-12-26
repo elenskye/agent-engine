@@ -102,9 +102,9 @@
     },
     {
       "kind": "stale_cursor",
-      "message": "续取参数对不上这份录音、这一版稿或筛选条件。",
-      "hint": "去掉 after，按新的范围重新读。",
-      "retry": false
+      "message": "续取位置已失效。",
+      "hint": "去掉续取参数，从头读取。",
+      "retry": true
     }
   ],
   "cost": {

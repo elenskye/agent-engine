@@ -5,6 +5,8 @@ description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、
 
 # Word：engine 的 word_* 工具
 
+续取把顶层 `next` 整个并入原参数，遇到 `stale_cursor` 去掉续取参数从头读。
+
 ## 有哪些
 
 | 要做什么 | 工具 | 常用参数 |

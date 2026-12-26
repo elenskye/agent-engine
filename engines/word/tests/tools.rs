@@ -387,7 +387,10 @@ fn word_math_pages_by_formula_number() {
         "{}",
         out.text
     );
-    assert_eq!(out.next, Some(json!({ "from": 50 })));
+    let mut resume = out.next.clone().unwrap();
+    assert_eq!(resume["from"], 50);
+    resume["file"] = json!("samples/out/sample.docx");
+    assert_eq!(call("word_math", resume).unwrap_err().kind, "stale_cursor");
     let out = call(
         "word_math",
         json!({ "file": "samples/out/v05-math.docx", "paras": "40-60", "from": 50 }),

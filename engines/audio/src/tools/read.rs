@@ -86,13 +86,11 @@ pub(super) struct Cursor {
 
 impl Cursor {
     fn parse(text: &str) -> Option<Self> {
-        let mut parts = text.rsplitn(3, '.');
-        let seen = parts.next()?.parse().ok()?;
-        let filter = parts.next()?.to_owned();
-        let document = parts.next()?.to_owned();
+        let (version, seen) = engine_core::cursor::decode(text, '.')?;
+        let (document, filter) = version.rsplit_once('.')?;
         Some(Self {
-            document,
-            filter,
+            document: document.into(),
+            filter: filter.into(),
             seen,
         })
     }
@@ -109,7 +107,7 @@ impl Cursor {
     }
 
     fn text(document: &str, filter: &Filter, seen: usize) -> String {
-        format!("{document}.{}.{seen}", filter.fingerprint())
+        engine_core::cursor::encode(&format!("{document}.{}", filter.fingerprint()), '.', seen)
     }
 }
 
@@ -140,9 +138,10 @@ impl Document {
                     false,
                 ));
             }
-            if cursor.is_some_and(|c| c.document != input.recording[..12]) {
-                return Err(error(Error::StaleCursor));
-            }
+            engine_core::cursor::check(
+                cursor.map(|c| c.document.as_str()),
+                &input.recording[..12],
+            )?;
             let bytes = fs::read(&input.path).map_err(|e| error(e.into()))?;
             let parsed = engine_txt::subtitles(
                 &bytes,
@@ -302,12 +301,10 @@ pub(super) fn run(
         .as_str()
         .map(|s| Cursor::parse(s).ok_or_else(|| error(Error::StaleCursor)))
         .transpose()?;
-    if cursor
-        .as_ref()
-        .is_some_and(|c| c.filter != filter.fingerprint())
-    {
-        return Err(error(Error::StaleCursor));
-    }
+    engine_core::cursor::check(
+        cursor.as_ref().map(|c| c.filter.as_str()),
+        filter.fingerprint().as_str(),
+    )?;
     let doc = Document::load(audio, &input, &filter, cursor.as_ref(), ctx)?;
     let selected: Vec<_> = doc.segments.iter().filter(|s| filter.matches(s)).collect();
     let total = selected.len();

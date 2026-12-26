@@ -364,6 +364,12 @@ fn host_passwords_and_read_continuation_are_scoped_to_the_call() {
     let next = first.next.unwrap();
     assert_eq!(next["start_page"], 6);
     assert!(next.get("password").is_none());
+    let mut changed = next.clone();
+    changed["file"] = json!("sealed");
+    assert_eq!(
+        tools::call("pdf_read", &changed, &ctx).unwrap_err().kind,
+        "stale_cursor"
+    );
     let last = tools::call("pdf_read", &next, &ctx).unwrap();
     let pages = last.data["pages"].as_array().unwrap();
     assert_eq!(pages.len(), 5);

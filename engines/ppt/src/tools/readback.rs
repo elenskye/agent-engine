@@ -51,24 +51,15 @@ pub(super) fn run(
         new.fingerprint_source()
     ));
     let hash: String = digest[..8].iter().map(|v| format!("{v:02x}")).collect();
-    let bad = || ToolError::of("bad_args");
+    let bad = engine_core::cursor::stale;
     let after = if let Some(cursor) = args["after"].as_str() {
-        let mut fields = cursor.split(':');
-        let section = fields
-            .next()
-            .filter(|s| SECTIONS.iter().any(|(k, _)| k == s))
-            .ok_or_else(bad)?;
-        let offset = fields
-            .next()
-            .and_then(|s| s.parse::<usize>().ok())
-            .ok_or_else(bad)?;
-        let given = fields.next().ok_or_else(bad)?;
-        if fields.next().is_some() {
+        let (position, given) = cursor.rsplit_once(':').ok_or_else(bad)?;
+        let (section, offset) =
+            engine_core::cursor::decode::<usize>(position, ':').ok_or_else(bad)?;
+        if !SECTIONS.iter().any(|(key, _)| *key == section) {
             return Err(bad());
         }
-        if given != hash {
-            return Err(super::tool_error(Error::StaleCursor));
-        }
+        engine_core::cursor::check(Some(given), hash.as_str())?;
         Some((section, offset))
     } else {
         None
@@ -156,7 +147,7 @@ pub(super) fn run(
             let _ = writeln!(text, "- {}", super::fence(&line));
         }
         if end < total {
-            let cursor = format!("{key}:{end}:{hash}");
+            let cursor = format!("{}:{hash}", engine_core::cursor::encode(key, ':', end));
             let _ = writeln!(text, "续取该节：after 传 {cursor}");
             result.next.insert((*key).into(), cursor);
         }
@@ -179,6 +170,7 @@ pub(super) fn run(
     text.push_str(super::DATA_NOTE);
     Ok(Output {
         text,
+        next: result.next.values().next().map(engine_core::cursor::after),
         data: json!(result),
         ..Output::default()
     })

@@ -97,6 +97,7 @@ pub(super) fn read(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let doc = open_main(args, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, doc.original_bytes())?;
     let start = uint(args, "start_page");
     let total = doc.page_count();
     let implicit = args.get("pages").is_none();
@@ -150,12 +151,12 @@ pub(super) fn read(
     ctx.cancel.check()?;
     out.data = json!({"pages": data});
     if let Some(&last) = pages.last().filter(|&&last| implicit && last < total) {
-        out.next = Some(json!({
+        out.next = Some(stamp.bind(json!({
             "file": file(args), "start_page": last + 1, "images": args["images"],
             "max_images": args["max_images"],
             "format": args["format"], "max_side": args["max_side"], "ocr": args["ocr"],
             "languages": args["languages"],
-        }));
+        })));
     }
     Ok(out)
 }
@@ -464,16 +465,17 @@ fn item_range<T>(items: &[T], args: &Value) -> std::ops::Range<usize> {
 
 fn items(
     args: &Value,
+    stamp: engine_core::cursor::Stamp,
     page_number: Option<u32>,
     title: &str,
     text: String,
     records: Value,
-    end: usize,
-    total: usize,
+    progress: (usize, usize),
 ) -> Output {
+    let (end, total) = progress;
     let mut data = json!({"items":records, "total":total});
-    let mut next =
-        (end < total).then(|| json!({"file":file(args), "offset":end, "limit":args["limit"]}));
+    let mut next = (end < total)
+        .then(|| stamp.bind(json!({"file":file(args), "offset":end, "limit":args["limit"]})));
     if let Some(page) = page_number {
         data["page"] = json!(page);
         if let Some(next) = &mut next {
@@ -511,7 +513,9 @@ pub(super) fn outline(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let mut entries = Vec::new();
-    let outline = open_main(args, ctx)?.outline();
+    let doc = open_main(args, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, doc.original_bytes())?;
+    let outline = doc.outline();
     outline_items(&outline, &mut Vec::new(), &mut entries, ctx)?;
     let range = item_range(&entries, args);
     let mut text = String::new();
@@ -534,12 +538,12 @@ pub(super) fn outline(
         .collect::<Vec<_>>();
     Ok(items(
         args,
+        stamp,
         None,
         "目录",
         text,
         json!(candidates),
-        range.end,
-        entries.len(),
+        (range.end, entries.len()),
     ))
 }
 
@@ -550,7 +554,9 @@ pub(super) fn annotations(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let page = uint(args, "page");
-    let entries = open_main(args, ctx)?.annotations(page)?;
+    let doc = open_main(args, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, doc.original_bytes())?;
+    let entries = doc.annotations(page)?;
     let range = item_range(&entries, args);
     let mut text = String::new();
     for entry in &entries[range.clone()] {
@@ -580,12 +586,12 @@ pub(super) fn annotations(
     }
     Ok(items(
         args,
+        stamp,
         Some(page),
         &format!("第 {page} 页标注"),
         text,
         json!(&entries[range.clone()]),
-        range.end,
-        entries.len(),
+        (range.end, entries.len()),
     ))
 }
 
@@ -595,7 +601,9 @@ pub(super) fn fields(
     ctx: &Ctx<'_>,
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
-    let entries = open_main(args, ctx)?.fields(ctx.cancel)?;
+    let doc = open_main(args, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, doc.original_bytes())?;
+    let entries = doc.fields(ctx.cancel)?;
     let range = item_range(&entries, args);
     let mut text = String::new();
     for entry in &entries[range.clone()] {
@@ -611,12 +619,12 @@ pub(super) fn fields(
     }
     Ok(items(
         args,
+        stamp,
         None,
         "表单字段",
         text,
         json!(&entries[range.clone()]),
-        range.end,
-        entries.len(),
+        (range.end, entries.len()),
     ))
 }
 
@@ -628,7 +636,9 @@ pub(super) fn objects(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     let page = uint(args, "page");
-    let entries = open_main(args, ctx)?.objects(page)?;
+    let doc = open_main(args, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, doc.original_bytes())?;
+    let entries = doc.objects(page)?;
     let range = item_range(&entries, args);
     let mut text = String::new();
     for entry in &entries[range.clone()] {
@@ -653,12 +663,12 @@ pub(super) fn objects(
     }
     Ok(items(
         args,
+        stamp,
         Some(page),
         &format!("第 {page} 页对象"),
         text,
         json!(&entries[range.clone()]),
-        range.end,
-        entries.len(),
+        (range.end, entries.len()),
     ))
 }
 

@@ -229,21 +229,27 @@ impl<T> Recalc<T> {
 }
 
 /// 读、找用的表格、借 Excel 怎么样了、原文件里等着刷新的透视表。
-type Loaded = (Book, Option<Recalc<()>>, Vec<PivotInfo>);
+type Loaded = (
+    Book,
+    Option<Recalc<()>>,
+    Vec<PivotInfo>,
+    engine_core::cursor::Stamp,
+);
 
 /// 读、找用的表格：写了 `recalc` 先借 Excel 重算，借不成就用原来的。另交回原文件里等 Excel 打开时刷新的
 /// 透视表（借 Excel 时这些不刷新，重算出的那份里不再标着）。
 fn book_for(settings: &Settings, args: &Value, ctx: &Ctx<'_>) -> Result<Loaded, ToolError> {
     let (bytes, open) = source(&settings.limits, args, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, &bytes)?;
     let book = Book::open(&bytes, &open).map_err(tool_error)?;
     let stale = waiting_pivots(&book);
     if !args["recalc"].as_bool().unwrap_or(false) {
-        return Ok((book, None, stale));
+        return Ok((book, None, stale, stamp));
     }
     Ok(
         match Recalc::of(calc::recalculated(&bytes, &open, settings.office, &[]))? {
-            Recalc::Done(fresh) => (fresh, Some(Recalc::Done(())), stale),
-            Recalc::Skipped(kind, why) => (book, Some(Recalc::Skipped(kind, why)), stale),
+            Recalc::Done(fresh) => (fresh, Some(Recalc::Done(())), stale, stamp),
+            Recalc::Skipped(kind, why) => (book, Some(Recalc::Skipped(kind, why)), stale, stamp),
         },
     )
 }
@@ -342,7 +348,7 @@ fn excel_read(
             true,
         )
     })?;
-    let (book, recalc, stale) = book_for(settings, args, ctx)?;
+    let (book, recalc, stale, stamp) = book_for(settings, args, ctx)?;
     let rows = book.read(&q).map_err(tool_error)?;
     ctx.cancel.check()?;
     let mut text = wrapped(&rows.text);
@@ -372,7 +378,10 @@ fn excel_read(
     if let Some(notice) = recalc.as_ref().and_then(Recalc::notice) {
         text = format!("{notice}\n{text}");
     }
-    let next = rows.next.as_ref().map(|r| json!({ "rows": r }));
+    let next = rows.next.as_ref().map(|r| stamp.bind(json!({ "rows": r })));
+    if let Some(n) = &next {
+        text.push_str(&format!("\n续取参数：{n}"));
+    }
     let mut data = serde_json::to_value(&rows).map_err(|_| ToolError::of("internal"))?;
     if let Value::Object(m) = &mut data {
         m.remove("text");
@@ -413,7 +422,7 @@ fn excel_find(
         }
         scope.sheets = vec![sheet.to_owned()];
     }
-    let (book, recalc, _) = book_for(settings, args, ctx)?;
+    let (book, recalc, _, _) = book_for(settings, args, ctx)?;
     let found = book.find(&query, &scope).map_err(tool_error)?;
     let mut text = match (found.total, found.hits.first().map(|h| h.how)) {
         (0, _) => {
@@ -752,6 +761,7 @@ fn excel_pages(
         png: args["format"].as_str() == Some("png"),
     };
     let (bytes, open) = source(&settings.limits, args, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, &bytes)?;
     let printed = pages::pages(&bytes, &open, settings.office, &ask).map_err(tool_error)?;
     let stale = Book::open(&bytes, &open)
         .map(|b| waiting_pivots(&b))
@@ -807,7 +817,10 @@ fn excel_pages(
     let next = printed
         .next
         .as_ref()
-        .map(|n| json!({ "sheet": n.sheet, "pages": n.pages }));
+        .map(|n| stamp.bind(json!({ "sheet": n.sheet, "pages": n.pages })));
+    if let Some(n) = &next {
+        body.push_str(&format!("\n续取参数：{n}"));
+    }
     let attachments = printed
         .images
         .into_iter()

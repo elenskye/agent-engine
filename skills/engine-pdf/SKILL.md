@@ -5,6 +5,8 @@ description: 读、找、看、拆、拼、改 PDF 时用本机命令 `engine` �
 
 # PDF：engine 的 pdf_* 工具
 
+续取把顶层 `next` 整个并入原参数，遇到 `stale_cursor` 去掉续取参数从头读。
+
 ## 有哪些
 
 | 要做什么 | 工具 | 常用参数 |

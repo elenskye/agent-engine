@@ -14,6 +14,22 @@ fn samples() {
     });
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn ocr_rejects_changed_image_before_running_vision() {
+    let host = LocalHost { yes: false };
+    let cancel = Cancel::new();
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("resume-ocr.png");
+    std::fs::write(&path, b"replaced image").unwrap();
+    let mut args = engine_core::cursor::Stamp::new(&json!({}), b"original image")
+        .unwrap()
+        .bind(json!({"after":"1"}));
+    args["file"] = json!(path);
+    let err = engine_image::tools::call("image_ocr", &args, &host.ctx(&cancel)).unwrap_err();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(err.kind, "stale_cursor");
+}
+
 #[test]
 fn manifest_passes_the_self_check_and_every_example_runs() {
     samples();
@@ -181,7 +197,9 @@ fn vision_generated_images() {
                 .map(|l| l["n"].as_u64().unwrap()),
         );
         let Some(next) = page.next else { break };
-        args["after"] = next["after"].clone();
+        args.as_object_mut()
+            .unwrap()
+            .extend(next.as_object().unwrap().clone());
     }
     assert_eq!(collected, (1..=60).collect::<Vec<_>>());
 

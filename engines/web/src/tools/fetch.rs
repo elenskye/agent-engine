@@ -896,6 +896,7 @@ fn many(
             max_chars: budget.max(MIN_SECTION),
             focus: base.focus,
             section: true,
+            stamp: None,
         };
         let out = slot.and_then(|got| got.output(false, mode, &shape, args));
         match out {

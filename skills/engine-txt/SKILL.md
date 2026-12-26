@@ -5,6 +5,8 @@ description: 读、找、改文字文件时用本机命令 `engine` 的 txt_* �
 
 # 文字文件：engine 的 txt_* 工具
 
+续取把顶层 `next` 整个并入原参数，遇到 `stale_cursor` 去掉续取参数从头读。
+
 ## 有哪些
 
 | 要做什么 | 工具 | 常用参数 |

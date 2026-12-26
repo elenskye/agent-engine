@@ -74,6 +74,16 @@
 
 文字在前、带位置；太长就分段并告诉模型怎么接着取；默认只给要紧的字段（`CLAUDE.md`「工具包」）。
 
+### 续取约定
+
+把顶层 `next` 原样并入原参数，失效报 `stale_cursor`，去掉续取参数，从头读取。旧位置不带 `stamp` 仍可用。多节读回的 `data.next` 保留全部选择，顶层取其中一节。
+
+| 位置 | 适用范围 |
+| --- | --- |
+| 原位置加 `stamp` | `pdf_read.start_page`，`pdf_outline/annotations/fields/objects.offset`，`word_read/math.from`，`word_pages/ppt_pages/excel_pages.pages`，`excel_read.rows`，`txt_read` 的范围及列号，`image_ocr.after`，`web_extract/fetch.offset` |
+| `after` 内绑定 | 字符串用于 `ppt_read/readback`、`audio_read/transcribe/transcribe_cloud`，对象用于 `word_compare/readback`。旧格式仍认 |
+| 单独页码 | `web_papers`、`web_citations` 的 `page` 查询动态结果，没有固定版本 |
+
 ## 新增工具的清单
 
 1. 名字、短说明、参数说明都在长度以内；写了 `summary`。

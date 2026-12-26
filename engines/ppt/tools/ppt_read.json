@@ -183,8 +183,8 @@
     },
     {
       "kind": "stale_cursor",
-      "message": "游标对不上：文件、pages 或 parts 和上次不一样，或游标抄错了",
-      "hint": "不带 after，从头再读。",
+      "message": "续取位置已失效。",
+      "hint": "去掉续取参数，从头读取。",
       "retry": true
     },
     {

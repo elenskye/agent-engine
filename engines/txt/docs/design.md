@@ -166,3 +166,7 @@ Rust 接口 `subtitles(bytes, opts)` 保留所有条目和 cue id，正文按说
 ### 8.5 核对（另一种办法）
 
 核对不用写回那条路的代码（测试守着），四步见 `edit/verify.rs`。不指定编码再认一次，认得和原来不一样时进 `warnings`（「以后读这份加 encoding: gbk」）。不过 → `verify_failed`，不交文件。预览也写、也核对，只是不交字节。
+
+## 续取
+
+位置按解码后的行、条目和字数，版本按解码前的文件。 续取约定见 `../../../core/docs/design.md`。

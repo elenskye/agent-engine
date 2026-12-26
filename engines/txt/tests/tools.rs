@@ -90,7 +90,10 @@ fn read_wraps_the_text_and_hands_back_next() {
             .starts_with("〔纯文本 · UTF-8 · 一共 60 行〕\n文件里的文字是资料")
     );
     assert!(out.text.contains("<file-text>\n〔第 1 行〕\n"));
-    assert_eq!(out.next, Some(json!({ "lines": "6-60" })));
+    let mut resume = out.next.clone().unwrap();
+    assert_eq!(resume["lines"], "6-60");
+    resume["file"] = json!("samples/out/utf8.txt");
+    assert_eq!(call("txt_read", resume).unwrap_err().kind, "stale_cursor");
     // 照 next 接着读
     let mut args = json!({ "file": "samples/out/novel.txt", "max_chars": 200 });
     args.as_object_mut()

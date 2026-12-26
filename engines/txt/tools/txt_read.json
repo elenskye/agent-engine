@@ -6,6 +6,7 @@
   "params": {
     "type": "object",
     "properties": {
+      "stamp": {"type": "string", "description": "照抄 next 的内容标记"},
       "file": {
         "type": "string",
         "description": "文件的路径"
@@ -93,6 +94,7 @@
     ]
   },
   "errors": [
+    {"kind": "stale_cursor", "message": "续取位置已失效。", "hint": "去掉续取参数，从头读取。", "retry": true},
     {
       "kind": "not_text",
       "message": "这不是文字文件。",

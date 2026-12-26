@@ -218,8 +218,8 @@
     },
     {
       "kind": "stale_cursor",
-      "message": "文件在两次读回之间变了",
-      "hint": "不带 after，从头读回。",
+      "message": "续取位置已失效。",
+      "hint": "去掉续取参数，从头读取。",
       "retry": true
     }
   ],

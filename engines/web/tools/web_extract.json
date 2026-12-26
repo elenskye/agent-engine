@@ -7,6 +7,7 @@
   "params": {
     "type": "object",
     "properties": {
+      "stamp": {"type": "string", "description": "照抄 next 的内容标记"},
       "file": {
         "type": "string",
         "description": "存好的网页原件的路径"
@@ -83,6 +84,7 @@
     "required": ["kind", "encoding", "mode", "needs_js", "chars", "truncated", "blocks", "markdown", "links"]
   },
   "errors": [
+    {"kind": "stale_cursor", "message": "续取位置已失效。", "hint": "去掉续取参数，从头读取。", "retry": true},
     {
       "kind": "not_web",
       "message": "这不是网页（是 PDF、图片、Office 文件、压缩包或音视频）。",

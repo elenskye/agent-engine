@@ -158,3 +158,7 @@
 - **生成样本**：`src/samples/`，位图、八种方向、带标识的、带 ICC 的、SVG 各样都有；跑法见 `../CLAUDE.md`。
 - **真实样本**：`local/image/samples/`，来源见 `local/image/SOURCES.md`（豆包四张、iPhone HEIC、黑板和白板、长截图、C2PA、各平台 AI 图）。
 - 写元数据后用另一种办法读回逐项对（Mac 上用 ImageIO，别处用 `kamadak-exif` 和自己的 XMP 解析交叉核）。
+
+## 续取
+
+after 仍是行号字符串，stamp 认裁剪前的原图。 续取约定见 `../../../core/docs/design.md`。

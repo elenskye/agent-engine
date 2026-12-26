@@ -69,12 +69,7 @@ pub(crate) fn word_compare(
             .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(|| bad("after.files 要填上次 data.next 的 16 位绑定值".into()))?;
         if !bound.eq_ignore_ascii_case(&files) {
-            return Err(ToolError::new(
-                "stale_cursor",
-                "文件在两次对比之间变了",
-                "不带 after，从头比。",
-                true,
-            ));
+            return Err(engine_core::cursor::stale());
         }
     }
     let old = open(&old_bytes, &old_file, "旧稿")?;
@@ -251,7 +246,7 @@ pub(crate) fn word_compare(
         text,
         data,
         attachments,
-        next: next.map(|cursor| json!({"after": cursor})),
+        next: next.map(engine_core::cursor::after),
         ..Output::default()
     })
 }

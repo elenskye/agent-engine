@@ -204,10 +204,20 @@ fn paging_and_changed_filter() {
             "字".repeat(1900)
         ));
     }
-    fs::write(&file, vtt).unwrap();
+    fs::write(&file, &vtt).unwrap();
     let cancel = Cancel::new();
     let host = LocalHost { yes: false };
     let ctx = host.ctx(&cancel);
+    let mut resume = tools::call("audio_read", &json!({"file":file}), &ctx)
+        .unwrap()
+        .next
+        .unwrap();
+    resume["file"] = json!(file);
+    fs::write(&file, vtt.replace('字', "词")).unwrap();
+    let error = tools::call("audio_read", &resume, &ctx).unwrap_err();
+    assert_eq!(error.kind, "stale_cursor");
+    assert_eq!(error.message, "续取位置已失效。");
+    fs::write(&file, vtt).unwrap();
     for speaker in [None, Some("S1")] {
         let mut args = json!({"file":file});
         if let Some(s) = speaker {

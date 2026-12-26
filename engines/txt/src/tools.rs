@@ -569,7 +569,8 @@ fn fence(s: &str) -> String {
 
 fn txt_read(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Output, ToolError> {
     let span = span(args)?;
-    let doc = load(args, ctx)?;
+    let (doc, bytes) = load_bytes(args, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, &bytes)?;
     let max_chars = args["max_chars"]
         .as_u64()
         .unwrap_or(crate::READ_CHARS as u64) as usize;
@@ -599,10 +600,8 @@ fn txt_read(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
         head.join(" · "),
         fence(&e.text)
     );
-    let next = e
-        .next
-        .as_ref()
-        .map(|n| serde_json::to_value(n).unwrap_or(Value::Null));
+    let position = e.next.as_ref().map(|n| json!(n));
+    let next = position.as_ref().map(|n| stamp.bind(n.clone()));
     if let Some(n) = &next {
         text += &format!(
             "\n（没读完，这次读了 {} 字。接着读：txt_read 加参数 {n}）",
@@ -618,8 +617,8 @@ fn txt_read(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
         "more": next.is_some(),
         "text": e.text,
     });
-    if let Some(n) = &next {
-        data["next"] = n.clone();
+    if let Some(position) = position {
+        data["next"] = position;
     }
     Ok(Output {
         text,

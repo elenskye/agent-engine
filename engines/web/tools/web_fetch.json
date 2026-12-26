@@ -7,6 +7,7 @@
   "params": {
     "type": "object",
     "properties": {
+      "stamp": {"type": "string", "description": "照抄 next 的内容标记"},
       "url": {
         "type": "string",
         "description": "要读的完整 http(s) 网址；和 urls 二选一"
@@ -159,6 +160,7 @@
     "required": ["via"]
   },
   "errors": [
+    {"kind": "stale_cursor", "message": "续取位置已失效。", "hint": "去掉续取参数，从头读取。", "retry": true},
     {
       "kind": "bad_url",
       "message": "这不是一个能读的 http(s) 网址。",

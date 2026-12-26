@@ -285,3 +285,7 @@
 ## 11. 工具清单
 
 全部按需。`ppt_create` 的 `objects` 和 `ppt_object` 的 `object` 结构一字不差（测试守着）。必填和互斥这类 Schema 管不住的由引擎检查（`edit/revise.rs`、`change.rs`、`chart.rs`、`object.rs`），报 `bad_args`，写明第几条、缺什么、该用什么；种类判断只用于新建，改时照原元素。
+
+## 续取
+
+读回按节给游标，顶层 next 取其中一节。页图与总览各有进度，优先交页图的续取参数。 续取约定见 `../../../core/docs/design.md`。

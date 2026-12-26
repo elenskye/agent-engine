@@ -7,6 +7,7 @@ pub mod cancel;
 #[cfg(feature = "clean")]
 pub mod clean;
 pub mod command;
+pub mod cursor;
 #[cfg(feature = "encoding")]
 pub mod encoding;
 pub mod find;

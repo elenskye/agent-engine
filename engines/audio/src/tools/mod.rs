@@ -116,6 +116,9 @@ pub fn call(name: &str, args: &Value, ctx: &Ctx<'_>) -> Result<Output, ToolError
 }
 
 fn error(e: Error) -> ToolError {
+    if matches!(e, Error::StaleCursor) {
+        return engine_core::cursor::stale();
+    }
     ToolError::new(e.kind(), e.to_string(), e.hint(), e.retry())
 }
 

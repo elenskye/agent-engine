@@ -30,6 +30,7 @@ pub(super) fn run(
     let file = args["file"].as_str().unwrap_or_default();
     let input = Input::get(limits, file, ctx)?;
     let (doc, converted) = input.open(limits, file, ctx)?;
+    let stamp = engine_core::cursor::Stamp::new(args, doc.fingerprint_source().as_bytes())?;
     let total = doc.deck().pages.len();
     let wanted = crate::read::Scope {
         pages: args["pages"].as_str().map(str::to_owned),
@@ -246,7 +247,7 @@ pub(super) fn run(
         _ => "引擎自己体检",
     };
     let hidden_pages: Vec<_> = wanted.iter().copied().filter(|&p| hidden(p)).collect();
-    let text = format!(
+    let mut text = format!(
         "一共 {total} 页，这次看第 {} 页，{method}{}。{}\n{body}",
         spec(&wanted, 0),
         if via == "none" {
@@ -263,16 +264,32 @@ pub(super) fn run(
         }
     );
     let mut data = json!({"pages_total":total,"images":images,"checks":checks,"via":via,"cached":cached,"warnings":warnings});
-    if let Some(next) = next_pages {
-        data["next_pages"] = json!(next);
+    // 页图和总览的限额不同，分别续取。
+    let next = next_pages
+        .as_ref()
+        .map(|pages| (pages, "images"))
+        .or_else(|| next_overview.as_ref().map(|pages| (pages, "overview")))
+        .map(|(pages, mode)| stamp.bind(json!({"pages":pages,"show":[mode]})));
+    if let Some(n) = &next {
+        let _ = write!(text, "\n接着看：ppt_pages 加参数 {n}");
+        if next_pages.is_some()
+            && let Some(pages) = &next_overview
+        {
+            let overview = stamp.bind(json!({"pages":pages,"show":["overview"]}));
+            let _ = write!(text, "\n单独续取总览：ppt_pages 加参数 {overview}");
+        }
     }
-    if let Some(next) = next_overview {
-        data["next_overview"] = json!(next);
+    if let Some(pages) = next_pages {
+        data["next_pages"] = json!(pages);
+    }
+    if let Some(pages) = next_overview {
+        data["next_overview"] = json!(pages);
     }
     Ok(Output {
         text,
         data,
         attachments,
+        next,
         ..Default::default()
     })
 }

@@ -210,3 +210,7 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
   - 真 Word 原样另存会改写、画面不变的归成一样（拿真实论文另存验过）：没写时间的批注和补成 `1900-01-01` 的；批注起点在段内开头和段间；没写页眉的节和只有一个页眉样式空段的；嵌入对象只纳入预览图和对象种类（OLE 文件每次另存都重写）；SVG 忽略 PNG 预览。
   - Word 另存会抖动的连续量（图片显示尺寸和裁切、表格列宽）不进指纹，清单里带容差比。只拖了这些时指纹不变、`same_content` 为 false。
 - **核对**：样本 `src/samples/readback.rs`；真实副本用 `real_readback`；本机 Word 用 `word_resave_reads_back_the_same`、`word_edits_read_back`、`word_toggle_matches_engine`。
+
+## 续取
+
+对比与读回保留 after.files 的双文件绑定值。读回顶层 next 取第一条，data.next 仍列全部节。 续取约定见 `../../../core/docs/design.md`。

@@ -480,6 +480,7 @@ fn pagination_and_stale_cursor() {
         assert_eq!(first.data["counts"]["text"], count);
         let cursor = first.data["next"]["text"].clone();
         assert!(cursor.is_string());
+        assert_eq!(first.next.as_ref().unwrap()["after"], cursor);
         let mut seen = first.data["sections"]["text"].as_array().unwrap().clone();
         let mut next = cursor.clone();
         while next.is_string() {

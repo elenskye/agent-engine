@@ -22,7 +22,9 @@ pub(super) fn word_math(
     };
     let from = usize_arg(args, "from", 1).max(1);
     let max = usize_arg(args, "max", 200).clamp(1, 2000);
-    let (doc, _) = open_docx(args, ctx, "读")?;
+    let bytes = ctx.files.read(args["file"].as_str().unwrap_or_default())?;
+    let stamp = engine_core::cursor::Stamp::new(args, &bytes)?;
+    let doc = super::parse_docx(&bytes, args, ctx, "读")?;
     let all = math::list(&doc).map_err(tool_error)?;
     ctx.cancel.check()?;
     let picked: Vec<&math::Formula> = all
@@ -78,9 +80,11 @@ pub(super) fn word_math(
             picked[total - 1].index
         );
     }
-    let next = (rest.len() > shown.len())
-        .then(|| shown.last().map(|f| json!({ "from": f.index + 1 })))
-        .flatten();
+    let position = shown
+        .last()
+        .filter(|_| rest.len() > shown.len())
+        .map(|f| f.index + 1);
+    let next = position.map(|from| stamp.bind(json!({"from":from})));
     if let Some(n) = &next {
         let _ = write!(text, "\n\n没列完。接着列：word_math 加参数 {n}");
     }
@@ -88,8 +92,8 @@ pub(super) fn word_math(
         let _ = write!(text, "\n\n{DATA_NOTE}");
     }
     let mut data = json!({ "total": total, "items": shown });
-    if let Some(n) = &next {
-        data["next"] = n.clone();
+    if let Some(position) = position {
+        data["next"] = json!({"from":position});
     }
     Ok(Output {
         text,

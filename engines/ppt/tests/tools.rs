@@ -87,6 +87,17 @@ fn manifest_and_examples() {
         let result = toolkit.call("ppt_read", &args, &host.ctx(&cancel)).unwrap();
         stitched.push_str(&body(&result.text));
         if let Some(next) = result.next {
+            let mut changed = args.clone();
+            changed["after"] = next["after"].clone();
+            changed["file"] = json!("samples/out/report.pptx");
+            changed["pages"] = json!("1");
+            assert_eq!(
+                toolkit
+                    .call("ppt_read", &changed, &host.ctx(&cancel))
+                    .unwrap_err()
+                    .message,
+                "续取位置已失效。"
+            );
             args["after"] = next["after"].clone();
         } else {
             break;
