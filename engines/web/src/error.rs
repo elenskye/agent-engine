@@ -39,6 +39,12 @@ pub enum Error {
     TooLarge,
     /// 原件超过大小上限，无法作为附件交回。
     FileTooLarge,
+    /// 回复头说原件超过大小上限（`bytes`、`limit` 是字节数），没有下载。
+    OriginalTooLarge {
+        what: Binary,
+        bytes: u64,
+        limit: u64,
+    },
     /// 连不上。
     Network,
     /// 超时。
@@ -59,6 +65,8 @@ pub enum Error {
     RateLimited,
     /// 服务出错。
     Service,
+    /// 服务收了请求、回了 200，内容却残缺读不出来：多半已经收费，照报价估着记账。
+    BadReply,
     /// 已停止。
     Cancelled,
     /// 模型要取的网址没在对话里出现过（App 给了 `SeenUrls` 时，工具层交）。
@@ -108,7 +116,7 @@ impl Error {
             Self::BotCheck { .. } => "bot_check",
             Self::NoHeading => "no_heading",
             Self::TooLarge => "too_large",
-            Self::FileTooLarge => "file_too_large",
+            Self::FileTooLarge | Self::OriginalTooLarge { .. } => "file_too_large",
             Self::Network => "network",
             Self::Timeout => "timeout",
             Self::Auth => "auth",
@@ -116,7 +124,7 @@ impl Error {
             Self::UnsupportedSite => "unsupported_site",
             Self::Quota | Self::OpenAlexDailyBudget => "quota",
             Self::RateLimited => "rate_limited",
-            Self::Service => "service",
+            Self::Service | Self::BadReply => "service",
             Self::Cancelled => "cancelled",
             Self::NotSeen { .. } => "url_not_seen",
             Self::Blocked { .. } => "url_blocked",
@@ -159,6 +167,13 @@ impl fmt::Display for Error {
             Self::NoHeading => f.write_str("网页里没有这个小标题。"),
             Self::TooLarge => f.write_str("网页太大，只收了前面一部分。"),
             Self::FileTooLarge => f.write_str("文件超过大小上限。"),
+            Self::OriginalTooLarge { what, bytes, limit } => write!(
+                f,
+                "这份文件（{}）有 {}，超过 {} 的上限，没有下载。",
+                what.label(),
+                size(*bytes),
+                size(*limit)
+            ),
             Self::Network => f.write_str("连不上这个网站。"),
             Self::Timeout => f.write_str("读网页超时了。"),
             Self::Auth => f.write_str("搜索服务的密钥不对、没给或没有权限。"),
@@ -169,6 +184,7 @@ impl fmt::Display for Error {
             Self::OpenAlexDailyBudget => f.write_str("今天 OpenAlex 的 $1 用完了，UTC 零点重置。"),
             Self::RateLimited => f.write_str("搜索服务限流了，等一会儿再试。"),
             Self::Service => f.write_str("搜索服务出错了。"),
+            Self::BadReply => f.write_str("服务回的内容残缺，读不出来。"),
             Self::Cancelled => f.write_str("已停止。"),
             Self::NotSeen { url } => {
                 write!(f, "这个网址没在对话里出现过，没有去取（{url}）。")
@@ -201,6 +217,15 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// 字节数写成给人看的：「2.1 MB」「12 KB」。
+pub(crate) fn size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0)
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
 
 /// 不是网页的东西是什么。App 拿它决定交给哪个引擎（PDF 给 engine-pdf，Word 给 engine-word……）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -282,6 +307,19 @@ mod tests {
             "这个网址跳到了别的网站（https://example.org/a），没跟过去。"
         );
         assert_eq!(
+            Error::OriginalTooLarge {
+                what: Binary::Archive,
+                bytes: 734_003_200,
+                limit: 10 << 20,
+            }
+            .to_string(),
+            "这份文件（压缩包）有 700.0 MB，超过 10.0 MB 的上限，没有下载。"
+        );
+        assert_eq!(
+            (size(2_202_009).as_str(), size(10).as_str()),
+            ("2.1 MB", "1 KB")
+        );
+        assert_eq!(
             Error::HttpStatus { status: 404 }.to_string(),
             "网站回了 HTTP 404。"
         );
@@ -309,6 +347,15 @@ mod tests {
             (Error::BotCheck { by: "unknown" }, "bot_check"),
             (Error::NoHeading, "no_heading"),
             (Error::TooLarge, "too_large"),
+            (Error::FileTooLarge, "file_too_large"),
+            (
+                Error::OriginalTooLarge {
+                    what: Binary::Pdf,
+                    bytes: 3 << 20,
+                    limit: 1 << 20,
+                },
+                "file_too_large",
+            ),
             (Error::Network, "network"),
             (Error::Timeout, "timeout"),
             (Error::Auth, "auth"),
@@ -317,6 +364,7 @@ mod tests {
             (Error::Quota, "quota"),
             (Error::RateLimited, "rate_limited"),
             (Error::Service, "service"),
+            (Error::BadReply, "service"),
             (Error::Cancelled, "cancelled"),
             (
                 Error::RenderFailed {

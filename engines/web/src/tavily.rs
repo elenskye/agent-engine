@@ -5,7 +5,7 @@
 //!   由调用方按报价记、标「估算」。
 //! - 本地报价（[`quote`]）按最坏情况算，不联网。
 //! - 出错按状态码分（[`Error`]）：401 → `Auth`；403 → 搜索、取页是 `Auth`，爬站、地图是 `UnsupportedSite`；
-//!   400、422 → `BadRequest`；432、433 → `Quota`；429、434 → `RateLimited`；5xx → `Service`。
+//!   400、422 → `BadRequest`；432、433 → `Quota`；429、434 → `RateLimited`；5xx → `Service`；200 但内容残缺 → `BadReply`（多半收了费）。
 //!   429、434 和 5xx 按 `Retry-After` 等了再试，最多 3 次，等的时候可以取消。服务原文不交出去（可能带密钥、看不懂）。
 
 use crate::Error;
@@ -308,7 +308,7 @@ impl<'a> Client<'a> {
             match resp.status {
                 200 => {
                     let v: Value =
-                        serde_json::from_slice(&resp.body).map_err(|_| Error::Service)?;
+                        serde_json::from_slice(&resp.body).map_err(|_| Error::BadReply)?;
                     let credits = v.pointer("/usage/credits").and_then(Value::as_f64);
                     let request_id = text(&v["request_id"]);
                     return Ok((v, credits, request_id));

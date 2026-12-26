@@ -31,14 +31,20 @@ pub(crate) fn search(
     if let Some(objective) = search.objective {
         body["objective"] = json!(objective);
     }
-    let response = client.post(
-        "/v1/search",
-        ("x-api-key", client.key.into()),
-        body,
-        cancel,
-        |_, _| None,
-        true,
-    )?;
+    let response = client
+        .post(
+            "/v1/search",
+            ("x-api-key", client.key.into()),
+            body,
+            cancel,
+            |_, _| None,
+            true,
+        )
+        .inspect_err(|e| {
+            if *e == Error::BadReply {
+                on_usage(None);
+            }
+        })?;
     on_usage(response.get("usage"));
     let hits = items(&response["results"])?
         .filter_map(|r| {
@@ -81,14 +87,20 @@ pub(crate) fn extract(
     cancel: &Cancel,
     mut record: impl FnMut(f64, bool),
 ) -> Result<Extract, Error> {
-    let response = client.post(
-        "/v1/extract",
-        ("x-api-key", client.key.into()),
-        json!({"urls": urls, "advanced_settings": {"full_content": true}}),
-        cancel,
-        |_, _| None,
-        true,
-    )?;
+    let response = client
+        .post(
+            "/v1/extract",
+            ("x-api-key", client.key.into()),
+            json!({"urls": urls, "advanced_settings": {"full_content": true}}),
+            cancel,
+            |_, _| None,
+            true,
+        )
+        .inspect_err(|e| {
+            if *e == Error::BadReply {
+                record(urls.len() as f64, true);
+            }
+        })?;
     let units: Option<f64> = response["usage"].as_array().and_then(|usage| {
         usage
             .iter()

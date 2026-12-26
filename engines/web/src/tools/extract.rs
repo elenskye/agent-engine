@@ -808,7 +808,7 @@ pub(super) fn web_find(
         if got.truncated {
             notes.push(format!(
                 "网页超过 {}，只在前面那部分里找。",
-                super::fetch::size(web.fetch.max_bytes.min(crate::LIMITS.max_bytes) as usize)
+                crate::error::size(web.fetch.max_bytes.min(crate::LIMITS.max_bytes))
             ));
         }
         if let Some(at) = got.cached_at {

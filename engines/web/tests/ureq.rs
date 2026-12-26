@@ -2,7 +2,7 @@
 
 use engine_web::engine_core::Cancel;
 use engine_web::transport::{Request, Transport};
-use engine_web::{Error, FetchOptions, Ureq, fetch};
+use engine_web::{Binary, Error, FetchOptions, Ureq, fetch};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -20,23 +20,27 @@ const GZIP: &[u8] = &[
 struct Server {
     addr: SocketAddr,
     hits: Arc<AtomicUsize>,
+    /// `/huge.pdf` 的正文实际送出去多少字节。
+    sent: Arc<AtomicUsize>,
 }
 
 fn serve() -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let hits = Arc::new(AtomicUsize::new(0));
-    let counter = hits.clone();
+    let sent = Arc::new(AtomicUsize::new(0));
+    let (counter, bytes) = (hits.clone(), sent.clone());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             counter.fetch_add(1, Ordering::SeqCst);
-            std::thread::spawn(move || answer(stream));
+            let bytes = bytes.clone();
+            std::thread::spawn(move || answer(stream, &bytes));
         }
     });
-    Server { addr, hits }
+    Server { addr, hits, sent }
 }
 
-fn answer(mut stream: TcpStream) {
+fn answer(mut stream: TcpStream, sent: &AtomicUsize) {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -47,6 +51,15 @@ fn answer(mut stream: TcpStream) {
     }
     let head = String::from_utf8_lossy(&head).to_string();
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+    if path == "/huge.pdf" {
+        // 说有 500 MB，一直送到对方断开
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: 524288000\r\n\r\n%PDF-1.7\n";
+        let _ = stream.write_all(head.as_bytes());
+        while stream.write_all(&[b' '; 16 * 1024]).is_ok() {
+            sent.fetch_add(16 * 1024, Ordering::SeqCst);
+        }
+        return;
+    }
     let (status, headers, body): (&str, Vec<String>, Vec<u8>) = match path.as_str() {
         "/hello" => (
             "200 OK",
@@ -58,6 +71,14 @@ fn answer(mut stream: TcpStream) {
             "200 OK",
             vec![
                 "Content-Type: text/plain; charset=utf-8".into(),
+                "Content-Encoding: gzip".into(),
+            ],
+            GZIP.to_vec(),
+        ),
+        "/gz.pdf" => (
+            "200 OK",
+            vec![
+                "Content-Type: application/pdf".into(),
                 "Content-Encoding: gzip".into(),
             ],
             GZIP.to_vec(),
@@ -149,6 +170,38 @@ fn ureq_cuts_big_bodies_and_times_out() {
     assert_eq!(
         fetch(&format!("{base}/slow"), &quick, &Ureq, &Cancel::new()).unwrap_err(),
         Error::Timeout
+    );
+}
+
+#[test]
+fn ureq_does_not_download_originals_declared_over_the_limit() {
+    let s = serve();
+    let base = format!("http://{}", s.addr);
+    let get = |path: &str, max_bytes| {
+        let opts = FetchOptions {
+            max_bytes,
+            ..local()
+        };
+        fetch(&format!("{base}{path}"), &opts, &Ureq, &Cancel::new())
+    };
+    assert_eq!(
+        get("/huge.pdf", 40 * 1024 * 1024).unwrap_err(),
+        Error::OriginalTooLarge {
+            what: Binary::Pdf,
+            bytes: 500 * 1024 * 1024,
+            limit: 40 * 1024 * 1024,
+        }
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    // 只有系统缓冲区里的那点，远不到 40 MB
+    let sent = s.sent.load(Ordering::SeqCst);
+    assert!(sent < 8 * 1024 * 1024, "送出了 {sent} 字节");
+    // 压缩传输：头里是压缩后的 65 字节，解开只有 42 字节，没超
+    let gz = get("/gz.pdf", 50).unwrap();
+    assert_eq!((gz.bytes.len(), gz.truncated), (42, false));
+    assert!(
+        get("/gz.pdf", 10).unwrap().truncated,
+        "解开以后照旧边读边数"
     );
 }
 

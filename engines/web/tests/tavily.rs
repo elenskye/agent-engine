@@ -230,7 +230,7 @@ fn errors_by_status() {
         Client::new("k", &fake)
             .search(&search, &cancel)
             .unwrap_err(),
-        Error::Service
+        Error::BadReply
     );
     // 没有密钥：一个请求都不发
     let fake = Fake::new();

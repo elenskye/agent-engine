@@ -6,13 +6,7 @@ use crate::{Binary, Kind};
 ///
 /// `content_type`、`url`（看扩展名）只在内容看不出来时参考。空字节当作空的纯文本。
 pub fn sniff(bytes: &[u8], content_type: Option<&str>, url: &str) -> Result<Kind, Binary> {
-    let ct = content_type
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
+    let ct = media_type(content_type);
     let ext = ext_of(url);
     if let Some(binary) = magic(bytes) {
         return Err(binary);
@@ -85,6 +79,17 @@ pub fn sniff(bytes: &[u8], content_type: Option<&str>, url: &str) -> Result<Kind
         return Ok(Kind::Xml);
     }
     Ok(Kind::Text)
+}
+
+/// `Content-Type` 去掉参数，小写。
+fn media_type(content_type: Option<&str>) -> String {
+    content_type
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
 }
 
 /// PDF 的文件头：在开头，或者前 1 KB 里、前面只有空白或二进制的垃圾字节（阅读器也这样容忍）。
@@ -192,6 +197,10 @@ fn binary_type(ct: &str) -> Option<Binary> {
         "application/zip"
         | "application/gzip"
         | "application/x-gzip"
+        | "application/x-zip-compressed"
+        | "application/x-tar"
+        | "application/x-bzip2"
+        | "application/x-xz"
         | "application/x-7z-compressed"
         | "application/vnd.rar" => Binary::Archive,
         "application/epub+zip" => Binary::Epub,
@@ -212,14 +221,60 @@ fn binary_type(ct: &str) -> Option<Binary> {
 
 /// 看不出来的二进制：参考 Content-Type 和扩展名。
 fn by_type(ct: &str, ext: &str) -> Option<Binary> {
-    binary_type(ct).or(match ext {
-        "pdf" => Some(Binary::Pdf),
-        "doc" | "docx" => Some(Binary::Word),
-        "xls" | "xlsx" => Some(Binary::Excel),
-        "ppt" | "pptx" => Some(Binary::PowerPoint),
-        "zip" | "gz" | "tgz" | "7z" | "rar" => Some(Binary::Archive),
-        _ => None,
+    binary_type(ct).or_else(|| by_extension(ext))
+}
+
+fn by_extension(ext: &str) -> Option<Binary> {
+    Some(match ext {
+        "pdf" => Binary::Pdf,
+        "doc" | "docx" => Binary::Word,
+        "xls" | "xlsx" => Binary::Excel,
+        "ppt" | "pptx" => Binary::PowerPoint,
+        "epub" => Binary::Epub,
+        "zip" | "gz" | "tgz" | "7z" | "rar" | "tar" | "bz2" | "xz" | "zst" => Binary::Archive,
+        "mp3" | "m4a" | "wav" | "flac" => Binary::Audio,
+        "mp4" | "mov" | "mkv" | "webm" | "avi" => Binary::Video,
+        "dmg" | "iso" | "exe" | "msi" | "pkg" | "deb" | "rpm" | "apk" | "parquet" => Binary::Other,
+        _ => return None,
     })
+}
+
+/// 还没读正文时，照回复头和网址看是不是原件（决定超过上限的要不要下）：说是文字的不算；
+/// 类型没写、写得含糊（`application/octet-stream` 这类）时看 `Content-Disposition` 里的文件名和网址的扩展名。
+/// 拿不准交 `None`。
+pub(crate) fn declared_binary(
+    content_type: Option<&str>,
+    url: &str,
+    disposition: Option<&str>,
+) -> Option<Binary> {
+    let ct = media_type(content_type);
+    let text = [
+        "text/",
+        "html",
+        "xml",
+        "json",
+        "markdown",
+        "javascript",
+        "yaml",
+    ];
+    if text.iter().any(|t| ct.contains(t)) {
+        // Office 文件、SVG 的类型名里也有 xml
+        return binary_type(&ct);
+    }
+    binary_type(&ct)
+        .or_else(|| by_extension(&file_ext(disposition?)?))
+        .or_else(|| by_extension(&ext_of(url)))
+}
+
+/// `Content-Disposition` 里文件名的扩展名（`filename*=` 编码过的也认：扩展名是 ASCII）。
+fn file_ext(disposition: &str) -> Option<String> {
+    let name = disposition
+        .split(';')
+        .filter_map(|part| part.split_once('='))
+        .find(|(key, _)| key.trim().to_ascii_lowercase().starts_with("filename"))?
+        .1;
+    let ext = name.trim().trim_matches('"').rsplit_once('.')?.1;
+    Some(ext.to_ascii_lowercase())
 }
 
 /// 开头一段转成小写文字（UTF-16 的先解码）。
@@ -302,6 +357,78 @@ mod tests {
             sniff(b"plain words", Some("application/octet-stream"), ""),
             Ok(Kind::Text)
         );
+    }
+
+    #[test]
+    fn headers_alone_tell_originals_from_text() {
+        let zip = "https://x.example/data.zip";
+        for (ct, url, disposition, expected) in [
+            (
+                Some("application/pdf; qs=0.1"),
+                "https://x.example/pdf/1",
+                None,
+                Some(Binary::Pdf),
+            ),
+            (
+                Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                "",
+                None,
+                Some(Binary::Word),
+            ),
+            (
+                Some("application/octet-stream"),
+                zip,
+                None,
+                Some(Binary::Archive),
+            ),
+            (
+                None,
+                "https://x.example/a.iso?mirror=2",
+                None,
+                Some(Binary::Other),
+            ),
+            (
+                Some("application/octet-stream"),
+                "https://x.example/download?id=3",
+                Some("attachment; filename=\"调查数据.XLSX\"; size=9"),
+                Some(Binary::Excel),
+            ),
+            (
+                Some("binary/octet-stream"),
+                "https://x.example/download",
+                Some("attachment; filename*=UTF-8''%E6%95%B0%E6%8D%AE.tar.gz"),
+                Some(Binary::Archive),
+            ),
+            // 说是文字的信它：看 PDF 的网页也常以 .pdf 结尾
+            (
+                Some("text/html"),
+                "https://x.example/viewer/a.pdf",
+                None,
+                None,
+            ),
+            (Some("text/csv"), zip, None, None),
+            (Some("application/json"), "", None, None),
+            // 说不清的
+            (
+                Some("application/octet-stream"),
+                "https://x.example/blob",
+                None,
+                None,
+            ),
+            (
+                Some("application/octet-stream"),
+                "https://x.example/blob",
+                Some("attachment"),
+                None,
+            ),
+            (None, "https://x.example/", None, None),
+        ] {
+            assert_eq!(
+                declared_binary(ct, url, disposition),
+                expected,
+                "{ct:?} {url}"
+            );
+        }
     }
 
     #[test]

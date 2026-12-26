@@ -958,3 +958,82 @@ fn two_searches_switching_at_once_cannot_both_pass_the_day_limit() {
     let second = nested.2.lock().unwrap().take().unwrap();
     assert!(second.contains("改用千帆需先确认费用"), "{second}");
 }
+
+#[test]
+fn unreadable_replies_are_billed_as_estimates_by_every_service() {
+    // 200、内容断在半路：服务多半收了费，照报价估着记；换过一家的两笔都报
+    let cut = || {
+        Response::with(
+            200,
+            "application/json",
+            r#"{"results":[{"url":"https://news.ex"#,
+        )
+    };
+    let good = json!({"request_id": "qf-1", "references": [{"url": "https://news.example.com/a", "title": "甲"}]});
+    for (query, source, qianfan, expected, ok) in [
+        ("metro", "auto", None, &[("parallel", 0.001)][..], false),
+        (
+            "轨道交通",
+            "deepseek",
+            None,
+            &[("deepseek", 0.00075)],
+            false,
+        ),
+        ("轨道交通", "qianfan", None, &[("qianfan", 0.005)], false),
+        (
+            "轨道交通",
+            "auto",
+            None,
+            &[("deepseek", 0.00075), ("qianfan", 0.005)],
+            false,
+        ),
+        (
+            "轨道交通",
+            "auto",
+            Some(good),
+            &[("deepseek", 0.00075), ("qianfan", 0.005)],
+            true,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new()
+            .reply(Method::Post, PARALLEL, cut())
+            .reply(Method::Post, DEEPSEEK, cut())
+            .reply(Method::Post, QIANFAN, qianfan.map_or_else(cut, reply));
+        let web = Web {
+            ledger: Ledger::At(dir.path().to_owned()),
+            ..Web::new(Arc::new(Billable(fake)))
+        };
+        let host = LocalHost::default();
+        let cancel = Cancel::new();
+        let ctx = Ctx {
+            keys: &ALL,
+            ..host.ctx(&cancel)
+        };
+        let result = toolkit_with(web.clone()).call(
+            "web_search",
+            &json!({"query": query, "source": source}),
+            &ctx,
+        );
+        assert_eq!(result.is_ok(), ok, "{query} {source}");
+        let mut used: Vec<_> = match result {
+            Ok(out) => out.usage.into_iter().chain(out.extra_usage).collect(),
+            Err(e) => {
+                assert_eq!(e.kind, "service");
+                e.usage
+                    .map(|u| *u)
+                    .into_iter()
+                    .chain(e.extra_usage)
+                    .collect()
+            }
+        };
+        used.sort_by(|a, b| a.service.cmp(&b.service));
+        let used: Vec<_> = used.iter().map(|u| (&*u.service, u.usd)).collect();
+        assert_eq!(used, expected, "{query} {source}");
+        for (service, usd) in expected {
+            let entries = web.book_for(service).entries(UNIX_EPOCH);
+            assert_eq!(entries.len(), 1, "{service}");
+            assert_eq!((entries[0].usd, entries[0].estimated), (*usd, true));
+        }
+    }
+}

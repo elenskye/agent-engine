@@ -5,7 +5,8 @@
 //!   检查过的地址钉住再连（`Request::pinned`）。App 可以放开（`allow_private`）。
 //! - 自己跟跳转，每一跳重新查；默认只跟同一个网站（同一可注册域名，`http` → `https` 可以），跳到别的网站交回新网址；
 //!   App 放开时，跳到别的网站不带 App 给的 Cookie 和 Authorization。
-//! - 超时、大小上限 App 可以改，但不超过引擎的上限（[`LIMITS`]）。超了大小按收到的处理，标 `truncated`。
+//! - 超时、大小上限 App 可以改，但不超过引擎的上限（[`LIMITS`]）。超了大小按收到的处理，标 `truncated`；
+//!   回复头就说超了、类型又是原件（PDF、压缩包……）的不下载，交 [`Error::OriginalTooLarge`]。
 //! - App 给了缓存（[`PageCache`]）就先查它，命中不联网；`fresh` 绕过（`docs/design.md` §8）。
 //! - 网址的规矩（`docs/design.md` §3）：App 的允许 / 禁止名单（[`UrlRules`]）每一跳都查；模型发起的
 //!   （[`Origin::Model`]）先看网站的 robots.txt；同一网站按可注册域名算（公共后缀表）；跳转里网站设的 cookie 只在这一次抓取里带。
@@ -16,7 +17,8 @@ use crate::cookies::Jar;
 use crate::pacer::HostPacer;
 use crate::render::{RenderMode, Renderer};
 use crate::robots::{Source, Verdict};
-use crate::transport::{Request, Transport};
+use crate::sniff::declared_binary;
+use crate::transport::{Request, Response, Transport};
 use engine_core::Cancel;
 use engine_core::call::Zeroizing;
 use std::fmt;
@@ -236,7 +238,7 @@ pub struct Fetched {
 }
 
 /// 抓一个网址：自己跟跳转，每一跳查网址和地址。2xx 交回字节；别的状态码交 [`Error::HttpStatus`]。
-/// 给了缓存就先查（命中时 `cached_at` 有值），抓到的存进去。
+/// 回复头说是超过上限的原件交 [`Error::OriginalTooLarge`]，不下载。给了缓存就先查（命中时 `cached_at` 有值），抓到的存进去。
 pub fn fetch(
     url: &str,
     opts: &FetchOptions,
@@ -263,7 +265,7 @@ pub fn fetch(
             return Ok(hit);
         }
     }
-    let (got, left_site) = fetch_live(start.clone(), opts, transport, cancel)?;
+    let (got, left_site) = fetch_live(start.clone(), opts, transport, cancel, false)?;
     if let Some(cache) = cache {
         let how = How {
             checked: !opts.allow_private,
@@ -286,12 +288,30 @@ fn page_cache(opts: &FetchOptions) -> Option<&PageCache> {
     (cache.on_disk_dir().is_none() || !private).then_some(cache)
 }
 
-/// 真去抓：交回抓到的，和跳转里有没有跳到别的网站。
+/// 回复头就说这是超过上限的原件：不用下载。网页、文字类超了照旧读前面那部分，说不清类型的边读边数。
+fn too_large(head: &Response, url: &Url, limit: u64) -> Result<(), Error> {
+    let bytes = match head.declared_len() {
+        Some(n) if (200..300).contains(&head.status) && n > limit => n,
+        _ => return Ok(()),
+    };
+    let declared = declared_binary(
+        head.header_value("content-type"),
+        url.as_str(),
+        head.header_value("content-disposition"),
+    );
+    match declared {
+        Some(what) => Err(Error::OriginalTooLarge { what, bytes, limit }),
+        None => Ok(()),
+    }
+}
+
+/// 真去抓：交回抓到的，和跳转里有没有跳到别的网站。`robots`：取的是 robots.txt（再大也只读前面，不管类型）。
 fn fetch_live(
     start: Url,
     opts: &FetchOptions,
     transport: &dyn Transport,
     cancel: &Cancel,
+    robots: bool,
 ) -> Result<(Fetched, bool), Error> {
     let max_redirects = opts.max_redirects.min(LIMITS.max_redirects);
     let mut current = start;
@@ -357,7 +377,12 @@ fn fetch_live(
         if let (false, Some(extra)) = (cookie_sent, from_jar) {
             req.headers.push(("Cookie".into(), Zeroizing::new(extra)));
         }
-        let resp = transport.send(&req, cancel)?;
+        let resp = transport.send_checked(&req, cancel, &mut |head| {
+            if robots {
+                return Ok(());
+            }
+            too_large(head, &current, req.max_bytes)
+        })?;
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
             jar.take(
                 &current,
@@ -622,7 +647,7 @@ fn load_robots(
         render: RenderMode::Off,
         renderer: None,
     };
-    Ok(match fetch_live(url, &ro, transport, cancel) {
+    Ok(match fetch_live(url, &ro, transport, cancel, true) {
         Ok((got, _)) => Source::text(&got.bytes),
         Err(Error::HttpStatus { status }) if status == 429 || status >= 500 => {
             Source::Unreachable {

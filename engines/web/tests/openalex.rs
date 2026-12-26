@@ -500,6 +500,9 @@ fn pdf_rejects_oversized_and_invalid_downloads_and_checks_the_content_host() {
         truncated: true,
         ..Response::with(200, "application/pdf", fixtures::PDF)
     };
+    let declared = Response::with(200, "application/pdf", b"%PDF-1.7".to_vec())
+        .header("Content-Length", "62914560")
+        .header("X-RateLimit-Cost-USD", "0.01");
     let mut wrong_host: Value = serde_json::from_str(fixtures::WORK).unwrap();
     wrong_host["content_urls"]["pdf"] = json!("https://other.example/works/W2919115771.pdf");
     let cancel = Cancel::new();
@@ -508,11 +511,18 @@ fn pdf_rejects_oversized_and_invalid_downloads_and_checks_the_content_host() {
         keys: &KEY,
         ..host.ctx(&cancel)
     };
+    let mut sizes = 0;
     for (metadata, download, expected, requests) in [
         (oversized.clone(), oversized.clone(), "too_large", 1),
         (
             fixtures::reply(fixtures::WORK, "0"),
             oversized,
+            "file_too_large",
+            2,
+        ),
+        (
+            fixtures::reply(fixtures::WORK, "0"),
+            declared,
             "file_too_large",
             2,
         ),
@@ -543,6 +553,14 @@ fn pdf_rejects_oversized_and_invalid_downloads_and_checks_the_content_host() {
             .call("web_paper_pdf", &json!({"id": W}), &ctx)
             .unwrap_err();
         assert_eq!(err.kind, expected);
+        if err.message.contains("60.0 MB") {
+            assert_eq!(
+                err.message,
+                "这份文件（PDF）有 60.0 MB，超过 50.0 MB 的上限，没有下载。"
+            );
+            assert_eq!(err.usage.as_ref().unwrap().usd, 0.01, "已经收的费照记");
+            sizes += 1;
+        }
         assert!(!err.message.is_empty() && !err.hint.is_empty());
         let seen = fake.requests();
         assert_eq!(seen.len(), requests);
@@ -560,6 +578,7 @@ fn pdf_rejects_oversized_and_invalid_downloads_and_checks_the_content_host() {
             );
         }
     }
+    assert_eq!(sizes, 1);
 }
 
 #[test]

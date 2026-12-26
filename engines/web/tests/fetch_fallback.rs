@@ -1009,3 +1009,222 @@ fn the_second_service_is_held_while_it_runs() {
         assert_eq!(ledger.book("web", service).held(SystemTime::now()), 0.0);
     }
 }
+
+/// 429、5xx 会重试：写明马上重试，测试不等。
+fn now(status: u16) -> Response {
+    json_reply(status, "{}").header("retry-after", "0")
+}
+
+const CUT: &str = r#"{"results":[{"url":"https://www.rust-l"#;
+
+#[test]
+fn every_failure_of_a_paid_service_moves_on_and_is_billed_as_designed() {
+    let empty = json!({"results": [], "failed_results": [], "errors": [], "usage": []}).to_string();
+    // 每家：这样失败 → 请求几次、记账几笔（多少钱、是不是估算）、说明里写什么
+    let failures = |service: &str| {
+        let price = match service {
+            "tavily" => 0.008,
+            "parallel" => 0.001,
+            _ => 0.00075,
+        };
+        let empty = match service {
+            // Tavily 没说点数按报价估；另两家没取到不收费
+            "tavily" => (
+                Ok(json_reply(200, &empty)),
+                1,
+                Some((price, true)),
+                "没取到",
+            ),
+            "parallel" => (Ok(json_reply(200, &empty)), 1, None, "没取到"),
+            _ => (
+                Ok(json_reply(200, r#"{"title":"T","content":" "}"#)),
+                1,
+                None,
+                "没取到",
+            ),
+        };
+        vec![
+            (Err(Error::Timeout), 1, None, "超时"),
+            (Err(Error::Network), 1, None, "连不上"),
+            (Ok(now(401)), 1, None, "密钥"),
+            (Ok(now(400)), 1, None, "参数"),
+            (Ok(now(429)), 4, None, "限流"),
+            (Ok(now(500)), 4, None, "出错"),
+            (Ok(now(503)), 4, None, "出错"),
+            (Ok(json_reply(200, CUT)), 1, Some((price, true)), "残缺"),
+            empty,
+        ]
+    };
+    for (service, endpoint) in [
+        ("tavily", TAVILY),
+        ("parallel", PARALLEL),
+        ("deepseek", DEEPSEEK),
+    ] {
+        for (failure, requests, billed, said) in failures(service) {
+            let dir = tempfile::tempdir().unwrap();
+            let fake = match failure {
+                Ok(response) => local_misses().reply(Method::Post, endpoint, response),
+                Err(error) => local_misses().fail(Method::Post, endpoint, error),
+            };
+            // Parallel 后面还有 DeepSeek；Tavily、DeepSeek 后面只有 App
+            let (keys, next) = match service {
+                "tavily" => (TestKeys(&["tavily", "parallel", "deepseek"]), "app"),
+                "parallel" => (TestKeys(&["parallel", "deepseek"]), "deepseek"),
+                _ => (TestKeys(&["deepseek"]), "app"),
+            };
+            let fake = if next == "deepseek" {
+                fake.reply(Method::Post, DEEPSEEK, deepseek_page())
+            } else {
+                fake
+            };
+            let transport = Arc::new(Metered(fake, false));
+            let web = Web {
+                ledger: Ledger::At(dir.path().into()),
+                fallback: Some(Arc::new(AppFallback(true))),
+                ..Web::new(transport.clone())
+            };
+            let book = web.book_for(service);
+            let case = format!("{service}：{said}（{requests} 次）");
+            let out = run(web, keys, json!({"url": A, "via": "auto"})).unwrap();
+            assert_eq!(out.data["via"], next, "{case}");
+            let sent = transport.0.requests();
+            assert_eq!(
+                sent.iter().filter(|r| r.url == endpoint).count(),
+                requests,
+                "{case}"
+            );
+            let posts = |url| sent.iter().filter(|r| r.url == url).count();
+            if service == "tavily" {
+                assert_eq!((posts(PARALLEL), posts(DEEPSEEK)), (0, 0), "{case}");
+            }
+            if next == "app" {
+                let why = out.data["fallback_from"].as_str().unwrap();
+                assert!(why.starts_with("网站回了 HTTP 403。"), "{case}：{why}");
+                assert!(why.contains(said), "{case}：{why}");
+            }
+            let entries = book.entries(UNIX_EPOCH);
+            let booked: Vec<_> = entries.iter().map(|e| (e.usd, e.estimated)).collect();
+            assert_eq!(booked, Vec::from_iter(billed), "{case}");
+            // 结果里报的和账本一致
+            let reported: Vec<_> = out
+                .usage
+                .iter()
+                .chain(&out.extra_usage)
+                .filter(|u| u.service == service && u.usd > 0.0)
+                .map(|u| (u.usd, u.estimated))
+                .collect();
+            assert_eq!(reported, booked, "{case}");
+        }
+    }
+}
+
+#[test]
+fn local_outcomes_decide_whether_the_paid_chain_starts() {
+    let robots = "https://www.rust-lang.org/robots.txt";
+    let page = |status, kind: &str, body: &str| Response::with(status, kind, body.to_owned());
+    for (local, starts) in [
+        (Ok(Response::new(401)), true),
+        (Ok(Response::new(403)), true),
+        (Ok(Response::new(429)), true),
+        (Err(Error::Timeout), true),
+        (Err(Error::Network), true),
+        (
+            Ok(page(200, "text/html", "<html><body></body></html>")),
+            true,
+        ),
+        (
+            Ok(page(
+                200,
+                "text/html",
+                include_str!("fixtures/html/bot-check.html"),
+            )),
+            true,
+        ),
+        // 页面没了、网站自己坏了、网址不对、原件太大：换一家也一样
+        (Ok(Response::new(404)), false),
+        (Ok(Response::new(500)), false),
+        (Err(Error::UnknownHost), false),
+        (
+            Ok(Response::new(302).header("location", "https://other.example/")),
+            false,
+        ),
+        (
+            Ok(page(200, "application/pdf", "%PDF-1.7").header("content-length", "99999999")),
+            false,
+        ),
+        (
+            Ok(page(
+                200,
+                "text/html",
+                "<article><h1>Rust</h1><p>A language empowering everyone.</p></article>",
+            )),
+            false,
+        ),
+    ] {
+        let fake = Fake::new().reply(Method::Post, DEEPSEEK, deepseek_page());
+        let case = format!("{local:?}").chars().take(60).collect::<String>();
+        let fake = Arc::new(match local {
+            Ok(response) => fake.reply(Method::Get, A, response),
+            Err(error) => fake.fail(Method::Get, A, error),
+        });
+        let _ = run(
+            Web::new(fake.clone()),
+            TestKeys(&["deepseek"]),
+            json!({"url": A, "via": "auto"}),
+        );
+        let posted = fake.requests().iter().any(|r| r.url == DEEPSEEK);
+        assert_eq!(posted, starts, "{case}");
+    }
+    // robots.txt 明写不让的停下，暂时取不到的可以换
+    for (reply, starts) in [
+        (page(200, "text/plain", "User-agent: *\nDisallow: /"), false),
+        (Response::new(503), true),
+    ] {
+        let fake = Arc::new(Fake::new().reply(Method::Get, robots, reply).reply(
+            Method::Post,
+            DEEPSEEK,
+            deepseek_page(),
+        ));
+        let _ = run(
+            Web::new(fake.clone()),
+            TestKeys(&["deepseek"]),
+            json!({"url": A, "via": "auto"}),
+        );
+        let sent = fake.requests();
+        assert_eq!(sent.iter().any(|r| r.url == DEEPSEEK), starts);
+        assert!(sent.iter().all(|r| r.url != A), "页面本身没去取");
+    }
+}
+
+#[test]
+fn a_render_that_works_saves_the_paid_request() {
+    let shell = include_str!("fixtures/html/spa-shell.html");
+    let article = "<article><h1>Dashboard</h1><p>Rendered text that is long enough to read as an article.</p></article>";
+    for (rendered, via) in [(true, "local"), (false, "deepseek")] {
+        let fake =
+            Fake::new()
+                .page(A, "text/html", shell)
+                .reply(Method::Post, DEEPSEEK, deepseek_page());
+        let fake = Arc::new(if rendered {
+            fake.rendered(A, article)
+        } else {
+            fake.render_fails(
+                A,
+                Error::RenderFailed {
+                    why: "超时了。".into(),
+                },
+            )
+        });
+        let mut web = Web::new(fake.clone());
+        web.fetch.renderer = Some(fake.clone());
+        let out = run(
+            web,
+            TestKeys(&["deepseek"]),
+            json!({"url": A, "via": "auto"}),
+        )
+        .unwrap();
+        assert_eq!(out.data["via"], via);
+        assert_eq!(fake.renders(), [A]);
+        assert_eq!(fake.requests().iter().any(|r| r.url == DEEPSEEK), !rendered);
+    }
+}

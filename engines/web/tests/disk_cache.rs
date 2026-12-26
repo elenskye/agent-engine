@@ -3,10 +3,10 @@
 #![cfg(feature = "fake")]
 
 use engine_web::engine_core::Cancel;
-use engine_web::engine_core::call::{LocalHost, Zeroizing};
+use engine_web::engine_core::call::{Ctx, Keys, LocalHost, Zeroizing};
 use engine_web::engine_core::spend::Ledger;
 use engine_web::tools::{self, Web};
-use engine_web::transport::Method;
+use engine_web::transport::{Method, Response};
 use engine_web::{Error, Fake, FetchOptions, Origin, PageCache, fetch};
 use serde_json::{Map, json};
 use std::path::Path;
@@ -16,6 +16,14 @@ use std::time::{Duration, Instant};
 const A: &str = "https://news.example.com/a.html";
 const B: &str = "https://news.example.com/b.html";
 const C: &str = "https://news.example.com/c.html";
+
+struct TavilyKey;
+
+impl Keys for TavilyKey {
+    fn get(&self, name: &str) -> Option<Zeroizing<String>> {
+        (name == "tavily").then(|| Zeroizing::new("tavily-test".into()))
+    }
+}
 
 fn site() -> Arc<Fake> {
     let mut fake = Fake::new();
@@ -314,6 +322,35 @@ fn reading_on_in_a_new_call_does_not_refetch() {
     assert!(again.text.contains("缓存："), "{}", again.text);
     assert!(again.data["cached_at"].is_string());
     assert_eq!(hits(&fake, A), 1);
+}
+
+#[test]
+fn a_declared_oversized_original_says_how_big_and_never_goes_to_paid_services() {
+    let url = "https://papers.example.org/big.pdf";
+    let pdf = Response::with(200, "application/pdf", b"%PDF-1.7\n".to_vec())
+        .header("Content-Length", "734003200");
+    let fake = Arc::new(Fake::new().reply(Method::Get, url, pdf));
+    let toolkit = tools::toolkit_with(Web::new(fake.clone()));
+    let cancel = Cancel::new();
+    let host = LocalHost::default();
+    let ctx = Ctx {
+        keys: &TavilyKey,
+        ..host.ctx(&cancel)
+    };
+    for (tool, args) in [
+        ("web_fetch", json!({"url": url})),
+        ("web_fetch", json!({"url": url, "via": "auto"})),
+        ("web_find", json!({"url": url, "query": "x"})),
+    ] {
+        let e = toolkit.call(tool, &args, &ctx).unwrap_err();
+        assert_eq!(e.kind, "file_too_large", "{args}");
+        assert_eq!(
+            e.message,
+            "这份文件（PDF）有 700.0 MB，超过 10.0 MB 的上限，没有下载。"
+        );
+        assert!(!e.retry && e.hint.contains("浏览器里下载"));
+    }
+    assert!(fake.requests().iter().all(|r| r.method == Method::Get));
 }
 
 #[test]

@@ -136,6 +136,17 @@ impl Response {
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
+
+    /// 回复头说正文有多大（`Content-Length`）。压缩传输的不算：那是压缩后的大小，和解压后的上限比不了。
+    pub(crate) fn declared_len(&self) -> Option<u64> {
+        let encoded = self
+            .header_value("content-encoding")
+            .is_some_and(|e| !matches!(e.trim().to_ascii_lowercase().as_str(), "" | "identity"));
+        if encoded {
+            return None;
+        }
+        self.header_value("content-length")?.trim().parse().ok()
+    }
 }
 
 /// 发请求的那一层。全部同步；实现要 `Send + Sync`，App 可以在线程间共用一份。
@@ -154,6 +165,18 @@ pub trait Transport: Send + Sync {
         let response = self.send(req, cancel)?;
         on_head(&response);
         Ok(response)
+    }
+    /// 收到状态和回复头、读正文之前先问 `check`：它交回错就不读正文，照它报。默认是收完再问（结果一样，只是省不了流量）。
+    fn send_checked(
+        &self,
+        req: &Request,
+        cancel: &Cancel,
+        check: &mut dyn FnMut(&Response) -> Result<(), Error>,
+    ) -> Result<Response, Error> {
+        let mut verdict = Ok(());
+        let response = self.send_with_head(req, cancel, &mut |head| verdict = check(head));
+        verdict?;
+        response
     }
     /// 模拟的服务（不花真钱，不记账）。默认不是。
     fn simulated(&self) -> bool {
@@ -187,6 +210,18 @@ impl Transport for Ureq {
         req: &Request,
         cancel: &Cancel,
         on_head: &mut dyn FnMut(&Response),
+    ) -> Result<Response, Error> {
+        self.send_checked(req, cancel, &mut |head| {
+            on_head(head);
+            Ok(())
+        })
+    }
+
+    fn send_checked(
+        &self,
+        req: &Request,
+        cancel: &Cancel,
+        check: &mut dyn FnMut(&Response) -> Result<(), Error>,
     ) -> Result<Response, Error> {
         cancel.check().map_err(|_| Error::Cancelled)?;
         let proxy = match req
@@ -249,7 +284,7 @@ impl Transport for Ureq {
             headers,
             ..Response::new(status)
         };
-        on_head(&response);
+        check(&response)?;
         let mut reader = resp.body_mut().with_config().limit(u64::MAX).reader();
         (response.body, response.truncated) = read_capped(&mut reader, req.max_bytes, cancel)?;
         Ok(response)

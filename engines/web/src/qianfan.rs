@@ -42,8 +42,11 @@ pub(crate) fn search(
         cancel,
         |_, body| body_error(body),
         false,
-    )?;
-    on_billed();
+    );
+    if matches!(response, Ok(_) | Err(Error::BadReply)) {
+        on_billed();
+    }
+    let response = response?;
     let request_id = text(&response["request_id"]);
     let references = match &response["references"] {
         Value::Array(results) => results.as_slice(),

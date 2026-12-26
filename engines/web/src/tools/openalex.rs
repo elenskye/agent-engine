@@ -1,6 +1,7 @@
 //! 把 OpenAlex 的 Rust 接口接成四个工具，统一结果和账本。
 
-use super::{DATA_NOTE, Web, fetch::size};
+use super::{DATA_NOTE, Web};
+use crate::error::size;
 use crate::openalex::{self, Call, Client, Direction, Id, Lookup, Page, Search, Sort, Spent, Work};
 use engine_core::call::{
     Attachment, AttachmentContent, Ctx, Output, Quote, ToolError, Units, Usage,
@@ -123,6 +124,9 @@ fn recorded<T>(web: &Web, call: Call<T>) -> Result<(T, Usage), ToolError> {
                     "等 UTC 零点重置后再试。",
                     false,
                 )
+            } else if matches!(failed.error, crate::Error::OriginalTooLarge { .. }) {
+                // 多大、上限多少写在说明里，下一步照清单
+                ToolError::new(kind, failed.error.to_string(), "", false)
             } else {
                 ToolError::of(kind)
             };
@@ -273,7 +277,7 @@ pub(super) fn web_paper_pdf(
             "取到《{}》的 PDF（OpenAlex {}，{}）。用 pdf_* 工具（例如 pdf_read）读附件。\n{DATA_NOTE}",
             work.title,
             work.id,
-            size(bytes.len())
+            size(bytes.len() as u64)
         ),
         data: json!({"work": work, "filename": filename, "bytes": bytes.len()}),
         attachments: vec![Attachment {

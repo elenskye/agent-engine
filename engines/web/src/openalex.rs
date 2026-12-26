@@ -465,7 +465,11 @@ impl<'a> Client<'a> {
         spent: &mut Spent,
         cancel: &Cancel,
     ) -> Result<Option<Value>, Error> {
-        self.get(url, estimate, spent, cancel)?
+        self.get(url, estimate, spent, cancel)
+            .map_err(|e| match e {
+                Error::OriginalTooLarge { .. } => Error::TooLarge,
+                e => e,
+            })?
             .map(|body| serde_json::from_slice(&body).map_err(|_| Error::Service))
             .transpose()
     }
@@ -488,7 +492,7 @@ impl<'a> Client<'a> {
             cancel,
             || {
                 self.transport
-                    .send_with_head(&request, cancel, &mut |response| {
+                    .send_checked(&request, cancel, &mut |response| {
                         let reported = response
                             .header_value("x-ratelimit-cost-usd")
                             .and_then(|value| value.trim().parse::<f64>().ok())
@@ -498,6 +502,16 @@ impl<'a> Client<'a> {
                         } else if response.status == 200 && estimate > 0.0 {
                             spent.usd += estimate;
                             spent.estimated = true;
+                        }
+                        match response.declared_len() {
+                            Some(bytes) if response.status == 200 && bytes > request.max_bytes => {
+                                Err(Error::OriginalTooLarge {
+                                    what: crate::Binary::Pdf,
+                                    bytes,
+                                    limit: request.max_bytes,
+                                })
+                            }
+                            _ => Ok(()),
                         }
                     })
             },

@@ -147,7 +147,11 @@ pub(super) fn web_search(
             // 占到这次搜索记完账
             Ok(_hold) => match search_once(web, &request, ctx, &fallback_quote) {
                 Ok((reply, usage)) if !reply.hits.is_empty() => {
-                    return Ok(render(&request, "qianfan", reply, usage, Some(&why)));
+                    let mut out = render(&request, "qianfan", reply, usage, Some(&why));
+                    // DeepSeek 没成但收了费的也报
+                    out.extra_usage
+                        .extend(initial.err().and_then(|error| error.usage).map(|u| *u));
+                    return Ok(out);
                 }
                 Ok((reply, usage)) => {
                     fallback_usage = usage;
@@ -177,7 +181,10 @@ pub(super) fn web_search(
         )),
         Err(mut error) => {
             error.hint = format!("{} {reason}", error.hint);
-            error.usage = fallback_usage.map(Box::new);
+            match error.usage {
+                Some(_) => error.extra_usage.extend(fallback_usage),
+                None => error.usage = fallback_usage.map(Box::new),
+            }
             Err(error)
         }
     }
@@ -280,12 +287,15 @@ fn search_once(
         })
         .map_err(|error| to_error(error).with_usage(recorded_usage.clone()))?,
         "deepseek" => {
-            let (reply, charged) =
-                deepseek::search(&client, request, ctx.cancel).map_err(to_error)?;
-            if charged {
-                record(1.0, false);
+            let result = deepseek::search(&client, request, ctx.cancel);
+            match &result {
+                Ok((_, true)) => record(1.0, false),
+                Err(crate::Error::BadReply) => record(1.0, true),
+                _ => {}
             }
-            reply
+            result
+                .map_err(|error| to_error(error).with_usage(recorded_usage.clone()))?
+                .0
         }
         "qianfan" => qianfan::search(&client, request, ctx.cancel, || record(1.0, true))
             .map_err(|error| to_error(error).with_usage(recorded_usage.clone()))?,

@@ -4,7 +4,7 @@
 use engine_web::engine_core::Cancel;
 use engine_web::engine_core::call::Zeroizing;
 use engine_web::transport::{Method, Response};
-use engine_web::{Error, Fake, FetchOptions, HostPacer, fetch};
+use engine_web::{Binary, Error, Fake, FetchOptions, HostPacer, Origin, PageCache, fetch};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -285,5 +285,124 @@ fn same_site_requests_are_spaced_out() {
     assert!(
         start.elapsed() >= Duration::from_millis(140),
         "www. 算同一站"
+    );
+}
+
+#[test]
+fn originals_declared_over_the_limit_are_not_downloaded() {
+    const LIMIT: u64 = 1000;
+    let reply = |content_type: &str, len: &str, body: usize| {
+        Response::with(200, content_type, vec![b' '; body]).header("Content-Length", len)
+    };
+    let url = |path: &str| format!("https://files.example.com/{path}");
+    let fake = Fake::new()
+        .redirect(&url("go"), "/big.zip")
+        .reply(
+            Method::Get,
+            &url("big.zip"),
+            reply("application/octet-stream", "5000", 5000),
+        )
+        .reply(
+            Method::Get,
+            &url("exact.pdf"),
+            reply("application/pdf", "1000", 1000),
+        )
+        // 网页、说不清类型的：照旧读前面那部分
+        .reply(
+            Method::Get,
+            &url("long.html"),
+            reply("text/html", "5000", 5000),
+        )
+        .reply(
+            Method::Get,
+            &url("blob"),
+            reply("application/octet-stream", "5000", 5000),
+        )
+        // 没有这个头、头写小了、写得不对：边读边数
+        .page(&url("no-header.pdf"), "application/pdf", vec![b' '; 5000])
+        .reply(
+            Method::Get,
+            &url("lies.pdf"),
+            reply("application/pdf", "10", 5000),
+        )
+        .reply(
+            Method::Get,
+            &url("odd.pdf"),
+            reply("application/pdf", "很大", 10),
+        )
+        // 压缩传输的头是压缩后的大小
+        .reply(
+            Method::Get,
+            &url("packed.pdf"),
+            reply("application/pdf", "1200", 900).header("Content-Encoding", "br"),
+        )
+        // 出错页、跳转的正文大不大不管
+        .reply(
+            Method::Get,
+            &url("gone.pdf"),
+            Response {
+                status: 404,
+                ..reply("application/pdf", "5000", 10)
+            },
+        )
+        .reply(
+            Method::Get,
+            &url("robots.txt"),
+            reply("application/octet-stream", "9000000", 40)
+                .header("Content-Disposition", "attachment; filename=r.zip"),
+        );
+    let cancel = Cancel::new();
+    let opts = FetchOptions {
+        max_bytes: LIMIT,
+        cache: Some(Arc::new(PageCache::new())),
+        ..opts()
+    };
+    let too_large = Error::OriginalTooLarge {
+        what: Binary::Archive,
+        bytes: 5000,
+        limit: LIMIT,
+    };
+    for path in ["big.zip", "go", "big.zip"] {
+        assert_eq!(
+            fetch(&url(path), &opts, &fake, &cancel).unwrap_err(),
+            too_large,
+            "{path}"
+        );
+    }
+    assert!(opts.cache.as_ref().unwrap().is_empty(), "没下载的不进缓存");
+    for (path, len, truncated) in [
+        ("exact.pdf", 1000, false),
+        ("long.html", 1000, true),
+        ("blob", 1000, true),
+        ("no-header.pdf", 1000, true),
+        ("lies.pdf", 1000, true),
+        ("odd.pdf", 10, false),
+        ("packed.pdf", 900, false),
+    ] {
+        let got = fetch(&url(path), &opts, &fake, &cancel).unwrap();
+        assert_eq!((got.bytes.len(), got.truncated), (len, truncated), "{path}");
+    }
+    assert_eq!(
+        fetch(&url("gone.pdf"), &opts, &fake, &cancel).unwrap_err(),
+        Error::HttpStatus { status: 404 }
+    );
+    let bigger = FetchOptions {
+        max_bytes: 6000,
+        ..opts.clone()
+    };
+    assert_eq!(
+        fetch(&url("big.zip"), &bigger, &fake, &cancel)
+            .unwrap()
+            .bytes
+            .len(),
+        5000
+    );
+    let model = FetchOptions {
+        origin: Origin::Model,
+        ..opts
+    };
+    assert!(
+        fetch(&url("exact.pdf"), &model, &fake, &cancel).is_ok(),
+        "robots.txt 不管它说多大"
     );
 }

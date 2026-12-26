@@ -5,6 +5,7 @@ use super::extract::{
     render_line, stopped_json, wanted,
 };
 use super::{DATA_NOTE, Web, cache_line, fetch_opts, seen_check, tool_error};
+use crate::error::size;
 use crate::search_service::{Client, Page};
 use crate::tavily::{self, Depth};
 use crate::{Article, Error, Fallback, FetchOptions, Mode, check_url, fetch, sniff};
@@ -274,9 +275,6 @@ impl Got {
     }
 }
 
-/// 原件超过上限时给模型的下一步（和清单里 `file_too_large` 的一样）。
-const FILE_TOO_LARGE_HINT: &str = "说明里写了是什么文件、上限多大：把网址给用户，请用户在浏览器里下载、存到本机后交给对应的工具读（PDF 用 PDF 工具）；不要换办法分段下载。";
-
 /// 本机抓没成：错误、能不能使用后备、给人看的原因。
 struct Miss {
     error: Box<ToolError>,
@@ -340,14 +338,14 @@ fn local(
             let message = format!(
                 "这份文件（{}）超过 {} 的上限，没有交回半截。",
                 what.label(),
-                size(web.fetch.max_bytes.min(crate::LIMITS.max_bytes) as usize)
+                size(web.fetch.max_bytes.min(crate::LIMITS.max_bytes))
             );
             return Err(Miss {
                 why: message.clone(),
                 error: Box::new(ToolError::new(
                     "file_too_large",
                     message,
-                    FILE_TOO_LARGE_HINT,
+                    super::FILE_TOO_LARGE_HINT,
                     false,
                 )),
                 fallback: false,
@@ -358,7 +356,7 @@ fn local(
         let text = format!(
             "{}原件（{}）附在结果里：{}\n网址：{}",
             e.message,
-            size(got.bytes.len()),
+            size(got.bytes.len() as u64),
             e.hint,
             got.url
         );
@@ -399,7 +397,7 @@ fn local(
     if got.truncated {
         head.push(format!(
             "网页超过 {}，只读了前面一部分。",
-            size(web.fetch.max_bytes.min(crate::LIMITS.max_bytes) as usize)
+            size(web.fetch.max_bytes.min(crate::LIMITS.max_bytes))
         ));
     }
     let rendered = rendering.as_ref().map(render_line);
@@ -721,10 +719,15 @@ fn paid_pages(
                 transport: web.transport.as_ref(),
             };
             let urls: Vec<_> = urls.iter().map(|url| (*url).to_owned()).collect();
+            let quoted = paid_units(service, urls.len(), args).1;
             let reply = client
                 .extract(&urls, depth(args), ctx.cancel)
+                .inspect_err(|e| {
+                    if *e == Error::BadReply {
+                        record(quoted, true);
+                    }
+                })
                 .map_err(to_error)?;
-            let quoted = paid_units(service, urls.len(), args).1;
             record(reply.credits.unwrap_or(quoted), reply.credits.is_none());
             let pages = reply
                 .value
@@ -764,7 +767,12 @@ fn paid_pages(
                     }
                     Err(Error::Cancelled) => return Err(ToolError::of("cancelled")),
                     Err(Error::NoArticle) => replies.push(Err(none())),
-                    Err(e) => replies.push(Err(to_error(e))),
+                    Err(e) => {
+                        if e == Error::BadReply {
+                            record(1.0, true);
+                        }
+                        replies.push(Err(to_error(e)));
+                    }
                 }
             }
             return Ok(replies);
@@ -970,14 +978,6 @@ fn file_name(url: &str, kind: &str) -> String {
     }
 }
 
-pub(super) fn size(bytes: usize) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / 1024.0 / 1024.0)
-    } else {
-        format!("{} KB", bytes.div_ceil(1024))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -990,8 +990,6 @@ mod tests {
         );
         assert_eq!(file_name("https://x.example/", "pdf"), "download.pdf");
         assert_eq!(file_name("https://x.example/..", "image"), "download.image");
-        assert_eq!(size(2_202_009), "2.1 MB");
-        assert_eq!(size(10), "1 KB");
     }
 
     #[test]

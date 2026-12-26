@@ -99,7 +99,7 @@ impl Client<'_> {
                     200 => {
                         return body
                             .filter(|_| !response.truncated)
-                            .ok_or((Error::Service, false));
+                            .ok_or((Error::BadReply, false));
                     }
                     401 => (Error::Auth, false),
                     402 => (Error::Quota, false),
