@@ -136,11 +136,12 @@ pub(crate) fn wikis(text: &str, masked: &str) -> Vec<Wiki> {
                 target.push(c);
                 k += c.len_utf8();
             }
+            let embed = text[..i].ends_with('!');
+            // 嵌入的 `|300`、`|300x200` 是尺寸，不是显示的字
             let alias = (cut < inner.len())
                 .then(|| inner[cut + 1..].trim().to_string())
-                .filter(|a| !a.is_empty());
+                .filter(|a| !a.is_empty() && !(embed && crate::obsidian::is_size(a)));
             if !target.trim().is_empty() {
-                let embed = text[..i].ends_with('!');
                 out.push(Wiki {
                     range: i - usize::from(embed)..j + 2,
                     embed,
@@ -278,7 +279,7 @@ fn folds(l: &str, base: usize, out: &mut Vec<Range<usize>>) {
     }
 }
 
-/// 引用的第一行是不是提示框：`> [!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]`、`[!CAUTION]`（不分大小写，后面可以跟
+/// 引用的第一行是不是提示框：`> [!NOTE]` 这类（种类见 [`CalloutKind::parse`]，不分大小写，后面可以跟
 /// `+` / `-` 表示展开、折起）。交回种类和记号在这一行里的区间。Bear 的 `QUOTE`、`CALLOUT`。
 pub(crate) fn callout(first_line: &str) -> Option<(CalloutKind, Range<usize>)> {
     // 开头的空白和一个或几个 `>`（各自可以跟一个空格或制表符）

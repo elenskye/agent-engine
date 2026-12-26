@@ -72,6 +72,10 @@ required-features = ["samples"]
 name = "rules"
 
 [[test]]
+name = "obsidian"
+required-features = ["samples"]
+
+[[test]]
 name = "regex"
 required-features = ["samples"]
 

@@ -59,6 +59,11 @@ fn tool_error(e: Error) -> ToolError {
 
 /// 读文件、认格式、解码、切单元。参数已照清单校验、补过默认值。
 fn load(args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolError> {
+    load_bytes(args, ctx).map(|(doc, _)| doc)
+}
+
+/// 同 [`load`]，另交回原文件的字节。
+fn load_bytes(args: &Value, ctx: &Ctx<'_>) -> Result<(Document, Vec<u8>), ToolError> {
     let file = args["file"].as_str().unwrap_or_default();
     let name = file.rsplit(['/', '\\']).next().filter(|n| !n.is_empty());
     let opts = options(args, ctx);
@@ -67,7 +72,42 @@ fn load(args: &Value, ctx: &Ctx<'_>) -> Result<Document, ToolError> {
         tool_error(Error::TooLarge { limit })
     })?;
     ctx.cancel.check()?;
-    crate::from_bytes(&bytes, name, &opts).map_err(tool_error)
+    let doc = crate::from_bytes(&bytes, name, &opts).map_err(tool_error)?;
+    Ok((doc, bytes))
+}
+
+/// `txt_info` 的 `cover` 最大交回多大的封面图。
+const COVER_MAX: usize = 10 * 1024 * 1024;
+
+/// EPUB 的封面：结果里说的那一行、`data.cover`、要时的附件。
+fn cover(
+    bytes: &[u8],
+    attach: bool,
+    opts: &Options,
+) -> Result<(String, Value, Vec<Attachment>), ToolError> {
+    let Some(c) = crate::epub_cover(bytes, opts).map_err(tool_error)? else {
+        return Ok(("封面：没有".to_string(), Value::Null, vec![]));
+    };
+    let kind = c.mime.trim_start_matches("image/");
+    let kind = kind.trim_end_matches("+xml");
+    let n = c.bytes.len();
+    let mut line = format!("封面：有（{}，{}）", kind.to_uppercase(), size(n as u64));
+    let data = json!({ "path": c.path, "mime": c.mime, "bytes": n });
+    let mut attachments = vec![];
+    if attach && n > COVER_MAX {
+        line += &format!("；超过 {}，不附", size(COVER_MAX as u64));
+    } else if attach {
+        line += "，在附件里";
+        let ext = if kind == "jpeg" { "jpg" } else { kind };
+        attachments.push(Attachment {
+            filename: format!("cover.{ext}"),
+            mime_type: c.mime.into(),
+            content: AttachmentContent::Bytes(c.bytes),
+        });
+    } else {
+        line += "；要看图加 cover: true";
+    }
+    Ok((line, data, attachments))
 }
 
 fn options(args: &Value, ctx: &Ctx<'_>) -> Options {
@@ -218,7 +258,8 @@ fn link_counts(doc: &Document) -> LinkCounts {
 }
 
 fn txt_info(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Output, ToolError> {
-    let doc = load(args, ctx)?;
+    let (doc, bytes) = load_bytes(args, ctx)?;
+    let want_cover = args["cover"].as_bool().unwrap_or(false);
     let m = &doc.meta;
     let mut head = vec![format!("格式：{}", doc.format.label())];
     if let Some(e) = &m.encoding {
@@ -265,15 +306,20 @@ fn txt_info(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
         text += &format!("\n{}", about.join(" · "));
     }
     if let Some(fm) = &m.front_matter {
-        let keys: Vec<&str> = fm.fields.iter().map(|f| f.key.as_str()).collect();
+        let fields: Vec<String> = fm
+            .fields
+            .iter()
+            .take(LIST_MAX)
+            .map(|f| format!("{}: {}", f.key, short(&f.value)))
+            .collect();
         text += &format!(
             "\nfront matter（第 {}–{} 行）：{}",
             fm.first,
             fm.last,
-            if keys.is_empty() {
+            if fields.is_empty() {
                 "读不出键值，原文见 data".to_string()
             } else {
-                keys.join("、")
+                fields.join("；")
             }
         );
     }
@@ -339,7 +385,17 @@ fn txt_info(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
             text += &format!("\n提示：{w}");
         }
     }
-    let data = json!({
+    let mut attachments = vec![];
+    let mut cover_data = Value::Null;
+    if doc.format == Format::Epub {
+        let (line, data, files) = cover(&bytes, want_cover, &options(args, ctx))?;
+        text += &format!("\n{line}");
+        cover_data = data;
+        attachments = files;
+    } else if want_cover {
+        text += "\n只有 EPUB 有封面图。";
+    }
+    let mut data = json!({
         "format": format_key(doc.format),
         "encoding": m.encoding,
         "newline": m.newline,
@@ -369,9 +425,13 @@ fn txt_info(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
             "image": links.image,
         },
     });
+    if !cover_data.is_null() {
+        data["cover"] = cover_data;
+    }
     Ok(Output {
         text,
         data,
+        attachments,
         ..Output::default()
     })
 }
@@ -386,6 +446,7 @@ fn txt_outline(
     let depth = args["depth"].as_u64().unwrap_or(6) as u8;
     fn walk(
         items: &[OutlineItem],
+        keys: &dyn Fn(&Loc) -> Option<String>,
         depth: u8,
         prefix: &str,
         indent: usize,
@@ -426,7 +487,19 @@ fn txt_outline(
                 place.map(|p| format!("（{p}）")).unwrap_or_default()
             ));
             *total += 1;
-            let children = walk(&item.children, depth, &number, indent + 1, text, total);
+            let children = walk(
+                &item.children,
+                keys,
+                depth,
+                &number,
+                indent + 1,
+                text,
+                total,
+            );
+            // 标题那个单元的稳定编号（只进 data）
+            if let Some(key) = keys(&item.loc) {
+                v["key"] = json!(key);
+            }
             v["number"] = json!(number);
             v["title"] = json!(item.title);
             v["level"] = json!(item.level);
@@ -437,7 +510,11 @@ fn txt_outline(
     }
     let mut body = String::new();
     let mut total = 0;
-    let items = walk(&doc.outline, depth, "", 0, &mut body, &mut total);
+    let keys = |loc: &Loc| {
+        let unit = doc.units.iter().find(|u| u.loc == *loc);
+        unit.map(|u| u.key.clone())
+    };
+    let items = walk(&doc.outline, &keys, depth, "", 0, &mut body, &mut total);
     let text = if total == 0 {
         match doc.format {
             Format::Markdown => {
@@ -591,7 +668,7 @@ fn txt_edit(_: &(), args: &Value, ctx: &Ctx<'_>, _: Option<&Quote>) -> Result<Ou
         ToolError::new(
             "bad_args",
             "edits 的写法不对。",
-            "每处写 old、new，范围 lines、section、cues、time 最多给一种。",
+            "每处写 old、new，范围 lines、section、cues、time 最多给一种（key 可以另加）。",
             true,
         )
     })?;

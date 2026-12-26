@@ -1,6 +1,6 @@
 # engine-txt
 
-纯文本引擎（Rust 库）：读 txt（自己认 GBK、Big5、UTF-16 等编码，认出小说的章回）、Markdown（含 Pomelo 见字如面的写法）、EPUB（目录、纸书页码、注释）、字幕 srt / vtt、RTF（只在 Mac），交回带位置的文字、目录和元数据；`txt_find` 找原话或按正则找；`txt_edit` 改纯文本、Markdown、字幕里的几处字，照原编码、BOM、换行交回新文件。本机的 HTML 文件交给 engine-web。
+纯文本引擎（Rust 库）：读 txt（自己认 GBK、Big5、UTF-16 等编码，认出小说的章回）、Markdown（含 Pomelo 见字如面、Obsidian 的写法）、EPUB（目录、纸书页码、注释）、字幕 srt / vtt、RTF（只在 Mac），交回带位置的文字、目录和元数据；`txt_find` 找原话或按正则找；`txt_edit` 改纯文本、Markdown、字幕里的几处字，照原编码、BOM、换行交回新文件。本机的 HTML 文件交给 engine-web。
 
 ```rust
 use engine_txt::Options;

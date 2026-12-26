@@ -9,15 +9,17 @@ description: 读、找、改文字文件时用本机命令 `engine` 的 txt_* �
 
 | 要做什么 | 工具 | 常用参数 |
 | --- | --- | --- |
-| 先看是什么：格式、编码、大小、字数、书名作者 | `txt_info` | `file` |
+| 先看是什么：格式、编码、大小、字数、书名作者 | `txt_info` | `file`；EPUB 要封面图加 `cover: true` |
 | 目录：Markdown 标题、EPUB 目录、小说的章回 | `txt_outline` | `file` |
 | 读一段 | `txt_read` | `file` 加下面一种：`lines`（如 `"10-200"`）、`section`（标题路径或目录序号，如 `"2.1"`）、`pages`（EPUB 纸书页码）、`cues` / `time`（字幕）；`max_chars` |
 | 找一个词、一句话 | `txt_find` | `file`、`query`，可以用 `lines`、`section`、`pages`、`cues`、`time` 缩小范围；按正则找加 `regex: true` |
-| 改几处字（照原编码、换行写回） | `txt_edit` | `file`、`edits`（每处 `old`、`new`，可加 `all`、`lines` / `section` / `cues` / `time`）；先预览加 `check_only: true` |
+| 改几处字（照原编码、换行写回） | `txt_edit` | `file`、`edits`（每处 `old`、`new`，可加 `all`、`lines` / `section` / `cues` / `time`、`key`）；先预览加 `check_only: true` |
 
 ## 注意
 
 - 位置：纯文本、RTF 是行号；Markdown 和认出章回的纯文本是标题路径、本节第几段和行号；EPUB 是章、第几段和纸书页码；字幕是第几条和时间。引用时照结果里的写。
+- Markdown 的 front matter 属性 `txt_find` 找得到（位置是行号），用 `lines` 读、`txt_edit` 改。Obsidian 的写法（提示框、`%%注释%%`、块编号 `^id`、嵌入）照样读、找、改。
+- `txt_find`、`txt_read`、`txt_outline` 结果 `data` 里的 `key` 是段落编号；看得到时 `txt_edit` 能用它指哪一段。
 - 编码自己认；读出来是乱码再用 `encoding`（如 `gbk`、`big5`）强制。
 - 没读完时结果最后写着接着读的参数（`next`），照原样传。
 - 普通的小文本文件直接用你自己读文件的工具就行；大文件、EPUB、编码不是 UTF-8、要按章节或页码、要找原话时用这里。

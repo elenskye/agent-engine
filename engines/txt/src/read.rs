@@ -347,6 +347,42 @@ impl Document {
         }
     }
 
+    /// 按行的范围是不是只落在 front matter 那几行里（front matter 不是单元）。
+    pub(crate) fn within_front_matter(&self, span: Option<&Span>) -> bool {
+        matches!(
+            (&self.meta.front_matter, span),
+            (Some(f), Some(Span::Lines { first, last }))
+                if *last > f.first && *first < f.last && *last <= f.last
+        )
+    }
+
+    /// 读 front matter 的几行（`lines` 只指到它时）：原文照交。
+    fn read_front_matter(&self, span: Option<&Span>) -> Excerpt {
+        let mut out = Excerpt {
+            text: String::new(),
+            units: 0..0,
+            chars: 0,
+            next: None,
+        };
+        let (Some(f), Some(Span::Lines { first, last })) = (&self.meta.front_matter, span) else {
+            return out;
+        };
+        // 上下两行是分隔线，不在 `raw` 里
+        let lines: Vec<&str> = f.raw.split('\n').collect();
+        let from = (*first).max(f.first + 1);
+        let to = (*last).min(f.first + lines.len() as u32);
+        if from <= to {
+            let body = lines[(from - f.first - 1) as usize..(to - f.first) as usize].join("\n");
+            let loc = Loc::Lines {
+                first: from,
+                last: to,
+            };
+            out.chars = body.chars().count();
+            out.text = format!("{}\n{body}", marker(&loc, 0));
+        }
+        out
+    }
+
     /// 读一段：`span` 为空就从头读；最多 `max_chars` 字，截在单元边上（一个单元就超了的，截在行边上）。
     pub(crate) fn read_span(
         &self,
@@ -356,6 +392,9 @@ impl Document {
         let max_chars = max_chars.max(1);
         if self.format == crate::Format::Epub {
             return self.read_epub(span, max_chars);
+        }
+        if self.within_front_matter(span) {
+            return Ok(self.read_front_matter(span));
         }
         let range = match span {
             Some(s) => self.select_span(s)?,

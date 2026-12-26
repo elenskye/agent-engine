@@ -13,8 +13,8 @@ use pulldown_cmark::{Event, Options as MdOptions, Parser, Tag, TagEnd};
 
 use crate::text::line_count;
 use crate::{
-    Document, Error, Field, Format, FrontMatter, Link, LinkKind, Loc, Meta, Options, OutlineItem,
-    Unit, UnitKind, encoding, pomelo,
+    Anchor, Document, Error, Field, Format, FrontMatter, Link, LinkKind, Loc, Meta, Options,
+    OutlineItem, Unit, UnitKind, encoding, obsidian, pomelo,
 };
 
 /// pulldown-cmark 的选项（读单元、取 find 比的字都用它）。front matter 不交给它认：它把文档中间两条 `---` 之间的
@@ -46,9 +46,16 @@ pub(crate) fn read(bytes: &[u8], opts: &Options) -> Result<Document, Error> {
     let meta = Meta {
         title,
         creators: fm
-            .and_then(|f| field(f, &["author", "authors", "creator"]))
-            .into_iter()
-            .collect(),
+            .and_then(|f| find_field(f, &["author", "authors", "creator"]))
+            .map(|f| {
+                // 一行一个列出来的作者分开算；`[a, b]` 写法的照原样算一个
+                if f.items.is_empty() || f.value.starts_with('[') {
+                    vec![f.value.clone()]
+                } else {
+                    f.items.clone()
+                }
+            })
+            .unwrap_or_default(),
         language: fm.and_then(|f| field(f, &["lang", "language"])),
         date: fm.and_then(|f| field(f, &["date"])),
         encoding: Some(d.encoding),
@@ -137,6 +144,13 @@ fn parse(text: &str, opts: &Options) -> Result<Parsed, Error> {
         }
         None => text,
     };
+    // Obsidian 注释（代码、公式里的 `%%` 不算）
+    let comments = if source.contains("%%") {
+        obsidian::comments(&pomelo::mask(source, &literal_ranges(source)))
+    } else {
+        vec![]
+    };
+    let commented = |at: usize| comments.iter().any(|c| c.start < at && at < c.end);
     // 代码（行内代码、代码块）在原文里的区间：里面的 `#`、`[[` 不算
     let mut code: Vec<Range<usize>> = vec![];
     // 没关上的 Markdown 链接、图片（种类、区间、指向、显示的字）和收完的
@@ -166,6 +180,12 @@ fn parse(text: &str, opts: &Options) -> Result<Parsed, Error> {
                 }
                 if depth == 0 {
                     match &tag {
+                        // 注释里的标题不进目录、标题路径，当普通的一段
+                        Tag::Heading { .. } if commented(range.start) => {
+                            paragraph += 1;
+                            let kind = UnitKind::Paragraph;
+                            push(&mut out, text, &lines, &range, kind, &path, paragraph);
+                        }
                         Tag::Heading { level, id, .. } => {
                             heading = Some((
                                 *level as u8,
@@ -260,7 +280,8 @@ fn parse(text: &str, opts: &Options) -> Result<Parsed, Error> {
     // 标签和柚子链接照 Pomelo 认，代码和 front matter 里的不算
     code.extend(front_range);
     let masked = pomelo::mask(text, &code);
-    out.tags = pomelo::tags(&masked);
+    // 注释里的不算标签
+    out.tags = pomelo::tags(&pomelo::mask(&masked, &comments));
     let wikis = pomelo::wikis(text, &masked);
     let mut links: Vec<Link> = wikis
         .iter()
@@ -299,12 +320,77 @@ fn parse(text: &str, opts: &Options) -> Result<Parsed, Error> {
             out.units[i - 1].links.push(link);
         }
     }
+    obsidian_marks(&mut out, &comments);
     Ok(out)
 }
 
-/// 标题的字：去掉行内标记和 Bear 的记号（和 find 比的字一样），换行换成空格。
+/// 代码和公式在原文里的区间（认注释前先涂掉）。
+fn literal_ranges(source: &str) -> Vec<Range<usize>> {
+    Parser::new_ext(source, MD)
+        .into_offset_iter()
+        .filter(|(event, _)| {
+            matches!(
+                event,
+                Event::Start(Tag::CodeBlock(_))
+                    | Event::Code(_)
+                    | Event::InlineMath(_)
+                    | Event::DisplayMath(_)
+            )
+        })
+        .map(|(_, r)| r)
+        .collect()
+}
+
+/// 给单元记上注释记号（find 比的字要去掉）和块编号（`^id`，进 `ids`）。单独一行的 `^id` 算前一个单元的。
+fn obsidian_marks(out: &mut Parsed, comments: &[Range<usize>]) {
+    for m in obsidian::markers(comments) {
+        let i = out.ranges.partition_point(|r| r.start <= m.start);
+        if i > 0 && m.end <= out.ranges[i - 1].start + out.units[i - 1].text.len() {
+            let start = out.ranges[i - 1].start;
+            out.units[i - 1]
+                .comment_marks
+                .push(m.start - start..m.end - start);
+        }
+    }
+    for i in 0..out.units.len() {
+        let unit = &out.units[i];
+        if unit.kind == UnitKind::Code || !unit.text.contains('^') {
+            continue;
+        }
+        let code: Vec<Range<usize>> = literal_ranges(&unit.text);
+        let masked = pomelo::mask(&unit.text, &code);
+        let every_line = unit.kind == UnitKind::ListItem;
+        let found: Vec<Anchor> = obsidian::block_ids(&masked, every_line)
+            .into_iter()
+            .map(|(at, id)| Anchor { id: id.into(), at })
+            .collect();
+        match found.first() {
+            Some(a) if i > 0 && a.id == unit.text.trim() => {
+                let id = a.id.clone();
+                out.units[i - 1].ids.push(Anchor { id, at: 0 });
+            }
+            _ => out.units[i].ids.extend(found),
+        }
+    }
+}
+
+/// 标题的字：去掉行内标记和 Bear 的记号（和 find 比的字一样）、整段 `%%注释%%` 和末尾的块编号，换行换成空格。
 fn heading_title(raw: &str) -> String {
-    Plain::new(raw).text.replace('\n', " ").trim().to_string()
+    let masked = pomelo::mask(raw, &literal_ranges(raw));
+    let mut hidden = obsidian::comments(&masked);
+    hidden.extend(
+        obsidian::block_ids(&masked, true)
+            .into_iter()
+            .map(|(at, id)| at..at + id.len()),
+    );
+    let mut edits: Vec<_> = hidden.into_iter().map(|r| (r, String::new())).collect();
+    edits.sort_by_key(|(r, _)| r.start);
+    Plain::new(raw)
+        .edit(raw, &edits)
+        .text
+        .replace('\n', " ")
+        .trim()
+        .to_string()
 }
 
 fn block_kind(tag: &Tag) -> Option<UnitKind> {
@@ -393,21 +479,44 @@ fn front_matter(text: &str, lines: &Lines, r: &Range<usize>) -> FrontMatter {
     }
     let raw = body.join("\n");
     let mut fields = vec![];
-    for line in &body {
+    let mut k = 0;
+    while k < body.len() {
+        let line = body[k];
+        k += 1;
         if line.starts_with([' ', '\t', '-', '#']) {
             continue;
         }
         let sep = if toml { '=' } else { ':' };
-        let Some((k, v)) = line.split_once(sep) else {
+        let Some((k_, v)) = line.split_once(sep) else {
             continue;
         };
-        let (key, value) = (k.trim(), unquote(v.trim()));
-        if key.is_empty() || value.is_empty() || key.contains(' ') {
+        let (key, v) = (k_.trim(), v.trim());
+        if key.is_empty() || key.contains(' ') {
+            continue;
+        }
+        let (value, items) = if v.is_empty() && !toml {
+            // `键:` 下面一行一个 `- 项`
+            let items: Vec<String> = body[k..]
+                .iter()
+                .map_while(|l| {
+                    let l = l.trim();
+                    l.strip_prefix("- ").or((l == "-").then_some(""))
+                })
+                .map(|i| unquote(i.trim()).to_string())
+                .collect();
+            k += items.len();
+            let items: Vec<String> = items.into_iter().filter(|i| !i.is_empty()).collect();
+            (items.join(", "), items)
+        } else {
+            (unquote(v).to_string(), flow_list(v))
+        };
+        if value.is_empty() {
             continue;
         }
         fields.push(Field {
             key: key.to_string(),
-            value: value.to_string(),
+            value,
+            items,
         });
     }
     let (first, last) = lines.span(text, r);
@@ -419,6 +528,36 @@ fn front_matter(text: &str, lines: &Lines, r: &Range<usize>) -> FrontMatter {
     }
 }
 
+/// 写在一行里的列表 `[a, "b, c"]` 的各项；不是列表（含 `[[链接]]`）交空的。
+fn flow_list(v: &str) -> Vec<String> {
+    let Some(inner) = v.strip_prefix('[').and_then(|v| v.strip_suffix(']')) else {
+        return vec![];
+    };
+    if inner.starts_with('[') {
+        return vec![];
+    }
+    let mut items = vec![];
+    let (mut from, mut quote) = (0, None);
+    for (i, c) in inner.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '\'') && inner[from..i].trim().is_empty() => quote = Some(c),
+            None if c == ',' => {
+                items.push(&inner[from..i]);
+                from = i + 1;
+            }
+            None => {}
+        }
+    }
+    items.push(&inner[from..]);
+    items
+        .into_iter()
+        .map(|i| unquote(i.trim()).to_string())
+        .filter(|i| !i.is_empty())
+        .collect()
+}
+
 fn unquote(v: &str) -> &str {
     for q in ['"', '\''] {
         if v.len() >= 2 && v.starts_with(q) && v.ends_with(q) {
@@ -428,11 +567,29 @@ fn unquote(v: &str) -> &str {
     v
 }
 
-fn field(f: &FrontMatter, keys: &[&str]) -> Option<String> {
+fn find_field<'a>(f: &'a FrontMatter, keys: &[&str]) -> Option<&'a Field> {
     f.fields
         .iter()
         .find(|x| keys.iter().any(|k| x.key.eq_ignore_ascii_case(k)))
-        .map(|x| x.value.clone())
+}
+
+fn field(f: &FrontMatter, keys: &[&str]) -> Option<String> {
+    find_field(f, keys).map(|x| x.value.clone())
+}
+
+/// front matter 里的属性当一段看（不是单元：读成单元的只有正文）：find 找得到，`txt_read` 的 `lines`、
+/// `txt_edit` 的 `key` 指得到。位置是行号。
+pub(crate) fn front_unit(doc: &Document) -> Option<Unit> {
+    let fm = doc.meta.front_matter.as_ref()?;
+    if doc.format != Format::Markdown || fm.raw.trim().is_empty() {
+        return None;
+    }
+    let first = fm.first + 1;
+    let last = first + fm.raw.matches('\n').count() as u32;
+    let loc = Loc::Lines { first, last };
+    let mut unit = Unit::new(loc, UnitKind::Paragraph, fm.raw.clone());
+    unit.key = engine_core::stable_id::of(&fm.raw);
+    Some(unit)
 }
 
 /// 标题按层级建成树；跳级的（`#` 下面直接 `###`）挂在最近的上一级下面。
@@ -464,18 +621,34 @@ pub(crate) struct Plain {
 }
 
 impl Plain {
+    /// 单独一段原文的 find 比的字（注释记号按这一段里配对）。
     pub(crate) fn new(raw: &str) -> Self {
+        let marks = if raw.contains("%%") {
+            let comments = obsidian::comments(&pomelo::mask(raw, &literal_ranges(raw)));
+            obsidian::markers(&comments).collect()
+        } else {
+            vec![]
+        };
+        Self::with(raw, &marks)
+    }
+
+    /// 一个单元的 find 比的字（注释记号照读整份时认出的）。
+    pub(crate) fn of(unit: &Unit) -> Self {
+        Self::with(&unit.text, &unit.comment_marks)
+    }
+
+    fn with(raw: &str, comment_marks: &[Range<usize>]) -> Self {
         let mut p = Plain {
             text: String::new(),
             pieces: vec![],
         };
-        // 代码、公式的区间（里面的记号不去），第一块是不是引用（提示框的记号在它第一行）
+        // 代码、公式的区间（里面的记号不去），各层引用从哪起（提示框的记号在它第一行）
         let mut code = vec![];
         let mut math = vec![];
-        let mut quote = false;
-        for (n, (event, r)) in Parser::new_ext(raw, MD).into_offset_iter().enumerate() {
+        let mut quotes = vec![];
+        for (event, r) in Parser::new_ext(raw, MD).into_offset_iter() {
             match event {
-                Event::Start(Tag::BlockQuote(_)) if n == 0 => quote = true,
+                Event::Start(Tag::BlockQuote(_)) => quotes.push(r.start),
                 Event::Start(Tag::CodeBlock(_)) => code.push(r),
                 Event::Code(t) => {
                     code.push(r.clone());
@@ -500,7 +673,9 @@ impl Plain {
                 _ => {}
             }
         }
-        let edits = bear_edits(raw, &code, &math, quote);
+        let mut edits = bear_edits(raw, &code, &math, &quotes);
+        edits.extend(comment_marks.iter().map(|r| (r.clone(), String::new())));
+        edits.sort_by_key(|(r, _)| r.start);
         p.edit(raw, &edits).trim_start()
     }
 
@@ -638,12 +813,12 @@ impl Plain {
 }
 
 /// 一个单元里见字如面的记号要怎么改（原文的区间，换上的字）：柚子链接换成显示的字；高亮、下划线、图标、折叠记号、
-/// 提示框的 `[!NOTE]` 去掉。代码里的都不动，公式里的记号也不去。
+/// 提示框的 `[!NOTE]`（嵌套的也算）去掉。代码里的都不动，公式里的记号也不去。
 fn bear_edits(
     raw: &str,
     code: &[Range<usize>],
     math: &[Range<usize>],
-    quote: bool,
+    quotes: &[usize],
 ) -> Vec<(Range<usize>, String)> {
     let wikis = pomelo::wikis(raw, &pomelo::mask(raw, code));
     let mut out: Vec<(Range<usize>, String)> =
@@ -655,8 +830,10 @@ fn bear_edits(
             .into_iter()
             .map(|r| (r, String::new())),
     );
-    if quote && let Some((_, r)) = pomelo::callout(raw.lines().next().unwrap_or("")) {
-        out.push((r, String::new()));
+    for &at in quotes {
+        if let Some((_, r)) = pomelo::callout(raw[at..].lines().next().unwrap_or("")) {
+            out.push((at + r.start..at + r.end, String::new()));
+        }
     }
     out.sort_by_key(|(r, _)| r.start);
     out
@@ -767,9 +944,11 @@ mod tests {
             vec![
                 ("title", "笔记"),
                 ("author", "某人"),
+                ("tags", "a"),
                 ("date", "2026-11-27")
             ]
         );
+        assert_eq!(fm.fields[2].items, ["a"]);
         assert_eq!(d.meta.title.as_deref(), Some("笔记"));
         assert_eq!(d.meta.creators, vec!["某人".to_string()]);
         assert_eq!(d.units.len(), 2);

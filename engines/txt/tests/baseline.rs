@@ -187,14 +187,42 @@ fn recovered(was: &Value, now: &Value) -> Result<usize, String> {
 
 /// 两次读出来哪里不一样，一处一条（是不是不该变的，说明）。
 ///
+/// front matter 的列表属性是后来认的（`items`，一行一个 `- 项` 的整条）：去掉再比。
+fn without_lists(meta: &Value, was: &Value) -> Value {
+    let mut meta = meta.clone();
+    let had: Vec<Value> = was["front_matter"]["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| f["key"].clone())
+        .collect();
+    let fields = meta
+        .get_mut("front_matter")
+        .and_then(|f| f.get_mut("fields"));
+    if let Some(fields) = fields.and_then(Value::as_array_mut) {
+        fields.retain(|f| f["items"].is_null() || had.contains(&f["key"]));
+        for f in fields {
+            if let Some(f) = f.as_object_mut() {
+                f.remove("items");
+            }
+        }
+    }
+    meta
+}
+
 /// 一律不能变：单元数、每个单元的文字、id、起止行、第几段；种类只许引用变成提示框（`> [!NOTE]`）。
 /// 见字如面的笔记里标题（目录、标题路径）、find 比的字可以变（去掉 Bear 的记号、柚子链接换成显示的字、公式留原文）；
 /// 别的文档也只许有 `[[` 的单元的 find 比的字变。
 fn diff(was: &Value, now: &Value, pomelo: bool) -> Vec<(bool, String)> {
     let mut out = vec![];
     for key in ["outline", "meta"] {
-        if was[key] != now[key] {
-            out.push((!pomelo, format!("{key}：{} → {}", was[key], now[key])));
+        let new = if key == "meta" {
+            without_lists(&now[key], &was[key])
+        } else {
+            now[key].clone()
+        };
+        if was[key] != new {
+            out.push((!pomelo, format!("{key}：{} → {}", was[key], new)));
         }
     }
     let (a, b) = (

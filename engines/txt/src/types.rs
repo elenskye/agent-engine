@@ -114,7 +114,7 @@ pub use engine_core::encoding::{DetectedBy, Encoding, Newline};
 pub struct FrontMatter {
     /// 原样的内容（不含上下的 `---`）。
     pub raw: String,
-    /// 顶层的 `键: 值`（只取单行的标量，顺序照原文）；读不懂的不列，看 `raw`。
+    /// 顶层的属性（单行的 `键: 值` 和 `- 项` 列表，顺序照原文）；读不懂的不列，看 `raw`。
     pub fields: Vec<Field>,
     /// 原文的起止行（含上下的 `---`）。
     pub first: u32,
@@ -125,6 +125,9 @@ pub struct FrontMatter {
 pub struct Field {
     pub key: String,
     pub value: String,
+    /// 列表属性（`[a, b]` 或一行一个 `- 项`）的各项；不是列表的是空的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
 }
 
 /// EPUB 的页码从哪来（`docs/design.md` §3.3 第 4 步的顺序）。
@@ -184,7 +187,7 @@ pub struct Unit {
     pub source: Source,
     /// EPUB 段内的分页点。
     pub breaks: Vec<PageBreak>,
-    /// 原文里的标识：EPUB 的 id（回跳、注释用）、vtt 字幕的 cue id。
+    /// 原文里的标识：EPUB 的 id（回跳、注释用）、vtt 字幕的 cue id；Markdown 标题的 `{#id}`、Obsidian 的块编号（带 `^`）。
     pub ids: Vec<Anchor>,
     /// EPUB 的注释引用（标记不进 `text`）。
     pub noterefs: Vec<NoteRef>,
@@ -195,6 +198,9 @@ pub struct Unit {
     /// 段落的稳定编号：按这个单元自己的字算的 8 个字母数字（engine-core 的 `stable_id`），
     /// 文件别处改了、重读以后不变；一份文件里同样的字照先后加 `-2`、`-3`。`open`、`from_bytes` 读完填上。
     pub key: String,
+    /// Markdown：`%%注释%%` 两头记号在 `text` 里的区间（find 比的字去掉它们；注释可以跨几个单元）。
+    #[serde(skip)]
+    pub(crate) comment_marks: Vec<Range<usize>>,
     /// EPUB 的图（`<img>`）：在 `text` 里的位置、压缩包里的路径、`alt`。只有图、没有字的块，图记在下一个单元的开头
     /// （常是图注）；一份正文末尾的记在最后一个单元的末尾。取图的字节用 [`crate::epub_entry`]。别的格式是空的
     /// （Markdown 的图在 `links` 里）。
@@ -226,6 +232,7 @@ impl Unit {
             links: vec![],
             html: None,
             key: String::new(),
+            comment_marks: vec![],
             images: vec![],
         }
     }
@@ -261,7 +268,7 @@ pub enum UnitKind {
     },
 }
 
-/// 提示框的种类（GFM 和 Bear 的五种）。
+/// 提示框的种类：GFM 和 Bear 的五种，加 Obsidian 别的几种（自定义的种类当普通引用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -271,10 +278,20 @@ pub enum CalloutKind {
     Important,
     Warning,
     Caution,
+    Abstract,
+    Info,
+    Todo,
+    Success,
+    Question,
+    Failure,
+    Danger,
+    Bug,
+    Example,
+    Quote,
 }
 
 impl CalloutKind {
-    /// 原文的写法：`NOTE`、`TIP`……（不分大小写）。
+    /// 原文的写法：`NOTE`、`TIP`……（不分大小写），含 Obsidian 的别名。
     pub fn parse(s: &str) -> Option<CalloutKind> {
         Some(match s.to_ascii_uppercase().as_str() {
             "NOTE" => CalloutKind::Note,
@@ -282,11 +299,23 @@ impl CalloutKind {
             "IMPORTANT" => CalloutKind::Important,
             "WARNING" => CalloutKind::Warning,
             "CAUTION" => CalloutKind::Caution,
+            "ABSTRACT" | "SUMMARY" | "TLDR" => CalloutKind::Abstract,
+            "INFO" => CalloutKind::Info,
+            "TODO" => CalloutKind::Todo,
+            "HINT" => CalloutKind::Tip,
+            "SUCCESS" | "CHECK" | "DONE" => CalloutKind::Success,
+            "QUESTION" | "HELP" | "FAQ" => CalloutKind::Question,
+            "ATTENTION" => CalloutKind::Warning,
+            "FAILURE" | "FAIL" | "MISSING" => CalloutKind::Failure,
+            "DANGER" | "ERROR" => CalloutKind::Danger,
+            "BUG" => CalloutKind::Bug,
+            "EXAMPLE" => CalloutKind::Example,
+            "QUOTE" | "CITE" => CalloutKind::Quote,
             _ => return None,
         })
     }
 
-    /// 给人看的名字（照 Pomelo `bear.ts` 的 `CALLOUTS`）。
+    /// 给人看的名字（前五种照 Pomelo `bear.ts` 的 `CALLOUTS`）。
     pub fn label(self) -> &'static str {
         match self {
             CalloutKind::Note => "备注",
@@ -294,6 +323,16 @@ impl CalloutKind {
             CalloutKind::Important => "重要",
             CalloutKind::Warning => "注意",
             CalloutKind::Caution => "小心",
+            CalloutKind::Abstract => "摘要",
+            CalloutKind::Info => "信息",
+            CalloutKind::Todo => "待办",
+            CalloutKind::Success => "成功",
+            CalloutKind::Question => "问题",
+            CalloutKind::Failure => "失败",
+            CalloutKind::Danger => "危险",
+            CalloutKind::Bug => "缺陷",
+            CalloutKind::Example => "示例",
+            CalloutKind::Quote => "引用",
         }
     }
 }

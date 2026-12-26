@@ -61,6 +61,72 @@ pub fn epub_entry(epub: &[u8], name: &str) -> Result<Vec<u8>, Error> {
     limited(f, ENTRY_MAX)?.ok_or(Error::Damaged)
 }
 
+/// EPUB 的封面图。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cover {
+    /// 压缩包里的完整路径。
+    pub path: String,
+    /// 照字节认的类型：`image/jpeg`、`image/png`、`image/gif`、`image/webp`、`image/svg+xml`。
+    pub mime: &'static str,
+    /// 原样的字节。
+    pub bytes: Vec<u8>,
+}
+
+/// 取 EPUB 的封面，依次找：清单里带 `cover-image` 的（EPUB 3）、`<meta name="cover">`（EPUB 2）、
+/// `guide` 里封面页的第一张图。不是图、加了密、读不到的往下找；都没有交 `None`。`epub` 是压缩包的字节。
+pub fn epub_cover(epub: &[u8], opts: &Options) -> Result<Option<Cover>, Error> {
+    opts.cancel.check()?;
+    let z = zip::ZipArchive::new(std::io::Cursor::new(epub)).map_err(|_| Error::Damaged)?;
+    let names = z
+        .file_names()
+        .filter_map(|n| n.ok().map(|n| n.to_string()))
+        .collect();
+    Reader::new(Zipped { z }, names, opts).cover()
+}
+
+/// 按开头的字节认图。
+fn image_mime(b: &[u8]) -> Option<&'static str> {
+    Some(match b {
+        [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "image/webp",
+        _ if svg_root(&String::from_utf8_lossy(&b[..b.len().min(4096)])) => "image/svg+xml",
+        _ => return None,
+    })
+}
+
+/// 第一个元素是不是 `<svg>`（跳过声明和注释）；里面嵌着 `<svg>` 的 XHTML 不算。
+fn svg_root(head: &str) -> bool {
+    let mut s = head.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        let end = match s {
+            _ if s.starts_with("<?") => "?>",
+            _ if s.starts_with("<!--") => "-->",
+            _ if s.starts_with("<!") => ">",
+            _ => return s.starts_with("<svg"),
+        };
+        let Some((_, rest)) = s.split_once(end) else {
+            return false;
+        };
+        s = rest.trim_start();
+    }
+}
+
 /// 文件夹是不是 EPUB（Apple Books 把导入的书存成文件夹，名字照旧以 `.epub` 结尾）。
 pub(crate) fn is_folder(path: &Path) -> bool {
     path.join("META-INF").join("container.xml").is_file()
@@ -219,15 +285,125 @@ impl<'o, A: Archive> Reader<'o, A> {
         self.read_book()
     }
 
-    fn read_book(&mut self) -> Result<Book, Error> {
+    /// `META-INF/container.xml` 指的 OPF。
+    fn opf_path(&mut self) -> Result<String, Error> {
         let container = self.text("META-INF/container.xml")?.ok_or(Error::Damaged)?;
         let container = markup::parse(&container);
-        let opf_path = container
+        let path = container
             .find(&|e| e.name == "rootfile" && e.attr("full-path").is_some())
             .and_then(|e| e.attr("full-path"))
-            .ok_or(Error::Damaged)?
-            .trim_start_matches('/')
-            .to_string();
+            .ok_or(Error::Damaged)?;
+        Ok(path.trim_start_matches('/').to_string())
+    }
+
+    fn cover(mut self) -> Result<Option<Cover>, Error> {
+        let opf_path = self.opf_path()?;
+        let encrypted = self.encrypted()?;
+        if encrypted.contains(&opf_path) {
+            return Err(Error::Drm);
+        }
+        let opf_text = self.text(&opf_path)?.ok_or(Error::Damaged)?;
+        let opf = markup::parse(&opf_text);
+        let package = opf.find(&|e| e.name == "package").ok_or(Error::Damaged)?;
+        let items: Vec<(&str, String, &str)> = package
+            .child("manifest")
+            .into_iter()
+            .flat_map(Element::elements)
+            .filter(|e| e.name == "item")
+            .filter_map(|e| {
+                let (path, _) = resolve(&opf_path, e.attr("href")?);
+                Some((
+                    e.attr("id").unwrap_or(""),
+                    path,
+                    e.attr("properties").unwrap_or(""),
+                ))
+            })
+            .collect();
+        let mut candidates: Vec<String> = items
+            .iter()
+            .filter(|(_, _, p)| p.split_whitespace().any(|p| p == "cover-image"))
+            .map(|(_, path, _)| path.clone())
+            .collect();
+        let metas = package.child("metadata").into_iter();
+        for meta in metas
+            .flat_map(Element::elements)
+            .filter(|e| e.name == "meta" && e.attr("name") == Some("cover"))
+        {
+            let Some(content) = meta.attr("content") else {
+                continue;
+            };
+            // 照规矩是清单里的 id，也有直接写路径的
+            candidates.push(
+                items
+                    .iter()
+                    .find(|(id, ..)| *id == content)
+                    .map_or_else(|| resolve(&opf_path, content).0, |(_, p, _)| p.clone()),
+            );
+        }
+        for path in &candidates {
+            if let Some(cover) = self.image(path, &encrypted)? {
+                return Ok(Some(cover));
+            }
+        }
+        let pages: Vec<String> = package
+            .child("guide")
+            .into_iter()
+            .flat_map(Element::elements)
+            .filter(|e| {
+                e.name == "reference"
+                    && e.attr("type")
+                        .is_some_and(|t| t.eq_ignore_ascii_case("cover"))
+            })
+            .filter_map(|e| e.attr("href"))
+            .map(|href| resolve(&opf_path, href).0)
+            .collect();
+        for page in &pages {
+            // guide 也有直接指到图的
+            if let Some(cover) = self.image(page, &encrypted)? {
+                return Ok(Some(cover));
+            }
+            if encrypted.contains(page) {
+                continue;
+            }
+            let Some(text) = self.text(page)? else {
+                continue;
+            };
+            let doc = markup::parse(&text);
+            let first = doc.find(&|e| image_href(e).is_some());
+            if let Some(href) = first.and_then(image_href) {
+                let (path, _) = resolve(page, href);
+                if let Some(cover) = self.image(&path, &encrypted)? {
+                    return Ok(Some(cover));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// 压缩包里的一张图；不是图、加了密、读不到（含超过解压上限）交 `None`。
+    fn image(&mut self, path: &str, encrypted: &HashSet<String>) -> Result<Option<Cover>, Error> {
+        self.opts.cancel.check()?;
+        let Some(actual) = self.actual(path) else {
+            return Ok(None);
+        };
+        if encrypted.contains(&actual) {
+            return Ok(None);
+        }
+        let bytes = match self.raw(&actual) {
+            Err(Error::TooLarge { .. }) => None,
+            other => other?,
+        };
+        Ok(bytes.and_then(|bytes| {
+            image_mime(&bytes).map(|mime| Cover {
+                path: actual,
+                mime,
+                bytes,
+            })
+        }))
+    }
+
+    fn read_book(&mut self) -> Result<Book, Error> {
+        let opf_path = self.opf_path()?;
         // 版权保护：先看 encryption.xml 里加密了哪些文件
         let encrypted = self.encrypted()?;
         if encrypted.contains(&opf_path) {
@@ -662,6 +838,16 @@ struct Item {
     href: String,
     media_type: String,
     properties: String,
+}
+
+/// 这个元素指向的图：`<img src>`，封面页常用的 `<svg><image xlink:href>`。
+fn image_href(e: &Element) -> Option<&str> {
+    match e.name.as_str() {
+        "img" => e.attr("src"),
+        "image" => e.attr("xlink:href").or_else(|| e.attr("href")),
+        _ => None,
+    }
+    .filter(|h| !h.is_empty() && !h.starts_with("data:") && !h.contains("://"))
 }
 
 /// `a/b/c.xhtml` 里引用 `../d.xhtml#x` → (`a/d.xhtml`, Some("x"))

@@ -4,6 +4,8 @@
 //! Markdown 比的是去掉行内标记后的文字（`markdown::Plain`），交回的前后文也是去掉标记的，位置照原文。
 //! 按正则找（`Query.regex`）时在每个单元原样的文字上找，Markdown 也带记号（`docs/decisions.md`「正则在原样的文字上找」）。
 
+use std::ops::Range;
+
 use engine_core::find::{Finder, Found, Query};
 
 use crate::markdown::Plain;
@@ -32,14 +34,23 @@ pub(crate) fn find_by<L>(
         return find_regex(doc, query, span, cancel, at);
     }
     let mut finder = Finder::new(query);
-    for (n, (i, text, offset)) in doc.scoped(span)?.into_iter().enumerate() {
+    let front = front_scope(doc, span);
+    if let Some((unit, range)) = &front {
+        finder.scan(&unit.text[range.clone()], unit.source, |r| {
+            at(
+                unit,
+                unit.locate(r.start + range.start..r.end + range.start),
+            )
+        });
+    }
+    for (n, (i, text, offset)) in body(doc, span, front.is_some())?.into_iter().enumerate() {
         if n % 256 == 0 {
             cancel.check()?;
         }
         let unit = &doc.units[i];
         // 整个单元都在范围里的 Markdown：去掉行内标记再找
         if doc.format == Format::Markdown && offset == 0 && text.len() == unit.text.len() {
-            let plain = Plain::new(text);
+            let plain = Plain::of(unit);
             finder.scan(&plain.text, unit.source, |r| {
                 at(unit, unit.locate(plain.raw(r, text)))
             });
@@ -51,6 +62,43 @@ pub(crate) fn find_by<L>(
     }
     cancel.check()?;
     Ok(finder.finish())
+}
+
+/// 范围里的 front matter：属性当一段（`markdown::front_unit`）和范围盖住的那几行。
+fn front_scope(doc: &Document, span: Option<&Span>) -> Option<(crate::Unit, Range<usize>)> {
+    let unit = crate::markdown::front_unit(doc)?;
+    let Loc::Lines { first, .. } = unit.loc else {
+        return None;
+    };
+    let range = match span {
+        None => 0..unit.text.len(),
+        Some(Span::Lines { first: a, last: b }) => {
+            let (mut at, mut from, mut to) = (0, None, 0);
+            for (k, line) in unit.text.split('\n').enumerate() {
+                let n = first + k as u32;
+                if n >= *a && n <= *b {
+                    from.get_or_insert(at);
+                    to = at + line.len();
+                }
+                at += line.len() + 1;
+            }
+            from?..to
+        }
+        _ => return None,
+    };
+    Some((unit, range))
+}
+
+/// 正文里范围内的单元；范围指到了 front matter、又没带上正文时是空的。
+fn body<'a>(
+    doc: &'a Document,
+    span: Option<&Span>,
+    front: bool,
+) -> Result<Vec<(usize, &'a str, usize)>, Error> {
+    match doc.scoped(span) {
+        Err(Error::BadRange(_)) if front => Ok(vec![]),
+        other => other,
+    }
 }
 
 /// 按正则找：在单元原样的文字上找（Markdown 带记号，`docs/decisions.md`「正则在原样的文字上找」）。
@@ -66,7 +114,16 @@ fn find_regex<L>(
     at: impl Fn(&crate::Unit, Loc) -> L,
 ) -> Result<Found<L>, Error> {
     let mut finder = Finder::regex(query).map_err(Error::BadQuery)?;
-    let entries = doc.scoped(span)?;
+    let front = front_scope(doc, span);
+    if let Some((unit, range)) = &front {
+        finder.scan_regex(&unit.text[range.clone()], 0, unit.source, |r| {
+            at(
+                unit,
+                unit.locate(r.start + range.start..r.end + range.start),
+            )
+        });
+    }
+    let entries = body(doc, span, front.is_some())?;
     let line = |i: usize| match &doc.units[i].loc {
         Loc::Lines { first, last } | Loc::Section { first, last, .. } if first == last => {
             Some(*first)

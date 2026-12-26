@@ -39,7 +39,8 @@ pub struct EditRequest {
     pub check_only: bool,
 }
 
-/// 一处改动：把原文里的 `old` 换成 `new`。范围 `lines`、`section`、`cues`、`time` 最多给一种（写法同 `txt_read`）。
+/// 一处改动：把原文里的 `old` 换成 `new`。范围 `lines`、`section`、`cues`、`time` 最多给一种（写法同 `txt_read`），
+/// 另可以加 `key`（段落的稳定编号）；两样都写时要对得上（有重叠），只在重叠处找。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextEdit {
     pub old: String,
@@ -55,6 +56,8 @@ pub struct TextEdit {
     pub cues: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// 起止行（从 1 起，含）。
@@ -351,7 +354,7 @@ impl Ctx<'_> {
                 format!("old、new 各最多 {MAX_TEXT} 字；拆成几处改"),
             );
         }
-        let scope = match self.scope(e) {
+        let scope = match self.scope(e).and_then(|s| self.keyed(e, s)) {
             Ok(s) => s,
             Err(why) => return reject(RejectKind::BadRange, why),
         };
@@ -402,6 +405,88 @@ impl Ctx<'_> {
                 })
                 .collect())),
         }
+    }
+
+    /// `key` 指的那一段：单元（front matter 另算一段）和它在解出的文字里的区间。
+    fn unit_of(&self, key: &str) -> Option<(Option<usize>, Range<usize>)> {
+        let lines = |first: u32, last: u32| {
+            let last = (last as usize).min(self.index.count());
+            let end = if last < self.index.count() {
+                self.index.start(last)
+            } else {
+                self.text.len()
+            };
+            self.index.start(first as usize - 1)..end
+        };
+        if let Some(front) = crate::markdown::front_unit(self.doc)
+            && front.key == key
+            && let Loc::Lines { first, last } = front.loc
+        {
+            return Some((None, lines(first, last)));
+        }
+        let i = self.doc.units.iter().position(|u| u.key == key)?;
+        let unit = &self.doc.units[i];
+        let first = match unit.loc {
+            Loc::Cue { index, .. } => {
+                let c = self.cues.iter().find(|c| c.index == index)?;
+                return Some((Some(i), lines(c.first, c.last)));
+            }
+            Loc::Lines { first, .. } | Loc::Section { first, .. } => first,
+            Loc::Epub { .. } => return None,
+        };
+        // 一行切成几块的：从这一行里前面几块后头找起
+        let on_line = |u: &crate::Unit| matches!(u.loc, Loc::Lines { first: f, .. } | Loc::Section { first: f, .. } if f == first);
+        let mut from = self.index.start(first as usize - 1);
+        for before in self.doc.units[..i]
+            .iter()
+            .rev()
+            .take_while(|u| on_line(u))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            from += self.text[from..].find(&before.text)? + before.text.len();
+        }
+        let start = from + self.text[from..].find(&unit.text)?;
+        let end = start + unit.text.len();
+        // 这一段的末行连着行尾，删整段时写得出
+        Some((
+            Some(i),
+            start..end + usize::from(self.text[end..].starts_with('\n')),
+        ))
+    }
+
+    /// 写了 `key` 时把范围收到那一段里；和别的范围没有重叠报对不上。
+    fn keyed(
+        &self,
+        e: &TextEdit,
+        scope: Option<Vec<Range<usize>>>,
+    ) -> Result<Option<Vec<Range<usize>>>, String> {
+        let Some(key) = given_key(e) else {
+            return Ok(scope);
+        };
+        let Some((_, unit)) = self.unit_of(key) else {
+            return Err(format!(
+                "没有 key 是「{}」的段：文件改过、那一段自己的字变了编号就变；用 txt_find 或 txt_read 重新取，或改用 lines",
+                clip(key, 24)
+            ));
+        };
+        let Some(scope) = scope else {
+            return Ok(Some(vec![unit]));
+        };
+        let both: Vec<Range<usize>> = scope
+            .iter()
+            .map(|r| r.start.max(unit.start)..r.end.min(unit.end))
+            .filter(|r| r.start < r.end)
+            .collect();
+        if both.is_empty() {
+            let (a, b) = self.lines_of(&unit);
+            return Err(format!(
+                "key 指的段在{}，和另给的范围对不上；去掉一个，或改成一致",
+                crate::loc::lines(a, b)
+            ));
+        }
+        Ok(Some(both))
     }
 
     /// 范围 → 解出的文字里的几段字节区间；`None` 是整份。
@@ -496,7 +581,14 @@ impl Ctx<'_> {
             (_, _, _, Some(v)) => Span::time(v).ok(),
             _ => None,
         };
-        let units = self.doc.scoped(span.as_ref()).unwrap_or_default();
+        // 写了 key 的只在那一段里找相近的写法
+        let units = match given_key(e) {
+            Some(key) => match self.unit_of(key) {
+                Some((Some(i), _)) => vec![(i, self.doc.units[i].text.as_str(), 0)],
+                _ => vec![],
+            },
+            None => self.doc.scoped(span.as_ref()).unwrap_or_default(),
+        };
         let mut finder: Finder<(usize, Range<usize>)> = Finder::new(&Query::new(old));
         for (n, (i, text, offset)) in units.into_iter().enumerate() {
             if n % 256 == 0 {
@@ -504,7 +596,7 @@ impl Ctx<'_> {
             }
             let unit = &self.doc.units[i];
             if self.doc.format == Format::Markdown && offset == 0 && text.len() == unit.text.len() {
-                let plain = Plain::new(text);
+                let plain = Plain::of(unit);
                 finder.scan(&plain.text, unit.source, |r| (i, plain.raw(r, text)));
             } else {
                 finder.scan(text, unit.source, |r| (i, r.start + offset..r.end + offset));
@@ -677,6 +769,10 @@ fn widen(text: &str, mut r: Range<usize>) -> Range<usize> {
         r.start -= c.len_utf8();
     }
     r
+}
+
+fn given_key(e: &TextEdit) -> Option<&str> {
+    e.key.as_deref().map(str::trim).filter(|k| !k.is_empty())
 }
 
 /// 换行统一成 `\n`（和解出的文字一样）。

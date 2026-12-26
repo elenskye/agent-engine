@@ -24,6 +24,7 @@ mod find;
 mod loc;
 mod markdown;
 mod markup;
+mod obsidian;
 mod pomelo;
 mod read;
 mod read_epub;
@@ -50,7 +51,7 @@ pub use engine_core::find::Source;
 /// find 的问法和答法（engine-core 的）。
 pub use engine_core::find::{Found, Hit, Match, Query};
 pub use engine_core::{Cancel, Cancelled};
-pub use epub::epub_entry;
+pub use epub::{Cover, epub_cover, epub_entry};
 pub use error::{Error, OtherFormat};
 pub use loc::Loc;
 pub(crate) use loc::timestamp;
