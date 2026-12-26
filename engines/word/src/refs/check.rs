@@ -383,30 +383,156 @@ pub(super) fn count_seq(
         .collect())
 }
 
-/// 从重算后的原生编号读整号，独立核对书签和引用，不能拿旧域缓存作准。
+/// 正文里第 `index` 个公式（1 起；引用的结果、兼容副本里的不算），自己从头数。
+fn nth_formula<'a, 'i>(root: Node<'a, 'i>, index: usize) -> Option<Node<'a, 'i>> {
+    let mut fields: Vec<(String, bool)> = Vec::new();
+    let copied = |s: &str| s.trim_start().to_ascii_uppercase().starts_with("REF ");
+    let mut seen = 0;
+    for n in root.descendants().filter(|n| n.is_element()) {
+        if is(&n, "fldChar") {
+            match n.attribute((NS_W, "fldCharType")) {
+                Some("begin") => fields.push(Default::default()),
+                Some("separate") => {
+                    if let Some(f) = fields.last_mut() {
+                        f.1 = true;
+                    }
+                }
+                _ => {
+                    fields.pop();
+                }
+            }
+        } else if is(&n, "instrText") {
+            if let Some(f) = fields.last_mut().filter(|f| !f.1) {
+                f.0.push_str(n.text().unwrap_or(""));
+            }
+        } else if n.has_tag_name((crate::NS_M, "oMath"))
+            || n.tag_name().name() == "OLEObject"
+                && n.attribute("ProgID")
+                    .is_some_and(|v| crate::math::ole_program(v).is_some())
+        {
+            let inside = n.ancestors().skip(1).any(|a| {
+                a.has_tag_name((crate::NS_M, "oMath"))
+                    || a.tag_name().name() == "Fallback"
+                    || is(&a, "fldSimple") && copied(a.attribute((NS_W, "instr")).unwrap_or(""))
+            });
+            if !inside && !fields.iter().any(|(code, result)| *result && copied(code)) {
+                seen += 1;
+                if seen == index {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 书签包住的正好是第 `index` 个公式的编号。另放一个记号包住编号所在的整块，用核对那条读法读出来再比，
+/// 不拿域缓存、不拿列公式那条路的结果作准。
 pub(super) fn formula_matches(
-    formulas: &[crate::math::Formula],
+    src: &str,
     index: usize,
     show: super::Show,
     mark: &walk::WMark,
 ) -> bool {
-    let Some(f) = formulas.get(index.saturating_sub(1)) else {
-        return false;
+    formula_number(src, index, &mark.name).is_some_and(|whole| {
+        let inner = || {
+            whole
+                .strip_prefix('(')
+                .and_then(|s| s.strip_suffix(')'))
+                .or_else(|| whole.strip_prefix('（').and_then(|s| s.strip_suffix('）')))
+        };
+        let expected = match show {
+            super::Show::Number => inner().unwrap_or(&whole),
+            _ => &whole,
+        };
+        mark.end_para == Some(mark.para) && mark.text == expected
+    })
+}
+
+const SCOPE: &str = "engine-scope";
+
+/// 另放一个记号包住 `from..to`，用核对那条读法读出里面显示的字。
+fn text_between(src: &str, w: &str, from: usize, to: usize) -> Option<String> {
+    let marked = format!(
+        r#"{}<{w}bookmarkStart {w}id="{SCOPE}" {w}name="{SCOPE}"/>{}<{w}bookmarkEnd {w}id="{SCOPE}"/>{}"#,
+        &src[..from],
+        &src[from..to],
+        &src[to..]
+    );
+    Some(walk::plain(&marked).ok()?.mark(SCOPE)?.text.clone())
+}
+
+/// 第 `index` 个公式的字，数字都写成 0：引用只能带来重编的号，别的一个字不许变。
+fn formula_shape(src: &str, index: usize) -> Option<String> {
+    let tree = crate::outline::parse(src).ok()?;
+    let root = tree.root_element();
+    let node = nth_formula(root, index)?;
+    let w = root
+        .lookup_prefix(NS_W)
+        .map_or(String::new(), |p| format!("{p}:"));
+    let text = text_between(src, &w, node.range().start, node.range().end)?;
+    let mut out = String::new();
+    for c in text.chars() {
+        let c = if c.is_ascii_digit() { '0' } else { c };
+        if c != '0' || !out.ends_with('0') {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// 书签 `name` 所在的那块（公式里 `#` 后面，或编号那一段）写着的整个编号；不挨着那个公式的是 None。
+fn formula_number(src: &str, index: usize, name: &str) -> Option<String> {
+    let tree = crate::outline::parse(src).ok()?;
+    let formula = nth_formula(tree.root_element(), index)?;
+    let start = tree.descendants().find(|n| {
+        is(n, "bookmarkStart")
+            && n.attribute((NS_W, "name"))
+                .is_some_and(|v| v.eq_ignore_ascii_case(name))
+            && !n.ancestors().any(|a| a.tag_name().name() == "Fallback")
+    })?;
+    let up = |n: Node, tag: &str| n.ancestors().find(|a| is(a, tag)).map(|a| a.id());
+    let math = start
+        .ancestors()
+        .filter(|a| a.has_tag_name((crate::NS_M, "oMath")))
+        .last();
+    let (from, block) = if let Some(m) = math {
+        if m != formula {
+            return None;
+        }
+        let hash = m.descendants().find(|n| {
+            n.has_tag_name((crate::NS_M, "t")) && n.text().is_some_and(|t| t.ends_with('#'))
+        })?;
+        let run = hash.parent()?;
+        (run.range().end, run.parent()?)
+    } else {
+        let p = start.ancestors().find(|a| is(a, "p"))?;
+        let own = formula.ancestors().find(|a| is(a, "p"))?;
+        let next = own.next_siblings().skip(1).find(|n| n.is_element());
+        let row = up(own, "tr");
+        if p != own && next != Some(p) && (row.is_none() || row != up(p, "tr")) {
+            return None;
+        }
+        (p.first_child()?.range().start, p)
     };
-    f.number_para == Some(mark.para)
-        && mark.end_para == Some(mark.para)
-        && f.bookmarks.contains(&mark.name)
-        && f.number.as_deref().is_some_and(|n| {
-            let expected = if show == super::Show::Number {
-                n.strip_prefix('(')
-                    .and_then(|s| s.strip_suffix(')'))
-                    .or_else(|| n.strip_prefix('（').and_then(|s| s.strip_suffix('）')))
-                    .unwrap_or(n)
-            } else {
-                n
-            };
-            mark.text == expected
+    let to = block.last_child()?.range().end;
+    if !(from..to).contains(&start.range().start) {
+        return None;
+    }
+    let tag = &src[start.range()];
+    let w = &tag[1..tag.find("bookmarkStart")?];
+    let text = text_between(src, w, from, to)?;
+    let text = text.trim();
+    let at = if math.is_some() {
+        0
+    } else if text.ends_with([')', '）']) {
+        text.rfind(['(', '（'])?
+    } else {
+        text.rfind(char::is_whitespace).map_or(0, |i| {
+            i + text[i..].chars().next().map_or(0, char::len_utf8)
         })
+    };
+    Some(text[at..].to_string())
 }
 
 pub(crate) fn verify(
@@ -416,7 +542,6 @@ pub(crate) fn verify(
     wants: &[(usize, Want)],
     allowed: &BTreeSet<String>,
 ) -> std::result::Result<Found, String> {
-    let mut formulas = None;
     let old_pkg = doc.package();
     let new_pkg = read(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let main = doc.main_part();
@@ -633,14 +758,8 @@ pub(crate) fn verify(
                 };
                 let ok = match look {
                     Expect::Formula(index, show) => {
-                        if formulas.is_none() {
-                            formulas = Some(
-                                Document::open(bytes)
-                                    .and_then(|d| crate::math::list(&d))
-                                    .map_err(|e| e.to_string())?,
-                            );
-                        }
-                        formula_matches(formulas.as_deref().unwrap_or_default(), *index, *show, m)
+                        formula_matches(&new_src, *index, *show, m)
+                            && formula_shape(&old_src, *index) == formula_shape(&new_src, *index)
                             && hits.iter().all(|h| h.result == m.text)
                     }
                     Expect::MarkText => hits.iter().all(|h| h.result == m.text),

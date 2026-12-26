@@ -730,7 +730,6 @@ fn prove(
     changed: &mut [RefDone],
 ) -> std::result::Result<(), String> {
     let err = |e: Error| e.to_string();
-    let mut formulas = None;
     let texts = Texts::of(new);
     let st = Stories::of(new, &texts).map_err(err)?;
     let walks = st.walks().map_err(err)?;
@@ -784,18 +783,10 @@ fn prove(
                     return Err(format!("{at}的交叉引用或它指着的书签「{name}」不在"));
                 };
                 let words: Vec<&str> = code.split(' ').collect();
-                if let Some(index) = ops[c.op].to.as_ref().and_then(|t| t.math) {
-                    if formulas.is_none() {
-                        formulas = Some(crate::math::list(new).map_err(err)?);
-                    }
-                    if !check::formula_matches(
-                        formulas.as_deref().unwrap_or_default(),
-                        index,
-                        ops[c.op].show.unwrap_or_default(),
-                        m,
-                    ) {
-                        return Err(format!("{at}的公式书签没有包住所选编号"));
-                    }
+                if let Some(index) = ops[c.op].to.as_ref().and_then(|t| t.math)
+                    && !check::formula_matches(&main, index, ops[c.op].show.unwrap_or_default(), m)
+                {
+                    return Err(format!("{at}的公式书签没有包住所选编号"));
                 }
                 let want = match words.first() {
                     Some(&"REF") if !words.iter().any(|x| ["\\N", "\\P"].contains(x)) => {
