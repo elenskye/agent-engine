@@ -1135,6 +1135,11 @@ fn script_error(app: App, stderr: &[u8]) -> Error {
     } else {
         // 原话是英文、可能带路径：只交错误号
         match error_number(&text) {
+            // 问它什么都没有回话（变量没定义、没有结果）：开着启动时的提示框就是这样，不会自己好
+            Some(-2753 | -2763) => Error::Script(format!(
+                "{0} 不回话，多半开着一个提示框：到 {0} 里关掉它再试。",
+                app.label()
+            )),
             Some(n) => Error::Script(format!("{} 的脚本出错（错误号 {n}）。", app.label())),
             None => Error::Script(format!("{} 的脚本出错。", app.label())),
         }
@@ -1977,6 +1982,14 @@ mod tests {
         let e = slot.script("x", &[], STEP).unwrap_err().to_string();
         assert!(e.contains("错误号 -50"), "{e}");
         assert!(!e.contains("/tmp") && !e.contains("Parameter"), "{e}");
+    }
+
+    /// 真 Word 停在启动时的提示框上：脚本报「变量没定义」
+    #[test]
+    fn a_dialog_at_launch_is_named() {
+        let raw = "75:104: execution error: The variable n is not defined. (-2753)";
+        let e = script_error(App::Word, raw.as_bytes()).to_string();
+        assert!(e.contains("提示框") && !e.contains("2753"), "{e}");
     }
 
     #[test]
