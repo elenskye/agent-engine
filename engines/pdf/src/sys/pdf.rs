@@ -11,7 +11,7 @@ use objc2_foundation::{NSCopying, NSData, NSString};
 use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFDocumentPermissions, PDFPage};
 use zeroize::Zeroizing;
 
-use crate::ocr::Observation;
+use crate::ocr::{Observation, Tables};
 use crate::{Cancel, Error, Image, ImageFormat, OcrOptions};
 
 pub(super) const OCR_TEXT_KEY: &CStr = c"EnginePDFOCRText";
@@ -319,6 +319,18 @@ impl Pdf {
         };
         self.with_page(page, |native_page| {
             super::ocr::recognize_page(native_page, page, options, positions, cancel)
+        })
+    }
+
+    /// 连表格一起认，字框是查找用的那种。
+    pub(crate) fn ocr_tables(
+        &self,
+        page: u32,
+        options: &OcrOptions,
+        cancel: &Cancel,
+    ) -> Result<(Vec<Observation>, Tables), Error> {
+        self.with_page(page, |native_page| {
+            super::ocr::recognize_tables(native_page, page, options, cancel)
         })
     }
 

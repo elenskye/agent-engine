@@ -3,7 +3,7 @@ use std::{convert::Infallible, marker::PhantomData, rc::Rc};
 use zeroize::Zeroizing;
 
 use crate::edit::{Annotation, Field, Info, OutlineItem, Plan, Save};
-use crate::ocr::Observation;
+use crate::ocr::{Observation, Tables};
 use crate::{Cancel, Error, Image, ImageFormat, OcrOptions};
 
 pub(crate) fn warm_up(_: &OcrOptions) -> Result<(), Error> {
@@ -105,6 +105,15 @@ impl Pdf {
         _: bool,
         _: &Cancel,
     ) -> Result<Vec<Observation>, Error> {
+        match self.0 {}
+    }
+
+    pub(crate) fn ocr_tables(
+        &self,
+        _: u32,
+        _: &OcrOptions,
+        _: &Cancel,
+    ) -> Result<(Vec<Observation>, Tables), Error> {
         match self.0 {}
     }
 

@@ -106,6 +106,23 @@ impl Document {
         Ok(result)
     }
 
+    /// 同 [`Self::ocr_cancellable`]，连表格一起认。
+    pub(crate) fn ocr_tables(
+        &self,
+        page: u32,
+        opts: &OcrOptions,
+        cancel: &Cancel,
+    ) -> Result<(OcrText, ocr::Tables), Error> {
+        let (lines, mut tables) = self.0.ocr_tables(page, opts, cancel)?;
+        let original: Vec<_> = lines
+            .iter()
+            .map(|(line, ..)| (line.text.clone(), line.bounds))
+            .collect();
+        let (result, _) = ocr::assemble(lines);
+        ocr::reorder(&mut tables, &original, &result.lines);
+        Ok((result, tables))
+    }
+
     /// 输出白底页图，最长边为 `max_side` 像素。画的是 CropBox（阅读器显示的范围），带页面旋转。
     pub fn render(&self, page: u32, format: ImageFormat, max_side: u32) -> Result<Image, Error> {
         self.0.render(page, format, max_side)

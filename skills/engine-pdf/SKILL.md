@@ -13,7 +13,7 @@ description: 读、找、看、拆、拼、改 PDF 时用本机命令 `engine` �
 | 读几页的字（可带页图） | `pdf_read` | `file`、`pages`（如 `[1,2,3]`；不写从 `start_page` 起读 5 页）、`images`（默认 true，只要字时写 false）、`ocr`（文字层坏了时 true） |
 | 找一个词、一句话在哪页 | `pdf_find` | `file`、`query`、`pages`（如 `"1,3-5"`） |
 | 看一页原来的样子（图表、公式、版面） | `pdf_render` | `file`、`page` |
-| 扫描页识别成字 | `pdf_ocr` | `file`、`pages` |
+| 扫描页识别成字；表格成行列 | `pdf_ocr` | `file`、`pages`、`tables`（要 macOS 26；带「?」「[没认出]」的格看页图核对） |
 | 目录、标注、表单字段 | `pdf_outline`、`pdf_annotations`、`pdf_fields` | `file`（标注要 `page`） |
 | 抽几页成新 PDF | `pdf_split` | `file`、`pages` |
 | 几份拼成一份；图片做成 PDF | `pdf_assemble`、`pdf_compose_images` | `files` |

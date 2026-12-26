@@ -491,6 +491,35 @@ fn read_says_when_the_text_layer_is_fragmented() {
     );
 }
 
+/// 没编进表格识别时，要了表格也照旧交回字，并且说明。
+#[test]
+fn ocr_says_when_tables_cannot_be_read() {
+    if engine_image::vision::tables::available() {
+        return;
+    }
+    let cancel = Cancel::new();
+    let prices = Prices::default();
+    let host = Host {
+        files: [("mixed".into(), Sample::Mixed.generate().unwrap())].into(),
+        secrets: BTreeMap::new(),
+        yes: true,
+    };
+    let ctx = host.ctx(&cancel, &prices);
+    let call = |args| tools::call("pdf_ocr", &args, &ctx).unwrap();
+    let plain = call(json!({"file":"mixed","pages":[2]}));
+    let asked = call(json!({"file":"mixed","pages":[2],"tables":true}));
+    assert!(plain.data.get("tables_unavailable").is_none());
+    assert_eq!(asked.data["tables_unavailable"], true);
+    assert_eq!(asked.data["pages"], plain.data["pages"]);
+    assert_eq!(
+        asked.text,
+        format!(
+            "认表格的行列要 macOS 26，这里只有识别出的文字。\n\n{}",
+            plain.text
+        )
+    );
+}
+
 /// 测试不碰所有 App 共用的账本。
 fn quiet() -> Options {
     Options {

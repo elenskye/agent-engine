@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 #[cfg(feature = "pdfium")]
 use crate::edit::ObjectKind;
 use crate::edit::{AnnotationKind, OutlineItem, Target};
+use crate::ocr::{OcrText, PageTable, Tables};
 use crate::{
     Content, Document, Error, Flow, Image, ImageFormat, NoTextReason, Ocr, Page, ReadOptions,
     Render, mathpix,
@@ -265,16 +266,47 @@ pub(super) fn ocr(
     let doc = open_main(args, ctx)?;
     let pages = selected(args)?;
     let options = languages(args);
+    let with_tables = args["tables"] == true;
     let mut out = Output::default();
     let mut records = Vec::with_capacity(pages.len());
+    // 上一页最后那张表，看这页的是不是接着它。
+    let mut last: Option<(u32, PageTable)> = None;
+    let mut unavailable = false;
     for page in pages.iter().copied() {
         ctx.cancel.check()?;
-        let ocr = doc.ocr_cancellable(page, &options, ctx.cancel);
+        let read = if with_tables {
+            doc.ocr_tables(page, &options, ctx.cancel)
+                .map(|(ocr, tables)| (ocr, Some(tables)))
+        } else {
+            doc.ocr_cancellable(page, &options, ctx.cancel)
+                .map(|ocr| (ocr, None))
+        };
         ctx.cancel.check()?;
-        let ocr = ocr?;
+        let (ocr, tables) = read?;
         let label = doc.label(page);
         heading(&mut out.text, page, label.as_deref());
-        let (visible, truncated) = excerpt(&ocr.text);
+        let tables = match tables {
+            Some(Tables::Found(tables)) => Some(tables),
+            Some(Tables::Unavailable) => {
+                unavailable = true;
+                None
+            }
+            None => None,
+        };
+        let before = last.take().filter(|(p, _)| p.checked_add(1) == Some(page));
+        let follows = tables
+            .as_ref()
+            .and_then(|t| t.first())
+            .zip(before)
+            .is_some_and(|(table, (_, last))| table.continues(&last));
+        let (composed, truncated) = match &tables {
+            Some(tables) if !tables.is_empty() => with_tables_inline(&ocr, tables, follows),
+            _ => {
+                let (visible, truncated) = excerpt(&ocr.text);
+                (visible.to_owned(), truncated)
+            }
+        };
+        let visible = composed.as_str();
         let _ = write!(out.text, "识别置信度 {:.0}%。\n\n", ocr.confidence * 100.0);
         if visible.is_empty() {
             out.text.push_str("未识别到文字。\n");
@@ -296,6 +328,13 @@ pub(super) fn ocr(
         if let Some(label) = label {
             record["label"] = json!(label);
         }
+        if let Some(mut tables) = tables {
+            let list = tables.iter().enumerate();
+            record["tables"] = list
+                .map(|(i, table)| table_json(table, i + 1, follows && i == 0))
+                .collect();
+            last = tables.pop().map(|table| (page, table));
+        }
         records.push(record);
         report(
             ctx,
@@ -306,7 +345,113 @@ pub(super) fn ocr(
     }
     ctx.cancel.check()?;
     out.data = json!({"pages": records});
+    if unavailable {
+        out.data["tables_unavailable"] = json!(true);
+        out.text
+            .insert_str(0, "认表格的行列要 macOS 26，这里只有识别出的文字。\n\n");
+    }
     Ok(out)
+}
+
+/// 页上的字按阅读顺序，写进表格的行换成 Markdown 表。字数上限只管表格以外的字。
+fn with_tables_inline(ocr: &OcrText, tables: &[PageTable], follows: bool) -> (String, bool) {
+    let mut out = String::new();
+    let mut chars = 0;
+    let mut truncated = false;
+    let mut end = 0;
+    let write_table = |out: &mut String, index: usize| {
+        let table = &tables[index].table;
+        if !out.is_empty() {
+            out.truncate(out.trim_end().len());
+            out.push_str("\n\n");
+        }
+        out.push_str(&table.caption(index + 1));
+        if follows && index == 0 {
+            out.push_str("，像是接着上一页最后那张");
+        }
+        out.push('\n');
+        out.push_str(&table.markdown());
+        if !table.missed.is_empty() {
+            let _ = writeln!(out, "没放进格子的字：{}", table.missed.join("；"));
+        }
+        out.push('\n');
+    };
+    for (index, table) in tables.iter().enumerate() {
+        if table.table.lines.is_empty() {
+            write_table(&mut out, index);
+        }
+    }
+    for (index, line) in ocr.lines.iter().enumerate() {
+        for (i, table) in tables.iter().enumerate() {
+            if table.table.lines.first() == Some(&index) {
+                write_table(&mut out, i);
+            }
+        }
+        // 行在全文里依次出现，两行之间是换行或空一行。
+        let at = end + ocr.text[end..].find(&line.text).expect("行都在全文里");
+        let gap = &ocr.text[end..at];
+        end = at + line.text.len();
+        if tables.iter().any(|t| t.table.lines.contains(&index)) {
+            continue;
+        }
+        chars += line.text.chars().count();
+        if chars > 4000 {
+            truncated = true;
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with("\n\n") {
+            out.push_str(gap);
+        }
+        out.push_str(&line.text);
+    }
+    out.truncate(out.trim_end().len());
+    (out, truncated)
+}
+
+fn table_json(page_table: &PageTable, n: usize, continues: bool) -> Value {
+    let table = &page_table.table;
+    let cells = table.cells.iter().zip(&page_table.cells);
+    let cells: Vec<_> = cells
+        .map(|(cell, bounds)| {
+            let mut out = json!({
+                "row": cell.rows.start + 1,
+                "col": cell.cols.start + 1,
+                "text": cell.text,
+                "bounds": bounds,
+            });
+            if cell.rows.len() > 1 {
+                out["row_span"] = json!(cell.rows.len());
+            }
+            if cell.cols.len() > 1 {
+                out["col_span"] = json!(cell.cols.len());
+            }
+            if !cell.text.is_empty() {
+                out["confidence"] = json!(cell.confidence);
+            }
+            if cell.doubtful {
+                out["doubtful"] = json!(true);
+            }
+            if let Some(other) = &cell.other {
+                out["other"] = json!(other);
+            }
+            if cell.unread {
+                out["unread"] = json!(true);
+            }
+            out
+        })
+        .collect();
+    let mut out = json!({
+        "n": n,
+        "rows": table.rows,
+        "cols": table.cols,
+        "bounds": page_table.bounds,
+        "cells": cells,
+        "missed": table.missed,
+    });
+    if continues {
+        out["continues"] = json!(true);
+    }
+    out
 }
 
 fn item_range<T>(items: &[T], args: &Value) -> std::ops::Range<usize> {

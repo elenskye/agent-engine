@@ -1,6 +1,7 @@
 //! Vision 本机 OCR。
 
 pub(crate) use engine_image::vision::Spans as CharacterSpans;
+use engine_image::vision::tables::Table;
 use engine_image::vision::{Bounds, order};
 
 pub(crate) type Observation = (OcrLine, Bounds, CharacterSpans);
@@ -26,6 +27,63 @@ pub(crate) fn assemble(lines: Vec<Observation>) -> (OcrText, Vec<CharacterSpans>
         },
         spans,
     )
+}
+
+/// 一页认出来的表格。
+#[derive(Debug)]
+pub(crate) enum Tables {
+    /// 系统旧，或编译时没带。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Unavailable,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Found(Vec<PageTable>),
+}
+
+#[derive(Debug)]
+pub(crate) struct PageTable {
+    /// 框是识别用的，PDF 坐标的另给；`lines` 是 `OcrText::lines` 里的行序。
+    pub table: Table,
+    pub bounds: OcrBounds,
+    pub cells: Vec<OcrBounds>,
+    /// 页上在它上面、下面的行数（表里的不算），看它是不是接着上一页。
+    pub above: usize,
+    pub below: usize,
+}
+
+/// 表格上下还有这么多行（页眉、页码）仍算顶着页头、页尾。
+const HEADER_LINES: usize = 2;
+/// 左右边差得不到页宽的这么多，算一样宽。
+const SAME_EDGE: f64 = 0.08;
+
+impl PageTable {
+    /// 像是接着上一页最后那张表：上一张到页尾、这张从页头起，列数和左右边一样。
+    pub(crate) fn continues(&self, last: &Self) -> bool {
+        let edges = |b: Bounds| (b.x, b.x + b.width);
+        let (a, b) = (edges(self.table.bounds), edges(last.table.bounds));
+        self.above <= HEADER_LINES
+            && last.below <= HEADER_LINES
+            && self.table.cols == last.table.cols
+            && (a.0 - b.0).abs() <= SAME_EDGE
+            && (a.1 - b.1).abs() <= SAME_EDGE
+    }
+}
+
+/// 把识别时的行序换成 `ordered` 里的，表格按阅读顺序排。
+pub(crate) fn reorder(tables: &mut Tables, original: &[(String, OcrBounds)], ordered: &[OcrLine]) {
+    let Tables::Found(tables) = tables else {
+        return;
+    };
+    for PageTable { table, .. } in &mut *tables {
+        let at = |&index: &usize| {
+            let (text, bounds) = &original[index];
+            ordered
+                .iter()
+                .position(|line| line.bounds == *bounds && line.text == *text)
+        };
+        table.lines = table.lines.iter().filter_map(at).collect();
+        table.lines.sort_unstable();
+    }
+    tables.sort_by_key(|t| t.table.lines.first().copied());
 }
 
 /// 本机识别设置。
@@ -138,7 +196,41 @@ pub fn searchable(
 
 #[cfg(test)]
 mod tests {
-    use super::{OcrBounds, OcrLine, uncertain};
+    use super::{OcrBounds, OcrLine, PageTable, Table, uncertain};
+    use engine_image::vision::Bounds;
+
+    #[test]
+    fn a_table_continues_only_from_the_foot_of_the_page_before() {
+        let table = |cols: usize, x: f64, above: usize, below: usize| PageTable {
+            table: Table {
+                rows: 3,
+                cols,
+                bounds: Bounds {
+                    x,
+                    y: 0.1,
+                    width: 0.7,
+                    height: 0.8,
+                },
+                cells: Vec::new(),
+                missed: Vec::new(),
+                lines: Vec::new(),
+            },
+            bounds: line("", 1.0).bounds,
+            cells: Vec::new(),
+            above,
+            below,
+        };
+        let last = table(4, 0.1, 9, 1);
+        assert!(table(4, 0.12, 2, 30).continues(&last));
+        for other in [
+            table(5, 0.1, 0, 0),
+            table(4, 0.3, 0, 0),
+            table(4, 0.1, 3, 0),
+        ] {
+            assert!(!other.continues(&last));
+        }
+        assert!(!table(4, 0.1, 0, 0).continues(&table(4, 0.1, 0, 3)));
+    }
 
     fn line(text: &str, confidence: f32) -> OcrLine {
         let bounds = OcrBounds {

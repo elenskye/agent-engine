@@ -1,6 +1,7 @@
 use std::slice;
 
-use engine_image::vision::{self, Gray, Line, Options};
+use engine_image::vision::tables::{self, Table};
+use engine_image::vision::{self, Bounds, Gray, Line, Options};
 use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGAffineTransformInvert, CGBitmapContextGetBytesPerRow, CGBitmapContextGetData,
@@ -8,7 +9,7 @@ use objc2_core_graphics::{
 };
 use objc2_pdf_kit::{PDFDisplayBox, PDFPage};
 
-use crate::ocr::Observation;
+use crate::ocr::{Observation, PageTable, Tables};
 use crate::{Error, ImageFormat, OcrBounds, OcrLine, OcrOptions};
 
 pub(super) use engine_image::vision::Positions;
@@ -22,6 +23,27 @@ pub(super) fn recognize_page(
     positions: Positions,
     cancel: &crate::Cancel,
 ) -> Result<Vec<Observation>, Error> {
+    recognize(page, index, options, positions, false, cancel).map(|(lines, _)| lines)
+}
+
+/// 连表格一起认。
+pub(super) fn recognize_tables(
+    page: &PDFPage,
+    index: u32,
+    options: &OcrOptions,
+    cancel: &crate::Cancel,
+) -> Result<(Vec<Observation>, Tables), Error> {
+    recognize(page, index, options, Positions::Search, true, cancel)
+}
+
+fn recognize(
+    page: &PDFPage,
+    index: u32,
+    options: &OcrOptions,
+    positions: Positions,
+    with_tables: bool,
+    cancel: &crate::Cancel,
+) -> Result<(Vec<Observation>, Tables), Error> {
     let (bitmap, display_size) = draw_page(page, index, ImageFormat::Gray, 2400)?;
     let error = || Error::Render { page: index };
     let width = CGBitmapContextGetWidth(Some(&bitmap)) as u32;
@@ -43,29 +65,70 @@ pub(super) fn recognize_page(
         stride,
         pixels,
     };
-    let read = vision::read(
-        &gray,
-        &Options {
-            languages: options.languages.clone(),
-            positions,
-            straighten: positions != Positions::Characters,
-            vertical: false,
-        },
-        cancel,
-    )
-    .map_err(|e| match e {
+    let options = Options {
+        languages: options.languages.clone(),
+        positions,
+        straighten: positions != Positions::Characters,
+        vertical: false,
+    };
+    let failed = |e| match e {
         engine_image::Error::BadArgs(_) => error(),
         engine_image::Error::Cancelled => Error::Cancelled,
         _ => Error::Ocr { page: index },
-    })?;
+    };
+    let read = vision::read(&gray, &options, cancel).map_err(failed)?;
+    let found = if with_tables && tables::available() {
+        Some(tables::read(&gray, &read, &options, cancel).map_err(failed)?)
+    } else {
+        None
+    };
     // SAFETY: 页面在文档所属线程使用，CropBox 与绘图使用的显示框相同。
     let display_to_pdf =
         CGAffineTransformInvert(unsafe { page.transformForBox(PDFDisplayBox::CropBox) });
-    Ok(read
+    let tables = found.map_or(Tables::Unavailable, |found| {
+        let convert = |bounds| to_pdf(bounds, display_size, display_to_pdf);
+        let page_table = |table: Table| {
+            let outside = |up: bool| {
+                let (top, bottom) = (table.bounds.y + table.bounds.height, table.bounds.y);
+                let lines = read
+                    .lines
+                    .iter()
+                    .map(|l| l.bounds.y + l.bounds.height / 2.0);
+                lines
+                    .filter(|&y| if up { y > top } else { y < bottom })
+                    .count()
+            };
+            PageTable {
+                bounds: convert(table.bounds),
+                cells: table.cells.iter().map(|c| convert(c.bounds)).collect(),
+                above: outside(true),
+                below: outside(false),
+                table,
+            }
+        };
+        Tables::Found(found.into_iter().map(page_table).collect())
+    });
+    let lines = read
         .lines
         .into_iter()
         .map(|line| to_observation(line, display_size, display_to_pdf))
-        .collect())
+        .collect();
+    Ok((lines, tables))
+}
+
+/// 归一化的框换成 PDF 坐标。
+fn to_pdf(b: Bounds, display_size: CGSize, display_to_pdf: CGAffineTransform) -> OcrBounds {
+    let display = CGRect::new(
+        CGPoint::new(b.x * display_size.width, b.y * display_size.height),
+        CGSize::new(b.width * display_size.width, b.height * display_size.height),
+    );
+    let pdf = CGRectApplyAffineTransform(display, display_to_pdf);
+    OcrBounds {
+        x: pdf.origin.x,
+        y: pdf.origin.y,
+        width: pdf.size.width,
+        height: pdf.size.height,
+    }
 }
 
 fn to_observation(
@@ -73,7 +136,6 @@ fn to_observation(
     display_size: CGSize,
     display_to_pdf: CGAffineTransform,
 ) -> Observation {
-    let visual = line.bounds;
     let t = display_to_pdf;
     let quad = line.quad.map(|quad| {
         quad.map(|(x, y)| {
@@ -81,27 +143,11 @@ fn to_observation(
             (t.a * x + t.c * y + t.tx, t.b * x + t.d * y + t.ty)
         })
     });
-    let display = CGRect::new(
-        CGPoint::new(
-            visual.x * display_size.width,
-            visual.y * display_size.height,
-        ),
-        CGSize::new(
-            visual.width * display_size.width,
-            visual.height * display_size.height,
-        ),
-    );
-    let pdf = CGRectApplyAffineTransform(display, display_to_pdf);
     (
         OcrLine {
             text: line.text,
             confidence: line.confidence,
-            bounds: OcrBounds {
-                x: pdf.origin.x,
-                y: pdf.origin.y,
-                width: pdf.size.width,
-                height: pdf.size.height,
-            },
+            bounds: to_pdf(line.bounds, display_size, display_to_pdf),
             quad,
         },
         line.place,
