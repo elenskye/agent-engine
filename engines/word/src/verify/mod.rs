@@ -7,8 +7,10 @@
 
 pub(crate) mod clean;
 pub mod extras;
+pub(crate) mod moves;
 pub(crate) mod pkg;
 pub(crate) mod revisions;
+pub(crate) mod strict;
 pub mod structure;
 pub(crate) mod track;
 

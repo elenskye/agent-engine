@@ -27,7 +27,7 @@ pub mod edit;
 pub(crate) mod incoming;
 
 pub(crate) use crate::dom::{in_fallback, is_ns as is_el};
-pub use edit::{Fit, ImageApplied, ImageDone, ImageOp, OpKind, apply, apply_cancellable};
+pub use edit::{Fit, Float, ImageApplied, ImageDone, ImageOp, OpKind, apply, apply_cancellable};
 
 pub(crate) const NS_PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 pub(crate) const NS_WP: &str =

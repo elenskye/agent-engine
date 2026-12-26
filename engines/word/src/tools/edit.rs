@@ -6,6 +6,7 @@ use engine_core::call::{Ctx, Output, Quote, ToolError};
 use serde_json::{Value, json};
 
 use super::{declared, edited_name, tool_error_in};
+
 use crate::Error;
 use crate::edit::{self, Edit, In};
 
@@ -33,7 +34,16 @@ pub(super) fn word_edit(
             true,
         )
     })?;
-    if edits.is_empty() {
+    let moves: Vec<crate::moves::Move> =
+        serde_json::from_value(args.get("moves").cloned().unwrap_or(json!([]))).map_err(|e| {
+            ToolError::new(
+                "bad_args",
+                format!("moves 写法不对（{e}）"),
+                "照 word_read 写原段号和开头。",
+                true,
+            )
+        })?;
+    if edits.is_empty() && moves.is_empty() {
         return Err(ToolError::new(
             "bad_args",
             "edits 是空的",
@@ -68,23 +78,30 @@ pub(super) fn word_edit(
             true,
         ));
     }
-    let file = args["file"].as_str().unwrap_or_default();
-    let bytes = ctx.files.read(file)?;
+    if track && !moves.is_empty() {
+        return Err(ToolError::new(
+            "bad_args",
+            "移动不能写成修订",
+            "去掉 track 或单独改字。",
+            true,
+        ));
+    }
+    let (doc, file) = super::open_docx(args, ctx, "改")?;
+    let mut mapped = edits.clone();
     ctx.cancel.check()?;
-    let doc = crate::Document::open(&bytes).map_err(|e| match e {
-        Error::NotDocx { .. } => ToolError::new(
-            "not_docx",
-            format!("{e}：只能改 Word 文件（.docx）"),
-            ".doc、.rtf、.odt 先用 word_update 转成 .docx（要装 Word），Pages 请用户导出成 .docx；只读文字的话用 word_read。",
-            false,
-        ),
-        e => tool_error_in("word_edit", e),
-    })?;
-    ctx.cancel.check()?;
-    let out = edit::apply_cancellable(&doc, &edits, &opts, ctx.cancel)
+    let mut plan = if moves.is_empty() {
+        None
+    } else {
+        Some(
+            crate::moves::apply(&doc, &moves, &mut mapped)
+                .map_err(|e| tool_error_in("word_edit", e))?,
+        )
+    };
+    let base = plan.as_ref().map_or(&doc, |p| &p.doc);
+    let mut out = edit::apply_cancellable(base, &mapped, &opts, ctx.cancel)
         .map_err(|e| tool_error_in("word_edit", e))?;
     ctx.cancel.check()?;
-    let (name, mime) = edited_name(args["name"].as_str(), file);
+    let (name, mime) = edited_name(args["name"].as_str(), &file);
     let what = |label: &str, place: In| {
         if place == In::Body || label.starts_with(place_name(place)) {
             label.to_string()
@@ -92,6 +109,47 @@ pub(super) fn word_edit(
             format!("{}（{label}）", place_name(place))
         }
     };
+    let mut fields = Vec::new();
+    if let Some(plan) = &mut plan {
+        if out.tracked {
+            return Err(super::tool_error(Error::NotEditable(
+                "文档开启了修订，请先关闭再移动".into(),
+            )));
+        }
+        if !out.parts.iter().any(|p| p == doc.main_part()) {
+            out.parts.push(doc.main_part().into())
+        }
+        // 与题注、交叉引用和公式编号共用域重算入口。
+        (out.bytes, fields) =
+            crate::fields::after_edit(out.bytes, &mut out.parts, &mut out.warnings, ctx.cancel)
+                .map_err(super::tool_error)?;
+        for m in &mut plan.moves {
+            let mut dest = m.new_para;
+            for c in out
+                .changed
+                .iter()
+                .filter(|c| c.place == In::Body && c.para < m.new_para)
+            {
+                dest = dest + c.added - usize::from(c.deleted);
+            }
+            m.new_para = dest;
+        }
+
+        for c in &mut out.changed {
+            let original = edits[c.edit].para;
+            if c.place == In::Body && c.para != original {
+                c.label = format!("原第 {original} 段");
+            }
+            c.para = original;
+        }
+        for r in &mut out.rejected {
+            let original = edits[r.edit].para;
+            if r.place == In::Body && r.para != original {
+                r.label = format!("原第 {original} 段");
+            }
+            r.para = original;
+        }
+    }
     let mut rejected_lines = String::new();
     for r in out.rejected.iter().take(30) {
         let _ = write!(
@@ -105,7 +163,7 @@ pub(super) fn word_edit(
     if out.rejected.len() > 30 {
         let _ = write!(rejected_lines, "\n……还有 {} 处", out.rejected.len() - 30);
     }
-    if out.changed.is_empty() {
+    if out.changed.is_empty() && plan.is_none() {
         if out.rejected.is_empty() {
             return Ok(Output {
                 text: "交来的文字和原文一样，没有要改的，没有交出新文件。".into(),
@@ -151,6 +209,9 @@ pub(super) fn word_edit(
         shown.join("、"),
         if labels.len() > 20 { "……" } else { "" }
     );
+    if out.changed.is_empty() && plan.is_some() {
+        text = format!("改好了「{name}」：没有改字，移动了 {} 处", moves.len());
+    }
     if added > 0 {
         let _ = write!(text, "，加了 {added} 段");
     }
@@ -179,26 +240,42 @@ pub(super) fn word_edit(
             out.rejected.len()
         );
     }
-    if out.tracked {
+    if let Some(p) = &plan {
+        for m in &p.moves {
+            let _ = write!(
+                text,
+                "\n原第 {}–{} 段移到第 {} 段。",
+                m.para, m.end_para, m.new_para
+            );
+        }
+        text.push_str("\n已核对移动前后的正文块和修订。");
+    } else if out.tracked {
         text.push_str("\n核对过了：全部接受是要改成的字和格式，全部拒绝是原文；引文、域、图片、表格结构和别的部件原样。新文件在附件里，存到哪由用户定。");
     } else {
         text.push_str("\n核对过了：读回来只有这几段的字变了，引文、域、图片、表格结构和别的部件原样。直接改的，没写成 Word 的修订。新文件在附件里，存到哪由用户定。");
     }
+
     for w in &out.warnings {
         let _ = write!(text, "\n注意：{w}。");
     }
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+    if let Some(plan) = &plan {
+        data["moves"] = json!(plan.moves);
+        data["fields"] = json!(fields);
+        data["moves_order"] = json!(plan.numbers);
+    }
     data["name"] = json!(name);
     let check_only = crate::preview::check_only(args);
+
     crate::preview::deliver(
-        Some(&doc),
+        Some(plan.as_ref().map_or(&doc, |p| &p.doc)),
         out.bytes,
         name,
         mime,
         check_only,
         text,
         data,
-        crate::origin::edits(&edits),
+        crate::origin::edits(&mapped),
         ctx.cancel,
     )
 }

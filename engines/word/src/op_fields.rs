@@ -195,6 +195,7 @@ pub(crate) const IMAGE: Spec = Spec {
                 "alt",
                 "caption",
                 "caption_style",
+                "float",
             ],
         ),
         ("delete", &["image", "was", "with_caption"]),

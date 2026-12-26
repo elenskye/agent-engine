@@ -29,7 +29,7 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 
 ## 4. 读的编号和 find 的位置
 
-- **Strict Open XML**：打开时映射成常规写法，只读工具都能用。写回只对不含样式、设置等附属部件且正文只用基础标记的最简形态成立；Word「另存为 Strict」出的常见 .docx 写回报 `unsupported`。
+- **Strict Open XML**：按属性换算样式、纸张和表格等的量值。写之前从原包另读一遍对照（`verify::strict`）；有迁移不了的属性，实际修改时借本机 Word 从副本另存，再核正文。只读和预览不为转格式启动 Word。
 - **段落编号**：正文里每个 `w:p` 按文档顺序从 1 编号，表格、文本框里的也编，和 Pith `outline` 的 `index` 一致。脚注、尾注、页眉页脚、批注各自从 1 编。
 - **「读」的写法**：每段一行「[编号]（说明）文字」；格式标记是 Markdown 的 `#`、`-`、`**`、`*` 加 `<u>`，字面的 `*` 写成 `\*`，行内公式 `$LaTeX$`。
 - **不能改**：整段不能改（`fixed`）的是目录、参考文献表、页码、跨段的域、整段在内容控件里的、带修订的、独立公式段；段内的引文、交叉引用、题注编号、超链接、日期、插件的域和内容控件只锁里面的字（`locked`）。
@@ -110,6 +110,8 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 - **新题注只在正文和正文文本框**。脚注、尾注、页眉页脚里的 `SEQ` 在 Word 更新后报 `Error! Main Document Only.`，照旧可引用已有题注。
 - `edit`、`notes`、`math` 没走这条路：`word_edit` 本来就按部件改，`word_note`、`word_math_edit` 只在正文。
 
+- **移动**：`word_edit.moves` 用原稿编号，正文顶层块按原字节换序，整节止于下一同级或更高标题。先核块顺序及修订的两种视图，再按映射改字，最后由 `fields::after_edit` 重算。预览按源区间列一次移动，重复文字也不靠猜。
+
 ### 12.2 公式：`word_math`、`word_math_edit`（`math`）
 
 - **读写共用一棵树**：OMML ↔ 树 ↔ LaTeX，符号表一份。读不认的元素写成 `\text{?}`、记进 `unsure`，不丢。写只认论文常见的 LaTeX，不认的、会写出不同意思的报 `bad_latex`。
@@ -133,6 +135,7 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 
 - 算哪些图、按什么顺序编号见 `src/images/mod.rs` 开头；怎么换插删见 `src/images/edit.rs` 开头。没有图片的文档 `word_outline` 的结果和以前一样。
 - **新图**（`incoming`）经 engine-image 的 `office::prepare`（它的 `docs/design.md` §9），自然大小用它交回的，转了什么进提醒。
+- **浮动图**：锚在新增图段，偏移按厘米换 EMU。图题会另起一段，换页时可能与图分离，所以浮动时拒绝同时插图题。
 - **SVG 两个部件**：`a:blip` 指 PNG，`a:extLst` 里的 `asvg:svgBlip` 指 SVG，两条图片关系。换、删时两个都换、都回收，新图不是 SVG 就没有这个扩展；兼容副本（VML）只指 PNG，文本框里的连兼容副本一起换。
 - **不改的**：链接的外部图、VML、组合图形里的、带修订的段（`not_editable`）。
 - **核对**：§10 之外，重新列出图片，和「改之前 + 说好的改动」逐张比，换的、插的那张另从文件里找 `a:blip`、关系、部件、内容类型（`check::picture`）：原样放的字节和交来的一样，去掉过位置的读不出位置、像素数据一样（`engine_image::verify`）；转过的认得出、方向是正的、宽高比和原图转正后一样；矢量没有脚本、动画、外链。

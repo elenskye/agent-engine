@@ -46,6 +46,7 @@ pub mod images;
 pub mod lang;
 pub mod legacy;
 pub mod math;
+mod moves;
 pub mod neutral;
 pub mod notes;
 pub(crate) mod numbering;
@@ -68,6 +69,7 @@ pub mod revisions;
 #[cfg(feature = "samples")]
 pub mod samples;
 pub mod spec;
+mod strict;
 pub mod structure;
 pub mod style;
 pub mod table_edit;

@@ -31,7 +31,7 @@ const ODT_MIME: &[u8] = b"application/vnd.oasis.opendocument.text";
 /// 一份打开了的 Word 文件。
 #[derive(Clone)]
 pub struct Document {
-    pkg: Package,
+    pub(crate) pkg: Package,
     main: String,
     focus: Option<Focus>,
 }
@@ -290,12 +290,6 @@ fn zip_format(names: &[&str], mut head: impl FnMut(&str) -> Option<Vec<u8>>) -> 
 }
 
 pub(crate) const STRICT_NOTICE: &str = "原文件是 Strict Open XML，交回的是常规写法。";
-
-pub(crate) fn unsupported_strict_write() -> Error {
-    Error::Unsupported(
-        "这份 Strict Open XML 文件不支持直接写回，请在 Word 里另存为普通 .docx 再改。".into(),
-    )
-}
 
 /// 正文部件：`_rels/.rels` 里 officeDocument 关系指的部件；没有这份关系时退回 `word/document.xml`。
 pub(crate) fn main_part(pkg: &Package) -> Result<String> {

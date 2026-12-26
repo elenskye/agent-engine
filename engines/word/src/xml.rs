@@ -40,6 +40,9 @@ pub struct XmlDoc {
 }
 
 impl El {
+    pub(crate) fn rebuild_start(&mut self) {
+        self.raw_start = None;
+    }
     pub fn new(name: impl Into<String>) -> Self {
         El {
             name: name.into(),

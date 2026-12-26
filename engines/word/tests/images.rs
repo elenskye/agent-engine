@@ -643,3 +643,25 @@ fn tool_writes_and_check_only() {
     let e = call("word_image", json!({ "file": path, "ops": [{ "op": "replace", "image": 1, "src": "samples/spec/thesis-sample.json" }] })).unwrap_err();
     assert_eq!(e.kind, "bad_image");
 }
+
+#[test]
+fn floating_insert() {
+    let mut o = json!({"op":"insert","para":4,"starts_with":"正文里有","src":"tall-300dpi.png"});
+    o["float"] =
+        json!({"wrap":"square","x_from":"margin","x_cm":-1,"y_from":"paragraph","y_cm":0.5});
+    let op: ImageOp = serde_json::from_value(o.clone()).unwrap();
+    let xml = main_xml(&run(&[op]).bytes);
+    assert!(xml.contains(">-360000<") && xml.contains(">180000<") && xml.contains("wrapSquare"));
+    for (mode, ename, layer) in [
+        ("top_bottom", "wrapTopAndBottom", "0"),
+        ("behind", "wrapNone", "1"),
+        ("front", "wrapNone", "0"),
+    ] {
+        o["float"]["wrap"] = json!(mode);
+        let op: ImageOp = serde_json::from_value(o.clone()).unwrap();
+        let xml = main_xml(&run(&[op]).bytes);
+        assert!(xml.contains(ename) && xml.contains(&format!(r#"behindDoc="{layer}""#)));
+    }
+    o["caption"] = json!("图题");
+    assert!(images::edit::check(&[serde_json::from_value(o).unwrap()]).is_err());
+}

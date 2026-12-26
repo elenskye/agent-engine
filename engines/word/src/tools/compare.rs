@@ -77,8 +77,14 @@ pub(crate) fn word_compare(
             ));
         }
     }
-    let old = open(old_bytes, &old_file, "旧稿")?;
-    let new = open(new_bytes, &new_file, "新稿")?;
+    let old = open(&old_bytes, &old_file, "旧稿")?;
+    let new = crate::strict::writable(
+        open(&new_bytes, &new_file, "新稿")?,
+        &new_bytes,
+        check_only,
+        ctx.cancel,
+    )
+    .map_err(super::tool_error)?;
     let mut out = if after.is_null() {
         compare::run_with(&old, &new, &opts, ctx.cancel)
     } else {
@@ -224,7 +230,12 @@ pub(crate) fn word_compare(
                 "\n新文件「{name}」在附件里，以新稿为底；存到哪由用户定。"
             ));
             if new.package().is_strict() {
-                let _ = write!(text, "\n{}", crate::document::STRICT_NOTICE);
+                data["strict_conversion"] = json!(if new.package().via_word {
+                    "word"
+                } else {
+                    "engine"
+                });
+                let _ = write!(text, "\n{}", new.package().strict_notice());
             }
             data["name"] = json!(name);
             data["bytes"] = json!(out.bytes.len());
@@ -246,8 +257,8 @@ pub(crate) fn word_compare(
 }
 
 /// 读一份、打开；旧格式报 `not_docx`
-fn open(bytes: Vec<u8>, file: &str, which: &str) -> Result<Document, ToolError> {
-    Document::open(&bytes).map_err(|e| match e {
+fn open(bytes: &[u8], file: &str, which: &str) -> Result<Document, ToolError> {
+    Document::open(bytes).map_err(|e| match e {
         Error::NotDocx { .. } => ToolError::new(
             "not_docx",
             format!(

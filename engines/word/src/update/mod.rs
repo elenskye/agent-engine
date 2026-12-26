@@ -142,13 +142,23 @@ pub fn run_tampered(
     tamper: impl Fn(&mut Vec<u8>),
 ) -> Result<Outcome> {
     let format = crate::sniff(bytes);
+    let mut converted_directly = None;
     let (ext, copy, converted) = match format {
         Format::Docx => {
             let doc = Document::open(bytes)?;
             if (opts.toc || opts.fields) && doc.package().is_strict() {
-                return Err(crate::document::unsupported_strict_write());
+                if doc.package().strict_error.as_deref() == Some("") {
+                    let regular = doc.package().write()?;
+                    crate::verify::strict::check(bytes, &regular)?;
+                    let copy = for_word(&regular)?;
+                    converted_directly = Some(regular);
+                    ("docx", copy, None)
+                } else {
+                    ("docx", for_word(bytes)?, Some(format))
+                }
+            } else {
+                ("docx", for_word(bytes)?, None)
             }
-            ("docx", for_word(bytes)?, None)
         }
         Format::Doc => {
             if doc_macros(bytes) {
@@ -193,12 +203,17 @@ pub fn run_tampered(
         .updated
         .ok_or_else(|| Error::Internal("Word 没交回存好的文件".into()))?;
     let base_bytes = match converted {
-        None => bytes.to_vec(),
+        None => converted_directly.unwrap_or_else(|| bytes.to_vec()),
         Some(_) => saved
             .base
             .ok_or_else(|| Error::Internal("Word 没交回转好的文件".into()))?,
     };
     let base = Document::open(&base_bytes)?;
+    if converted == Some(Format::Docx)
+        && (base.package().is_strict() || base.text()? != Document::open(bytes)?.text()?)
+    {
+        return Err(Error::VerifyFailed("Word 另存 Strict 后正文不符".into()));
+    }
     let new = Document::open(&updated)?;
     let g = graft::graft(
         &base,
@@ -260,6 +275,26 @@ fn sections(ends: &[usize]) -> Vec<Section> {
             }
         })
         .collect()
+}
+
+pub(crate) fn convert_strict(bytes: &[u8], word: &dyn Word, cancel: &Cancel) -> Result<Document> {
+    let saved = word.update(
+        &for_word(bytes)?,
+        "docx",
+        &Job {
+            toc: false,
+            fields: false,
+            save: false,
+            base: true,
+        },
+        cancel,
+    )?;
+    cancel.check()?;
+    Document::open(
+        &saved
+            .base
+            .ok_or_else(|| Error::Internal("Word 没交回常规文件".into()))?,
+    )
 }
 
 /// 交给 Word 的副本：去掉「打开时更新域」（`updateFields`、`dirty`，会弹框）、宏（`open -g` 打开的不受「强制禁用宏」管）、
@@ -496,5 +531,45 @@ mod tests {
         let s = sections(&[2, 3, 6, 48]);
         let p: Vec<usize> = s.iter().map(|s| s.pages).collect();
         assert_eq!(p, vec![2, 1, 3, 42]);
+    }
+}
+
+#[cfg(test)]
+mod strict_tests {
+    use super::*;
+
+    #[test]
+    fn strict_uses_the_unmodified_save_as_copy() {
+        struct Stub;
+        impl Word for Stub {
+            fn update(&self, copy: &[u8], ext: &str, job: &Job, _: &Cancel) -> Result<Saved> {
+                assert_eq!(ext, "docx");
+                assert!(job.base && !job.toc && !job.fields && !job.save);
+                let mut pkg = Package::read(copy)?;
+                let src = pkg.get_str("word/document.xml")?;
+                assert!(src.contains("purl.oclc.org"));
+                pkg.set(
+                    "word/document.xml",
+                    src.replace(
+                        "http://purl.oclc.org/ooxml/wordprocessingml/main",
+                        crate::NS_W,
+                    )
+                    .replace("18qu", "360")
+                    .into_bytes(),
+                );
+                Ok(Saved {
+                    base: Some(pkg.write()?),
+                    ..Saved::default()
+                })
+            }
+        }
+        let mut pkg = Package::new();
+        pkg.set("[Content_Types].xml", b"<Types/>".to_vec());
+        let src = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body><w:p><w:r><w:t>正文</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="18qu"/></w:sectPr></w:body></w:document>"#;
+        pkg.set("word/document.xml", src.as_bytes().to_vec());
+        let bytes = pkg.write().unwrap();
+        let doc = convert_strict(&bytes, &Stub, &Cancel::new()).unwrap();
+        assert!(!doc.package().is_strict());
+        assert_eq!(doc.text().unwrap().trim(), "正文");
     }
 }

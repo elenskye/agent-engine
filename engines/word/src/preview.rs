@@ -1321,6 +1321,53 @@ pub(crate) fn deliver(
     if let Some(old_r) = old_r.as_ref() {
         crate::origin::unseen(&mut preview.items, &origins, &skip, old_r, &new_r);
     }
+    if let Some(moves) = data["moves"].as_array()
+        && let Some(old) = old_r.as_ref()
+    {
+        // diff 的底已排好序，按原段号直接列移动，重复的文字也能各归其主。
+        let mut order = Vec::new();
+        if let Some(map) = data.get("moves_order").and_then(Value::as_array) {
+            order.resize(map.len(), 0);
+            for (i, v) in map.iter().enumerate() {
+                order[v.as_u64().unwrap() as usize] = i;
+            }
+        }
+        for item in &mut preview.items {
+            if item.container.is_none()
+                && let Some(n) = item.old_para
+                && let Some(&orig) = order.get(n)
+            {
+                item.old_para = Some(orig);
+            }
+        }
+        for (index, m) in moves.iter().enumerate() {
+            let orig = m["para"].as_u64().unwrap() as usize;
+            let end = m["end_para"].as_u64().unwrap() as usize;
+            let at = m["new_para"].as_u64().unwrap() as usize;
+            let from = data["moves_order"][orig].as_u64().unwrap() as usize;
+            let Some(p) = old.paras.get(from - 1) else {
+                continue;
+            };
+            preview.items.push(Item {
+                op: "move".into(),
+                index,
+                follow: false,
+                shared: vec![],
+                kind: Kind::Changed,
+                para: at,
+                old_para: Some(orig),
+                container: None,
+                label: format!("第 {at} 段"),
+                before: Some(clip(&p.text, MAX_CHARS)),
+                after: new_r.paras.get(at - 1).map(|q| clip(&q.text, MAX_CHARS)),
+                note: format!("原第 {orig}–{end} 段移到第 {at} 段"),
+                spot: Default::default(),
+            });
+        }
+        if let Some(obj) = data.as_object_mut() {
+            obj.remove("moves_order");
+        }
+    }
     preview.put(&mut data);
     let mut text = text;
     if let (Some(old), Some(old_r)) = (old, old_r.as_ref()) {
@@ -1333,10 +1380,18 @@ pub(crate) fn deliver(
         }
     }
     let mut text = text + &preview.section();
+    if let Some(old) = old
+        && old.package().is_strict()
+        && !new_doc.package().is_strict()
+    {
+        data["strict_conversion"] = json!(if old.package().via_word {
+            "word"
+        } else {
+            "engine"
+        });
+        let _ = write!(text, "\n{}", old.package().strict_notice());
+    }
     if !check_only {
-        if old.is_some_and(|doc| doc.package().is_strict()) && !new_doc.package().is_strict() {
-            let _ = write!(text, "\n{}", crate::document::STRICT_NOTICE);
-        }
         data["bytes"] = json!(bytes.len());
         return Ok(Output {
             text,

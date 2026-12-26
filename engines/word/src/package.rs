@@ -25,7 +25,8 @@ pub struct Entry {
 pub struct Package {
     pub entries: Vec<Entry>,
     source: Option<Vec<u8>>,
-    strict_writable: Option<bool>,
+    pub(crate) strict_error: Option<String>,
+    pub(crate) via_word: bool,
 }
 
 impl Package {
@@ -33,7 +34,8 @@ impl Package {
         Package {
             entries: Vec::new(),
             source: None,
-            strict_writable: None,
+            strict_error: None,
+            via_word: false,
         }
     }
 
@@ -76,18 +78,28 @@ impl Package {
         Ok(Package {
             entries,
             source: Some(bytes.to_vec()),
-            strict_writable: None,
+            strict_error: None,
+            via_word: false,
         })
     }
 
     pub(crate) fn is_strict(&self) -> bool {
-        self.strict_writable.is_some()
+        self.strict_error.is_some() || self.via_word
     }
 
-    /// 只改命名空间声明和关系的 Type。正文、链接目标等原样保留。
+    pub(crate) fn strict_notice(&self) -> &'static str {
+        if self.via_word {
+            "原文件是 Strict Open XML，借本机 Word 另存为常规 .docx 后修改。"
+        } else {
+            crate::document::STRICT_NOTICE
+        }
+    }
+
+    /// 按属性迁移单位，不全局替换网址。正文、链接目标等原样保留。
     pub(crate) fn normalize_strict(&mut self, main: &str) -> Result<()> {
         const STRICT: &str = "http://purl.oclc.org/ooxml/";
         const COMMON: &str = "http://schemas.openxmlformats.org/";
+        let mut reason = String::new();
         for part in &mut self.entries {
             let rels = part.name.ends_with(".rels");
             if !rels && !part.name.ends_with(".xml") && part.name != main {
@@ -100,9 +112,51 @@ impl Package {
                 continue;
             }
             let mut tree = crate::xml::parse(src).map_err(|e| e.in_part(&part.name))?;
-            let mut pending = vec![&mut tree.root];
+            // 图形命名空间常常只在本次 drawing 内声明，子树继承当时的前缀表。
+            let mut pending = vec![(&mut tree.root, std::rc::Rc::new(BTreeMap::new()))];
             let mut changed = false;
-            while let Some(el) = pending.pop() {
+            while let Some((el, mut spaces)) = pending.pop() {
+                for (key, value) in &el.attrs {
+                    let name = match key.strip_prefix("xmlns") {
+                        Some("") => "",
+                        Some(k) if k.starts_with(':') => &k[1..],
+                        _ => continue,
+                    };
+                    let kind = value
+                        .strip_prefix(STRICT)
+                        .and_then(crate::strict::Space::of);
+                    if spaces.get(name).copied() != kind {
+                        let spaces = std::rc::Rc::make_mut(&mut spaces);
+                        match kind {
+                            Some(kind) => spaces.insert(name.to_owned(), kind),
+                            None => spaces.remove(name),
+                        };
+                    }
+                }
+                let space = spaces.get(el.prefix()).copied();
+                if let Some((key, _)) = el.attrs.iter().find(|(key, v)| {
+                    (key == "xmlns" || key.starts_with("xmlns:") || (rels && key == "Type"))
+                        && v.strip_prefix(STRICT).is_some_and(|tail| {
+                            !matches!(
+                                tail.split('/').next(),
+                                Some(
+                                    "wordprocessingml"
+                                        | "drawingml"
+                                        | "officeDocument"
+                                        | "spreadsheetml"
+                                        | "presentationml"
+                                )
+                            )
+                        })
+                }) {
+                    reason = format!("{} 的 {}@{key}", part.name, el.local());
+                }
+                if let Some(space) = space {
+                    match crate::strict::convert(el, space) {
+                        Ok(any) => changed |= any,
+                        Err(attr) => reason = format!("{} 的 {}@{attr}", part.name, el.local()),
+                    }
+                }
                 let mapped: Vec<_> = el
                     .attrs
                     .iter()
@@ -111,6 +165,7 @@ impl Package {
                         let (group, suffix) = value.split_once('/')?;
                         if key == "xmlns"
                             || key.starts_with("xmlns:")
+                            || (el.local() == "graphicData" && key == "uri")
                             || (rels
                                 && el.local() == "Relationship"
                                 && key == "Type"
@@ -134,7 +189,7 @@ impl Package {
                     changed = true;
                 }
                 pending.extend(el.children.iter_mut().filter_map(|child| match child {
-                    crate::xml::Node::El(child) => Some(child),
+                    crate::xml::Node::El(child) => Some((child, spaces.clone())),
                     crate::xml::Node::Raw(_) => None,
                 }));
             }
@@ -143,50 +198,7 @@ impl Package {
                 part.changed = true;
             }
         }
-        // 写回只放行正文属于两种格式共有的基础标记、且没有须迁移的附属部件。
-        let simple_package = self.names().iter().all(|name| {
-            matches!(
-                *name,
-                "[Content_Types].xml" | "_rels/.rels" | "docProps/core.xml" | "docProps/app.xml"
-            ) || *name == main
-        });
-        let src = self.get_str(main)?;
-        let tree = crate::outline::parse(&src).map_err(|e| e.in_part(main))?;
-        let simple_body = tree.descendants().filter(|n| n.is_element()).all(|n| {
-            n.tag_name().namespace() == Some(crate::NS_W)
-                && matches!(
-                    n.tag_name().name(),
-                    "document"
-                        | "body"
-                        | "p"
-                        | "r"
-                        | "t"
-                        | "tab"
-                        | "br"
-                        | "cr"
-                        | "sectPr"
-                        | "pPr"
-                        | "rPr"
-                        | "b"
-                        | "i"
-                        | "u"
-                )
-                && n.attributes().all(|a| {
-                    (a.namespace() == Some("http://www.w3.org/XML/1998/namespace")
-                        && a.name() == "space")
-                        || (a.namespace() == Some(crate::NS_W)
-                            && a.name() == "val"
-                            && match n.tag_name().name() {
-                                "b" | "i" => {
-                                    matches!(a.value(), "0" | "1" | "true" | "false" | "on" | "off")
-                                }
-                                "u" => matches!(a.value(), "single" | "none"),
-                                _ => false,
-                            })
-                })
-                && n.lookup_prefix(crate::NS_W).is_some()
-        });
-        self.strict_writable = Some(simple_package && simple_body);
+        self.strict_error = Some(reason);
         Ok(())
     }
 
@@ -240,8 +252,12 @@ impl Package {
     }
 
     pub fn write(&self) -> Result<Vec<u8>> {
-        if self.strict_writable == Some(false) {
-            return Err(crate::document::unsupported_strict_write());
+        if let Some(reason) = &self.strict_error
+            && !reason.is_empty()
+        {
+            return Err(Error::Unsupported(format!(
+                "Strict 无法转换{reason}，请在 Word 里另存为普通 .docx 再改。"
+            )));
         }
 
         let zerr = |e: zip::result::ZipError| Error::Internal(e.to_string());

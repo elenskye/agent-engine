@@ -50,6 +50,19 @@ pub(crate) fn word_update(
     let file = args["file"].as_str().unwrap_or_default().to_string();
     let bytes = ctx.files.read(&file)?;
     ctx.cancel.check()?;
+
+    if crate::preview::check_only(args)
+        && (opts.toc || opts.fields)
+        && crate::sniff(&bytes) == crate::Format::Docx
+        && crate::Document::open(&bytes)
+            .map_err(super::tool_error)?
+            .package()
+            .is_strict()
+    {
+        return Err(super::tool_error(crate::Error::Unsupported(
+            "Strict 预览不借 Word 转换，请先另存为常规 .docx。".into(),
+        )));
+    }
     let out = update::run(&bytes, &opts, update::word(), ctx.cancel)
         .map_err(|e| tool_error_in("word_update", e))?;
     ctx.cancel.check()?;
@@ -72,8 +85,19 @@ pub(crate) fn word_update(
         Some(_) => (update::docx_name(args["name"].as_str(), &file), DOCX_MIME),
         None => edited_name(args["name"].as_str(), &file),
     };
-    let text = report(&out, &name, &pages);
+    let mut text = report(&out, &name, &pages);
+    let strict = crate::Document::open(&bytes).is_ok_and(|d| d.package().is_strict());
+    if out.converted.is_none() && strict {
+        text.push_str(crate::document::STRICT_NOTICE);
+    }
     let mut data = serde_json::to_value(&out).map_err(|_| ToolError::of("internal"))?;
+    if strict {
+        data["strict_conversion"] = json!(if out.converted.is_some() {
+            "word"
+        } else {
+            "engine"
+        });
+    }
     data["name"] = json!(name);
     let base = out
         .base
@@ -112,7 +136,11 @@ fn pages_line(out: &Outcome) -> String {
 fn report(out: &Outcome, name: &str, pages: &str) -> String {
     let mut text = format!("改好了「{name}」：");
     if let Some(f) = out.converted {
-        let _ = write!(text, "从 {} 转成了 .docx（Word 存的整份）；", f.label());
+        if f == crate::Format::Docx {
+            text.push_str("借 Word 将 Strict 另存为常规 .docx；");
+        } else {
+            let _ = write!(text, "从 {} 转成了 .docx（Word 存的整份）；", f.label());
+        }
     }
     let _ = write!(
         text,

@@ -39,6 +39,7 @@ pub(crate) struct Want {
     pub(crate) alt: Option<String>,
     /// insert：图题读出来的字
     pub(crate) caption: Option<String>,
+    pub(crate) float: Option<super::edit::Float>,
     /// 新媒体部件名：位图；有矢量的另有一个
     pub(crate) part: Option<String>,
     pub(crate) svg: Option<String>,
@@ -190,8 +191,15 @@ pub(crate) fn verify(
                         got.para
                     ));
                 }
-                if got.kind != "inline" || !body(&got.container) {
-                    return fail("插的图应该是正文里的嵌入式图");
+                if got.kind
+                    != if w.float.is_some() {
+                        "floating"
+                    } else {
+                        "inline"
+                    }
+                    || !body(&got.container)
+                {
+                    return fail("插图位置或浮动方式不对");
                 }
                 check_new(got, &spots[k], w, np, media).map_err(bad)?;
                 if let Some(c) = &w.caption
@@ -237,6 +245,67 @@ fn check_new(
             "应该用新部件 {:?}、{:?}，读回来 {:?}、{:?}",
             w.part, w.svg, got.part, got.svg
         ));
+    }
+    if let Some(f) = &w.float {
+        let xml = np.get_str(&spot.part).map_err(|e| e.to_string())?;
+        let tree = verify::parse(&xml).map_err(|e| e.to_string())?;
+        let anchor = tree
+            .descendants()
+            .find(|n| n.is_element() && n.range().start == spot.at)
+            .and_then(|n| {
+                n.ancestors()
+                    .find(|a| a.has_tag_name((super::NS_WP, "anchor")))
+            })
+            .ok_or("没有锚点")?;
+        let wrap = match f.wrap.as_str() {
+            "square" => "wrapSquare",
+            "top_bottom" => "wrapTopAndBottom",
+            _ => "wrapNone",
+        };
+        if anchor.attribute("simplePos") != Some("0")
+            || !anchor.children().any(|n| {
+                n.has_tag_name((super::NS_WP, "simplePos"))
+                    && n.attribute("x") == Some("0")
+                    && n.attribute("y") == Some("0")
+            })
+            || anchor.attribute("behindDoc") != Some(if f.wrap == "behind" { "1" } else { "0" })
+            || !anchor
+                .children()
+                .any(|n| n.has_tag_name((super::NS_WP, wrap)))
+            || anchor
+                .attribute("relativeHeight")
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_none()
+            || !anchor.children().any(|n| {
+                n.has_tag_name((super::NS_WP, "extent"))
+                    && n.attribute("cx").and_then(|s| s.parse::<i64>().ok()) == Some(w.size.0)
+                    && n.attribute("cy").and_then(|s| s.parse::<i64>().ok()) == Some(w.size.1)
+            })
+            || anchor.attribute("layoutInCell") != Some("1")
+            || anchor.attribute("locked") != Some("0")
+            || anchor.attribute("allowOverlap") != Some("1")
+        {
+            return Err("环绕或层次不符".into());
+        }
+        for (axis, base, cm) in [
+            ("positionH", &f.x_from, f.x_cm),
+            ("positionV", &f.y_from, f.y_cm),
+        ] {
+            let pos = anchor
+                .children()
+                .find(|n| n.has_tag_name((super::NS_WP, axis)))
+                .ok_or("缺锚点位置")?;
+            if pos.attribute("relativeFrom") != Some(base.as_str())
+                || pos
+                    .children()
+                    .find(|n| n.has_tag_name((super::NS_WP, "posOffset")))
+                    .and_then(|n| n.text())
+                    .and_then(|s| s.parse::<i32>().ok())
+                    != Some((cm * EMU_PER_CM).round() as i32)
+            {
+                return Err("锚点偏移不符".into());
+            }
+        }
     }
     let source = media.get(&w.src).ok_or("不知道交来的是哪张图")?;
     picture(np, spot, source)

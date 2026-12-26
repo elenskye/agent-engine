@@ -296,6 +296,12 @@ pub(crate) fn open_docx(
         e => tool_error(e),
     })?;
     ctx.cancel.check()?;
+    let doc = if matches!(what, "检查" | "读") {
+        doc
+    } else {
+        crate::strict::writable(doc, &bytes, crate::preview::check_only(args), ctx.cancel)
+            .map_err(tool_error)?
+    };
     Ok((doc, file))
 }
 

@@ -77,6 +77,16 @@ pub enum Fit {
     Original,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Float {
+    pub wrap: String,
+    pub x_from: String,
+    pub x_cm: f64,
+    pub y_from: String,
+    pub y_cm: f64,
+}
+
 /// `word_image` 的一处改动
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,6 +128,7 @@ pub struct ImageOp {
     pub caption: Option<String>,
     #[serde(default)]
     pub caption_style: Option<String>,
+    pub float: Option<Float>,
     /// delete：紧跟的图题一起删（默认是）
     #[serde(default)]
     pub with_caption: Option<bool>,
@@ -231,6 +242,22 @@ pub fn check(ops: &[ImageOp]) -> std::result::Result<(), String> {
             && (s.trim().is_empty() || s.chars().count() > 100 || bad_char(s))
         {
             return Err(format!("{at}的 caption_style 写得不对"));
+        }
+        if let Some(f) = &o.float {
+            if kind != OpKind::Insert || o.caption.is_some() || o.caption_style.is_some() {
+                return Err(format!("{at}：float 只用于插图，浮动图不能同时插图题"));
+            }
+            if !matches!(
+                f.wrap.as_str(),
+                "square" | "top_bottom" | "behind" | "front"
+            ) || !matches!(f.x_from.as_str(), "page" | "margin" | "column")
+                || !matches!(f.y_from.as_str(), "page" | "margin" | "paragraph")
+                || [f.x_cm, f.y_cm]
+                    .iter()
+                    .any(|v| !v.is_finite() || v.abs() * 360000. > i32::MAX as f64)
+            {
+                return Err(format!("{at}：float 的环绕、基准或偏移不对"));
+            }
         }
         let extra = match kind {
             OpKind::Replace => o.para.is_some() || o.caption.is_some(),
@@ -1217,6 +1244,7 @@ fn plan_replace(
             size,
             alt: o.alt.clone().or_else(|| img.alt.clone()),
             caption: None,
+            float: None,
             part: None,
             svg: None,
         },
@@ -1496,6 +1524,7 @@ fn plan_delete(cx: &Cx, k: usize, o: &ImageOp) -> std::result::Result<Planned, R
             size: (0, 0),
             alt: None,
             caption: None,
+            float: None,
             part: None,
             svg: None,
         },
@@ -1523,14 +1552,37 @@ fn figure_style(doc: &Document) -> Option<String> {
 }
 
 /// 一张新的嵌入式图（整个 `w:r`）
-fn inline_run(
+fn drawing_run(
     w: &str,
     r: (&str, bool),
     id: i64,
     size: (i64, i64),
     alt: Option<&str>,
     svg: bool,
+    float: Option<&Float>,
 ) -> String {
+    let (frame, position, wrap) = if let Some(f) = float {
+        let wrap = match f.wrap.as_str() {
+            "square" => r#"<wp:wrapSquare wrapText="bothSides"/>"#,
+            "top_bottom" => "<wp:wrapTopAndBottom/>",
+            _ => "<wp:wrapNone/>",
+        };
+        (
+            "anchor",
+            format!(
+                r#" simplePos="0" relativeHeight="{}" behindDoc="{}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="{}"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="{}"><wp:posOffset>{}</wp:posOffset></wp:positionV>"#,
+                251658240 + id.min(1_895_825_406),
+                i32::from(f.wrap == "behind"),
+                f.x_from,
+                (f.x_cm * 360000.).round() as i32,
+                f.y_from,
+                (f.y_cm * 360000.).round() as i32
+            ),
+            wrap,
+        )
+    } else {
+        ("inline", ">".into(), "")
+    };
     let (cx, cy) = size;
     let (rp, declare) = r;
     let decl = if declare {
@@ -1543,7 +1595,7 @@ fn inline_run(
         .unwrap_or_default();
     let blip = incoming::blip("a", rp, &decl, RID, svg.then_some(SVG_RID));
     format!(
-        r#"<{w}:r><{w}:drawing><wp:inline xmlns:wp="{NS_WP}" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="{id}" name="图片 {id}"{descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="{NS_A}" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="{NS_A}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="{NS_PIC}"><pic:nvPicPr><pic:cNvPr id="{id}" name="图片 {id}"/><pic:cNvPicPr><a:picLocks noChangeAspect="1" noChangeArrowheads="1"/></pic:cNvPicPr></pic:nvPicPr><pic:blipFill>{blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></{w}:drawing></{w}:r>"#
+        r#"<{w}:r><{w}:drawing><wp:{frame} xmlns:wp="{NS_WP}" distT="0" distB="0" distL="0" distR="0"{position}<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{wrap}<wp:docPr id="{id}" name="图片 {id}"{descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="{NS_A}" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="{NS_A}"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="{NS_PIC}"><pic:nvPicPr><pic:cNvPr id="{id}" name="图片 {id}"/><pic:cNvPicPr><a:picLocks noChangeAspect="1" noChangeArrowheads="1"/></pic:cNvPicPr></pic:nvPicPr><pic:blipFill>{blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:{frame}></{w}:drawing></{w}:r>"#
     )
 }
 
@@ -1665,13 +1717,14 @@ fn plan_insert(
     } else {
         String::new()
     };
-    let run = inline_run(
+    let run = drawing_run(
         &wp,
         (&rp.0, rp.1),
         id,
         size,
         o.alt.as_deref(),
         image.svg.is_some(),
+        o.float.as_ref(),
     );
     let mut xml = format!(
         r#"<{wp}:p><{wp}:pPr>{style}{keep_next}<{wp}:spacing {wp}:line="240" {wp}:lineRule="auto"/><{wp}:ind {wp}:firstLine="0" {wp}:firstLineChars="0"/><{wp}:jc {wp}:val="center"/></{wp}:pPr>{run}</{wp}:p>"#
@@ -1746,6 +1799,7 @@ fn plan_insert(
             size,
             alt: o.alt.clone(),
             caption,
+            float: o.float.clone(),
             part: None,
             svg: None,
         },
@@ -1781,6 +1835,28 @@ mod tests {
             Err(Error::VerifyFailed(why)) => why,
             other => panic!("改坏了还过了：{other:?}"),
         }
+    }
+
+    #[test]
+    fn catches_a_shifted_anchor() {
+        let op = ImageOp {
+            op: Some(OpKind::Insert),
+            para: Some(4),
+            starts_with: Some("正文里有".into()),
+            src: Some("tall-300dpi.png".into()),
+            float: Some(Float {
+                wrap: "behind".into(),
+                x_from: "column".into(),
+                x_cm: -1.,
+                y_from: "paragraph".into(),
+                y_cm: 0.5,
+            }),
+            ..Default::default()
+        };
+        let why = tampered(&[op], |pkg| {
+            edit_main(pkg, |xml| xml.replace(">-360000<", ">-36<"))
+        });
+        assert!(why.contains("偏移"), "{why}");
     }
 
     fn replace_2() -> Vec<ImageOp> {
