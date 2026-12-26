@@ -277,10 +277,13 @@ fn sections(ends: &[usize]) -> Vec<Section> {
         .collect()
 }
 
+/// 记号和它顶着的原地址
+type Links = Vec<(String, String)>;
+
 /// 借 Word 另存前去掉的外链改指各不相同的记号，另存后按记号还原：Word 存盘会给关系重编号，照编号对不上。
-fn mark_links(original: &Package, copy: &[u8]) -> Result<(Vec<u8>, Vec<(String, String)>)> {
+fn mark_links(original: &Package, copy: &[u8]) -> Result<(Vec<u8>, Links)> {
     let mut quiet = Package::read(copy)?;
-    let mut links = Vec::new();
+    let mut links = Links::new();
     for name in original.names() {
         let low = name.to_ascii_lowercase();
         if low.ends_with("vbaproject.bin") || low.ends_with("vbadata.xml") {
