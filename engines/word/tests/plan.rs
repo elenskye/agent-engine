@@ -4,6 +4,8 @@
 
 #![cfg(feature = "samples")]
 
+mod common;
+
 use engine_word::package::Package;
 use engine_word::plan::Plan;
 use engine_word::spec::{Spec, same_font};
@@ -174,4 +176,99 @@ fn chinese_font_names_have_aliases() {
             && same_font("Times New Roman", "times new roman")
     );
     assert!(!same_font("宋体", "黑体"));
+}
+
+fn styled(para: &str, bytes: &[u8]) -> bool {
+    let pkg = Package::read(bytes).unwrap();
+    pkg.get_str("word/document.xml").unwrap().contains(para)
+}
+
+/// 没有标题样式、靠文字规则认标题的论文：生成的目录条目和标题同字，不照文字规则查
+#[test]
+fn rules_skip_the_generated_toc() {
+    let mut body = String::new();
+    for t in [
+        "题目",
+        "1 绪论",
+        "正文一。",
+        "1.1 背景",
+        "正文二。",
+        "2 方法",
+        "正文三。",
+    ] {
+        body.push_str(&format!("<w:p><w:r><w:t>{t}</w:t></w:r></w:p>"));
+    }
+    let bytes = common::docx_of(&format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+    ));
+    let doc = engine_word::Document::open(&bytes).unwrap();
+    let spec = Spec::from_json(
+        r#"{ "name": "目录", "headings": [ { "level": 1, "size_pt": 16 }, { "level": 2, "size_pt": 14 } ], "structure": { "toc": { "depth": 2 } } }"#,
+    )
+    .unwrap();
+    let plan = |second: &str| {
+        Plan::from_json(&format!(
+            r#"{{ "paragraph_rules": [ {{ "pattern": "^\\d+ \\S+", "style": "heading 1" }}, {{ "pattern": "^\\d+\\.\\d+ \\S+", "style": "{second}" }} ],
+              "layout": {{ "toc_at": {{ "paragraph": 2, "text": "1 绪论" }} }} }}"#
+        ))
+        .unwrap()
+    };
+    let out = format::run(&doc, &spec, &plan("heading 2")).unwrap();
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    assert!(out.report.para_map.inserted(2));
+    let bad: Vec<_> = out.checks.iter().filter(|c| !c.ok).collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    // 正文里没套上的照样报
+    let after = Package::read(&out.bytes.unwrap()).unwrap();
+    let (_, checks) = verify::verify_all(doc.package(), &after, &spec, &plan("heading 1")).unwrap();
+    assert!(
+        checks.iter().any(|c| !c.ok && c.detail == "未套用 1 段"),
+        "{checks:?}"
+    );
+}
+
+/// 只有正文一个部件的最简文档（常规、Strict）：排版补上样式、设置部件，核对只放行这两件
+#[test]
+fn minimal_package_can_be_formatted() {
+    let plain = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>第一段。</w:t></w:r></w:p><w:p><w:r><w:t>第二段。</w:t></w:r></w:p></w:body></w:document>"#;
+    let strict = plain.replace(
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "http://purl.oclc.org/ooxml/wordprocessingml/main",
+    );
+    let simple = r#"{ "name": "简", "body": { "font_east_asia": "宋体", "size_pt": 12 } }"#;
+    let page = r#"{ "name": "页", "page": { "paper": "A4", "margins_cm": { "top": 3, "bottom": 3, "left": 3 } } }"#;
+    let full = r#"{ "name": "全", "page": { "margins_cm": { "top": 3 }, "mirror_margins": true }, "body": { "font_east_asia": "宋体", "size_pt": 12 }, "update_fields_on_open": true,
+      "structure": { "header": { "single": { "center": "页眉" } }, "page_numbers": { "align": "center", "body_format": "decimal" } } }"#;
+    let plan = Plan::from_json(
+        r#"{ "layout": { "body_start": { "paragraph": 2, "text": "第二段。" } } }"#,
+    )
+    .unwrap();
+    for source in [plain, strict.as_str()] {
+        let doc = engine_word::Document::open(&common::docx_of(source)).unwrap();
+        for (json, plan, settings) in [
+            (simple, &Plan::default(), false),
+            (page, &Plan::default(), false),
+            (full, &plan, true),
+        ] {
+            let spec = Spec::from_json(json).unwrap();
+            let out = format::run(&doc, &spec, plan).unwrap();
+            assert!(out.problems.is_empty(), "{:?}", out.problems);
+            assert_eq!(out.failed(), 0, "{:?}", out.checks);
+            let bytes = out.bytes.unwrap();
+            let after = Package::read(&bytes).unwrap();
+            assert_eq!(after.get("word/settings.xml").is_some(), settings);
+            assert!(after.get("word/styles.xml").is_some());
+            assert!(styled("第一段。", &bytes));
+            assert_eq!(styled(r#"w:right="1440""#, &bytes), json != simple);
+            // 多出别的部件、关系不对的照样拦
+            let mut extra = after.clone();
+            extra.set("word/theme/x.xml", b"<x/>".to_vec());
+            let mut rels = after.clone();
+            rels.remove("word/_rels/document.xml.rels");
+            for bad in [extra, rels] {
+                let (problems, _) = verify::verify_all(doc.package(), &bad, &spec, plan).unwrap();
+                assert!(!problems.is_empty());
+            }
+        }
+    }
 }

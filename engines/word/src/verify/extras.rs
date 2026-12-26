@@ -261,6 +261,14 @@ impl Expect {
         Some(n.saturating_add_signed(-delta))
     }
 
+    /// 排版后的第 `n` 段是目录的标题或条目
+    pub fn in_toc(&self, n: usize) -> bool {
+        self.toc_after
+            .iter()
+            .chain(self.more_tocs.iter().map(|(_, a)| a))
+            .any(|a| a.owns(n) || a.title.as_ref().is_some_and(|t| t.0 == n))
+    }
+
     /// 排版前后的目录，一对一对（新生成的排版前是 None）
     fn tocs(&self) -> Vec<(Option<&Region>, &Region)> {
         self.toc_after

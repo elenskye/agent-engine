@@ -1373,9 +1373,22 @@ pub fn apply(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Option<Struc
 
     let mut duplex = None;
     if st.needs_zones() {
-        let r = doc.prefix_of(NS_R).ok_or_else(|| {
-            Error::damaged("没有声明关系命名空间，无法引用页眉页脚").in_part("word/document.xml")
-        })?;
+        // 最简的文档没声明关系命名空间：在根上补
+        let r = match doc.prefix_of(NS_R) {
+            Some(r) => r,
+            None => {
+                let r = ["r", "rel", "officeRel"]
+                    .into_iter()
+                    .find(|p| !doc.ns.contains_key(*p))
+                    .ok_or_else(|| {
+                        Error::damaged("没有声明关系命名空间，无法引用页眉页脚")
+                            .in_part("word/document.xml")
+                    })?;
+                doc.root.set_attr(&format!("xmlns:{r}"), NS_R);
+                doc.ns.insert(r.into(), NS_R.into());
+                r.into()
+            }
+        };
         let mut parts = Parts::new(pkg)?;
         if zones(&mut doc, &w, &r, pkg, spec, plan, &o, &mut parts, &mut rep)? {
             duplex = Some(plan.layout.duplex);

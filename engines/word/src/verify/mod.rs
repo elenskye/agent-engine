@@ -628,6 +628,16 @@ pub fn check_spec(pkg: &Package, spec: &Spec) -> Result<Vec<Check>> {
 
 /// 同上；受保护分节里的段落不算「残留直接格式」，并核对排版计划是否落实。
 pub fn check_spec_with_plan(pkg: &Package, spec: &Spec, plan: &Plan) -> Result<Vec<Check>> {
+    check_spec_skipping(pkg, spec, plan, &|_| false)
+}
+
+/// 同上；`made` 认出的段（排版生成的目录，编号从 1 起）不照计划的样式映射和文字规则查
+fn check_spec_skipping(
+    pkg: &Package,
+    spec: &Spec,
+    plan: &Plan,
+    made: &dyn Fn(usize) -> bool,
+) -> Result<Vec<Check>> {
     let mut out = Vec::new();
     let styles_xml = pkg.get_str("word/styles.xml")?;
     let sdoc = parse(&styles_xml)?;
@@ -763,7 +773,7 @@ pub fn check_spec_with_plan(pkg: &Package, spec: &Spec, plan: &Plan) -> Result<V
         .find(|(_, s)| s.name == "normal")
         .map(|(id, _)| id.clone())
         .unwrap_or_default();
-    for p in ddoc.descendants().filter(|n| is(n, NS_W, "p")) {
+    for (i, p) in ddoc.descendants().filter(|n| is(n, NS_W, "p")).enumerate() {
         if plan.is_protected(section_of(&p, &sections)) {
             continue;
         }
@@ -788,6 +798,7 @@ pub fn check_spec_with_plan(pkg: &Package, spec: &Spec, plan: &Plan) -> Result<V
             .filter_map(|n| n.text())
             .collect();
         match plan.rule_for(&text) {
+            _ if made(i + 1) => {}
             Some(t) if t != sname => rule_misses += 1,
             Some(_) => {}
             None if plan.style_map.contains_key(&sname)
@@ -852,6 +863,14 @@ pub fn check_spec_with_plan(pkg: &Package, spec: &Spec, plan: &Plan) -> Result<V
         });
     }
     Ok(out)
+}
+
+/// 样式部件；原稿没有的（最简的文档）当成空的
+fn styles_xml_of(pkg: &Package) -> Result<String> {
+    if pkg.get("word/styles.xml").is_none() {
+        return Ok(format!(r#"<w:styles xmlns:w="{NS_W}"/>"#));
+    }
+    pkg.get_str("word/styles.xml")
 }
 
 /// `settings.xml` 里开着双面对称页边距
@@ -1269,7 +1288,7 @@ pub(crate) fn check_protected_mapped(
     // 按段落在文档里的次序对：结构类排版可能在前面加分节符，分节号会变，段落的次序不变
     type Sig = (usize, usize, String, String);
     let sigs = |pkg: &Package, pick: &dyn Fn(usize, usize) -> bool| -> Result<Vec<Sig>> {
-        let sx = pkg.get_str("word/styles.xml")?;
+        let sx = styles_xml_of(pkg)?;
         let sdoc = parse(&sx)?;
         let styles = Styles::new(&sdoc);
         let default_para = sdoc
@@ -1360,7 +1379,7 @@ pub fn verify_all(
             detail: "规范没写 mirror_margins，文档的设置却变了".into(),
         });
     }
-    let mut checks = check_spec_with_plan(after, spec, plan)?;
+    let mut checks = check_spec_skipping(after, spec, plan, &|n| ex.in_toc(n))?;
     checks.extend(crate::verify::extras::style_checks(after, spec)?);
     checks.extend(crate::verify::structure::check(before, after, spec, plan)?);
     if ex.shifted() {
@@ -1413,10 +1432,7 @@ fn own_twips_indent(ind: Option<Node>) -> bool {
 }
 
 pub fn check_own_indents(before: &Package, after: &Package) -> Result<Vec<Check>> {
-    let (bs, as_) = (
-        before.get_str("word/styles.xml")?,
-        after.get_str("word/styles.xml")?,
-    );
+    let (bs, as_) = (styles_xml_of(before)?, styles_xml_of(after)?);
     if !as_.contains("Chars=\"") {
         return Ok(Vec::new());
     }
@@ -1605,7 +1621,7 @@ fn blocks_of(
 
 /// 按段落次序：每段的段前分页是否叠在已有的分页上；段落开头文字；段落编号
 fn doubled_breaks(pkg: &Package) -> Result<Vec<(bool, String, usize)>> {
-    let styles_xml = pkg.get_str("word/styles.xml")?;
+    let styles_xml = styles_xml_of(pkg)?;
     let sdoc = parse(&styles_xml)?;
     let styles = Styles::new(&sdoc);
     let default_para = sdoc
@@ -1676,7 +1692,7 @@ pub fn check_page_breaks(before: &Package, after: &Package) -> Result<Vec<Check>
     let b = doubled_breaks(before)?;
     let a = doubled_breaks(after)?;
     let any_pbb = {
-        let styles_xml = after.get_str("word/styles.xml")?;
+        let styles_xml = styles_xml_of(after)?;
         styles_xml.contains("pageBreakBefore")
             || after
                 .get_str("word/document.xml")?
@@ -1701,9 +1717,7 @@ pub(crate) fn check_page_breaks_mapped(
     after: &Package,
     back: &dyn Fn(usize) -> Option<usize>,
 ) -> Result<Vec<Check>> {
-    let any_pbb = after
-        .get_str("word/styles.xml")?
-        .contains("pageBreakBefore")
+    let any_pbb = styles_xml_of(after)?.contains("pageBreakBefore")
         || after
             .get_str("word/document.xml")?
             .contains("pageBreakBefore");

@@ -110,6 +110,15 @@ fn expected_breaks(before: &Package, spec: &Spec, plan: &Plan) -> Result<usize> 
         .count())
 }
 
+/// 正文末尾有没有分节属性
+fn has_last_section(pkg: &Package) -> Result<bool> {
+    let xml = pkg.get_str(DOC)?;
+    Ok(parse(&xml)?
+        .descendants()
+        .find(|n| is(n, "body"))
+        .is_some_and(|b| child(b, "sectPr").is_some()))
+}
+
 /// 内容类型登记：排版后 = 排版前 + 每个新部件一条 Override
 fn content_types_ok(
     before: &Package,
@@ -194,29 +203,40 @@ pub fn compare(
     let mut problems = verify::compare(&sb, &sa);
     problems.extend(order_problems(before, after));
     problems.extend(crate::verify::extras::toc_problems(before, after, &ex)?);
-    if spec.structure.is_empty() {
-        return Ok(problems);
-    }
     let parts_wanted = zoned(spec, plan)
         && (spec.structure.header.is_some() || spec.structure.page_numbers.is_some());
     let new_parts: BTreeMap<String, &'static str> = sa
         .parts
         .keys()
         .filter(|n| !sb.parts.contains_key(*n))
-        .filter_map(|n| new_part_kind(n).map(|k| (n.clone(), k)))
+        .filter_map(|n| {
+            // 原稿没有样式、设置部件的，排版补上
+            let base = match n.as_str() {
+                "word/styles.xml" => Some("styles"),
+                "word/settings.xml" => Some("settings"),
+                _ => None,
+            };
+            base.or_else(|| new_part_kind(n).filter(|_| parts_wanted))
+                .map(|k| (n.clone(), k))
+        })
         .collect();
-    let types_ok = parts_wanted && content_types_ok(before, after, &new_parts);
-    let rel_ok = parts_wanted && rels_ok(before, after, &new_parts);
+    let touched = parts_wanted || !new_parts.is_empty();
+    let types_ok = touched && content_types_ok(before, after, &new_parts);
+    let rel_ok = touched && rels_ok(before, after, &new_parts);
     let sections = |s: &verify::Snapshot| {
         s.stories
             .get(DOC)
             .and_then(|st| st.counts.get("分节").copied())
             .unwrap_or(0)
     };
-    let breaks_ok = sections(&sa) == sections(&sb) + expected_breaks(before, spec, plan)?;
+    // 原稿正文末尾没有分节属性的，排版补一个
+    let last = usize::from(!has_last_section(before)? && has_last_section(after)?);
+    let breaks_ok = sections(&sa) == sections(&sb) + expected_breaks(before, spec, plan)? + last;
     problems.retain(|p| {
         let allowed = match (p.kind.as_str(), p.part.as_str()) {
-            ("新增部件", name) => parts_wanted && new_parts.contains_key(name),
+            ("新增部件", RELS) => rel_ok,
+            ("新增部件", "word/styles.xml" | "word/settings.xml") => rel_ok && types_ok,
+            ("新增部件", name) => new_parts.contains_key(name),
             ("部件被改动", TYPES) => types_ok,
             // 关系文件既按内容比（关系变化），也按字节比（部件被改动）
             ("关系变化", RELS) | ("部件被改动", RELS) => rel_ok,

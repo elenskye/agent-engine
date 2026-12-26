@@ -1214,7 +1214,22 @@ impl Walker<'_> {
         // 规范没写的边距保留原值
         let settings = page.margin_settings();
         if !settings.is_empty() {
+            let missing = sect.child(&q(&w, "pgMar")).is_none();
             let mar = sect.ensure_child(&q(&w, "pgMar"), &w, SECT_ORDER);
+            // 新加的七项都要有（schema 必填），规范没写的照 Word 的空白文档
+            if missing {
+                for (k, v) in [
+                    ("top", "1440"),
+                    ("right", "1440"),
+                    ("bottom", "1440"),
+                    ("left", "1440"),
+                    ("header", "720"),
+                    ("footer", "720"),
+                    ("gutter", "0"),
+                ] {
+                    mar.set_attr(&q(&w, k), v);
+                }
+            }
             for (k, cm) in settings {
                 let (key, new) = (q(&w, k), cm_to_twips(cm));
                 // 原来没写的按 0 算
@@ -1724,6 +1739,70 @@ fn mirror_margins(pkg: &mut Package, want: bool, notes: &mut Vec<String>) -> Res
     Ok(true)
 }
 
+/// 最简的文档没有样式、设置部件：补空白的，连同关系和内容类型（核对在 `verify::structure`）。
+/// 关系指到别处的不补，照旧报缺部件
+fn complete(pkg: &mut Package, settings: bool) -> Result<()> {
+    const RELS: &str = "word/_rels/document.xml.rels";
+    const TYPES: &str = "[Content_Types].xml";
+    const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let known = crate::package::relationships(pkg, RELS);
+    let lacks = |kind: &str| {
+        pkg.get(&format!("word/{kind}.xml")).is_none()
+            && !known.iter().any(|r| r.1.ends_with(&format!("/{kind}")))
+    };
+    let mut add = Vec::new();
+    if lacks("styles") {
+        add.push(("styles", r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#));
+    }
+    if settings && lacks("settings") {
+        add.push(("settings", ""));
+    }
+    if add.is_empty() {
+        return Ok(());
+    }
+    let insert = |src: String, root: &str, new: String| -> Result<String> {
+        let mut doc = xml::parse(&src)?;
+        if doc.root.local() != root {
+            return Err(Error::damaged(format!("根元素不是 {root}")));
+        }
+        let extra = xml::parse(&new)?;
+        doc.root.children.extend(extra.root.children);
+        Ok(doc.to_xml())
+    };
+    let mut rels = match pkg.get(RELS) {
+        Some(_) => pkg.get_str(RELS)?,
+        None => r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#.into(),
+    };
+    let mut types = pkg.get_str(TYPES)?;
+    for (kind, body) in add {
+        let id = (1..)
+            .map(|n| format!("rIdBase{n}"))
+            .find(|id| !rels.contains(&format!("\"{id}\"")))
+            .unwrap_or_default();
+        rels = insert(
+            rels,
+            "Relationships",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="{id}" Type="{OFFICE}/{kind}" Target="{kind}.xml"/></Relationships>"#
+            ),
+        )?;
+        types = insert(
+            types,
+            "Types",
+            format!(
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/></Types>"#
+            ),
+        )?;
+        pkg.set(
+            &format!("word/{kind}.xml"),
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:{kind} xmlns:w="{NS_W}">{body}</w:{kind}>"#).into_bytes(),
+        );
+    }
+    pkg.set(RELS, rels.into_bytes());
+    pkg.set(TYPES, types.into_bytes());
+    Ok(())
+}
+
 /// 同 [`apply_with_plan`]，逐部件查 `cancel`。取消时 `pkg` 可能排了一半：调用方交的是副本（`run_cancellable`）
 fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> Result<Report> {
     cancel.check()?;
@@ -1731,6 +1810,12 @@ fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> 
         spec: spec.name.clone(),
         ..Report::default()
     };
+    complete(
+        pkg,
+        spec.update_fields_on_open
+            || spec.page.mirror_margins == Some(true)
+            || !spec.structure.is_empty(),
+    )?;
     let styles_resolver = |pkg: &Package| -> Result<Resolver> {
         let doc = xml::parse(&pkg.get_str("word/styles.xml")?)?;
         let w = doc.prefix_of(NS_W).ok_or_else(|| {
@@ -1787,6 +1872,14 @@ fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> 
             if src.contains(" TOC ") || src.contains("PAGEREF") {
                 rep.notes.push("文档含目录或页码引用：显示的页码是缓存值，排版后可能变化。在 Word 里全选后按 F9 更新域，或在规范里打开 update_fields_on_open".into());
             }
+        }
+        // 最简的文档末尾没有分节属性，页面设置没处写：补一个空的
+        if part == "word/document.xml"
+            && (spec.page.paper.is_some() || !spec.page.margin_settings().is_empty())
+            && let Some(body) = doc.root.child_mut(&q(&w, "body"))
+            && body.child(&q(&w, "sectPr")).is_none()
+        {
+            body.children.push(xml::Node::El(El::new(q(&w, "sectPr"))));
         }
         let mut walker = Walker {
             w: w.clone(),
