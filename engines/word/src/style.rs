@@ -686,7 +686,7 @@ pub fn apply_cancellable(
 
     cancel.check()?;
     let bytes = pkg.write()?;
-    let after = Package::read(&bytes)?;
+    let after = crate::verify::pkg::read(&bytes)?;
     let checks = check(
         original,
         &after,

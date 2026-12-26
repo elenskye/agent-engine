@@ -1910,7 +1910,7 @@ pub fn run_cancellable(
     let report = apply_inner(&mut pkg, spec, plan, cancel)?;
     cancel.check()?;
     let bytes = pkg.write()?;
-    let after = Package::read(&bytes)?;
+    let after = crate::verify::pkg::read(&bytes)?;
     let (mut problems, checks) = crate::verify::verify_all(original, &after, spec, plan)?;
     problems.extend(crate::verify::check_para_map(
         original,

@@ -13,8 +13,9 @@ use roxmltree::{Document as Tree, Node};
 use super::{NoteKind, OpKind};
 use crate::document::Document;
 use crate::dom::is;
-use crate::package::{Package, relationships};
-use crate::patch::{content_type, rels_path, resolve_target};
+use crate::package::relationships;
+use crate::patch::content_type;
+use crate::verify::pkg::{read, rels_path, target_of};
 use crate::{NS_W, verify};
 
 /// 说好的一处
@@ -142,7 +143,7 @@ pub(crate) fn verify(
     allowed: &BTreeSet<String>,
 ) -> Result<(), String> {
     let op = old.package();
-    let np = Package::read(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let np = read(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     // 部件
     for name in op.names() {
         match np.get(name) {
@@ -234,7 +235,7 @@ pub(crate) fn verify(
                 return Err(format!("新建的{name}部件没有分隔线（id -1、0）"));
             }
             let rel = relationships(&np, &rels_path(main)).into_iter().any(|r| {
-                r.1.ends_with(&format!("/{}", kind.plural())) && resolve_target(main, &r.2) == *part
+                r.1.ends_with(&format!("/{}", kind.plural())) && target_of(main, &r.2) == *part
             });
             if !rel {
                 return Err(format!("正文没有指向新{name}部件的关系"));

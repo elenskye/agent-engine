@@ -64,7 +64,7 @@ pub(crate) fn values(
     written: &BTreeMap<String, usize>,
     controls: &[ControlFill],
 ) -> Result<(), String> {
-    let new = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let new = crate::verify::pkg::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let (op, np) = (old.package(), new.package());
     for e in &op.entries {
         match np.get(&e.name) {

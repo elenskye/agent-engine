@@ -1890,7 +1890,7 @@ fn check(
     expect: &[Expect],
     new_parts: &[(String, String)],
 ) -> std::result::Result<(), String> {
-    let after_doc = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let after_doc = crate::verify::pkg::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let after = crate::patch::read_all(&after_doc).map_err(|e| format!("新文件读不了：{e}"))?;
     // 别的部件逐字节一样
     let old_pkg = doc.package();
@@ -2040,7 +2040,7 @@ fn check_tracked(
     revs: &Revisions,
     track: &Track,
 ) -> std::result::Result<(), String> {
-    let after_doc = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let after_doc = crate::verify::pkg::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let after = crate::patch::read_all(&after_doc).map_err(|e| format!("新文件读不了：{e}"))?;
     let mut parts = Vec::new();
     let mut body: Vec<(usize, &Outcome)> = Vec::new();

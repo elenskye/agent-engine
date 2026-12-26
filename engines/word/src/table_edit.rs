@@ -3094,7 +3094,7 @@ fn apply_tampered(
     let bytes = pkg.write()?;
     cancel.check()?;
     patch::verify_change(doc, &reading, &bytes, &ex).map_err(Error::VerifyFailed)?;
-    let new_doc = Document::open(&bytes)?;
+    let new_doc = crate::verify::pkg::open(&bytes)?;
     let new_src = new_doc.package().get_str(&main)?;
     let list: Vec<Expected> = expected.iter().map(|e| e.1.clone()).collect();
     let shapes = verify_tables(&old_cells, &new_src, &list).map_err(Error::VerifyFailed)?;

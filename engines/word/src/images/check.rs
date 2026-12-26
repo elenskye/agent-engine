@@ -21,6 +21,7 @@ use crate::package::{Package, relationships};
 use crate::patch::{self, Shift};
 use crate::read::Container;
 use crate::verify;
+use crate::verify::pkg::{open, rels_path, target_of};
 use crate::{NS_A, NS_R, Result};
 
 /// 说好的一处改动（`edit` 填）
@@ -73,7 +74,7 @@ pub(crate) fn verify(
     shifts: &[Shift],
     media: &BTreeMap<String, Vec<u8>>,
 ) -> std::result::Result<BTreeMap<usize, usize>, String> {
-    let new = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let new = open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let (listing, spots) = patch::read_all(&new)
         .and_then(|r| list_with(&new, &r))
         .map_err(|e| format!("新文件列不出图片：{e}"))?;
@@ -333,14 +334,14 @@ fn media_part<'p>(
     source: &str,
     rid: &str,
 ) -> std::result::Result<(String, &'p [u8], Format), String> {
-    let (_, ty, target, mode) = relationships(pkg, &patch::rels_path(source))
+    let (_, ty, target, mode) = relationships(pkg, &rels_path(source))
         .into_iter()
         .find(|r| r.0 == rid)
         .ok_or_else(|| format!("关系 {rid} 没有"))?;
     if !ty.ends_with("/image") || mode == "External" {
         return Err(format!("关系 {rid} 不是文档里的图片"));
     }
-    let part = patch::resolve_target(source, &target);
+    let part = target_of(source, &target);
     let bytes = pkg.get(&part).ok_or_else(|| format!("找不到 {part}"))?;
     let Some(Kind::Image(format)) = sniff::recognize(bytes) else {
         return Err(format!("{part} 认不出是图片"));
@@ -442,7 +443,7 @@ fn clean_svg(bytes: &[u8]) -> std::result::Result<(f64, f64), String> {
 fn dangling(pkg: &Package, part: &str) -> Result<BTreeSet<String>> {
     let xml = pkg.get_str(part)?;
     let tree = verify::parse(&xml)?;
-    let ids: BTreeSet<String> = relationships(pkg, &patch::rels_path(part))
+    let ids: BTreeSet<String> = relationships(pkg, &rels_path(part))
         .into_iter()
         .map(|r| r.0)
         .collect();
@@ -468,7 +469,7 @@ fn orphans(pkg: &Package) -> BTreeSet<String> {
         let source = format!("{dir}{file}");
         for (_, _, target, mode) in relationships(pkg, name) {
             if mode != "External" {
-                targeted.insert(patch::resolve_target(&source, &target));
+                targeted.insert(target_of(&source, &target));
             }
         }
     }
@@ -482,7 +483,7 @@ fn orphans(pkg: &Package) -> BTreeSet<String> {
 /// 一个部件的图片关系里没人用的
 fn unused(pkg: &Package, part: &str) -> Result<BTreeSet<String>> {
     let used = patch::rel_ids_used(&pkg.get_str(part)?)?;
-    Ok(relationships(pkg, &patch::rels_path(part))
+    Ok(relationships(pkg, &rels_path(part))
         .into_iter()
         .filter(|(id, ty, _, _)| ty.ends_with("/image") && !used.contains(id))
         .map(|r| r.0)

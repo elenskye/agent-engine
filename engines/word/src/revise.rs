@@ -1253,7 +1253,7 @@ fn verify_with(
     bytes: &[u8],
     all_done: bool,
 ) -> std::result::Result<usize, String> {
-    let new = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let new = crate::verify::pkg::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     patch::read_all(&new).map_err(|e| format!("新文件读不了：{e}"))?;
     let (op, np) = (old.package(), new.package());
     // 部件：做了修订的以外逐字节一样，不多不少

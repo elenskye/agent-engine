@@ -956,7 +956,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
     patch::verify_change(doc, &reading, &bytes, &ex).map_err(Error::VerifyFailed)?;
 
     // 公式逐段读回来比：位置、LaTeX
-    let new = Document::open(&bytes)?;
+    let new = crate::verify::pkg::open(&bytes)?;
     let new_src = new.package().get_str(&main)?;
     let new_tree = outline::parse(&new_src).map_err(|e| e.in_part(&main))?;
     let new_ps = patch::body_paras(&new_tree);

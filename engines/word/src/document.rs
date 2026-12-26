@@ -99,6 +99,15 @@ impl Document {
         self.focus.as_ref()
     }
 
+    /// 核对自己读出来的包（`verify::pkg`）
+    pub(crate) fn from_parts(pkg: Package, main: String) -> Self {
+        Document {
+            pkg,
+            main,
+            focus: None,
+        }
+    }
+
     /// 底下的包（读写部件用）
     pub fn package(&self) -> &Package {
         &self.pkg

@@ -7,6 +7,7 @@
 
 pub(crate) mod clean;
 pub mod extras;
+pub(crate) mod pkg;
 pub(crate) mod revisions;
 pub mod structure;
 pub(crate) mod track;

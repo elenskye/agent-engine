@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use engine_core::opc;
 use roxmltree::{Document as Tree, Node};
 use serde::Serialize;
 
@@ -1180,10 +1181,7 @@ const NS_O: &str = "urn:schemas-microsoft-com:office:office";
 
 /// 部件的 .rels 路径：`word/document.xml` → `word/_rels/document.xml.rels`
 pub(crate) fn rels_path(part: &str) -> String {
-    match part.rsplit_once('/') {
-        Some((dir, name)) => format!("{dir}/_rels/{name}.rels"),
-        None => format!("_rels/{part}.rels"),
-    }
+    opc::rels_of(part)
 }
 
 /// .rels 路径 → 它说的那个部件（包本身的 `_rels/.rels` 是空字符串）
@@ -1194,40 +1192,12 @@ pub(crate) fn source_of_rels(rels: &str) -> Option<String> {
 
 /// 关系的 Target → 包里的部件名（相对 `source` 所在的目录；`/` 开头的是包的根）
 pub(crate) fn resolve_target(source: &str, target: &str) -> String {
-    let dir = source.rsplit_once('/').map_or("", |x| x.0);
-    let path = match target.strip_prefix('/') {
-        Some(abs) => abs.to_string(),
-        None if dir.is_empty() => target.to_string(),
-        None => format!("{dir}/{target}"),
-    };
-    let mut out: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                out.pop();
-            }
-            s => out.push(s),
-        }
-    }
-    out.join("/")
+    opc::resolve(opc::dir_of(source), target, opc::AboveRoot::Clamp).unwrap_or_default()
 }
 
 /// 部件 `part` 相对 `source` 的 Target（`word/document.xml` 指 `word/media/a.png` 是 `media/a.png`）
 pub(crate) fn relative_target(source: &str, part: &str) -> String {
-    let from: Vec<&str> = source
-        .rsplit_once('/')
-        .map_or(Vec::new(), |x| x.0.split('/').collect());
-    let to: Vec<&str> = part.split('/').collect();
-    let same = from
-        .iter()
-        .zip(&to)
-        .take_while(|(a, b)| a == b)
-        .count()
-        .min(to.len().saturating_sub(1));
-    let mut out: Vec<&str> = vec![".."; from.len() - same];
-    out.extend(&to[same..]);
-    out.join("/")
+    opc::relative(source, part)
 }
 
 /// 在元素最后加内容要做的替换。自闭合的（`<w:styles/>`）整个 `/>` 换掉、补上结束标签：
@@ -1702,7 +1672,7 @@ pub(crate) fn verify_change(
     bytes: &[u8],
     ex: &Expect,
 ) -> std::result::Result<(), String> {
-    let new = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let new = crate::verify::pkg::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let after = read_all(&new).map_err(|e| format!("新文件读不了：{e}"))?;
     let (op, np) = (old.package(), new.package());
 
@@ -1801,13 +1771,17 @@ pub(crate) fn verify_change(
     for name in ex.parts.iter().chain(&ex.new_parts) {
         let Some(source) = name
             .ends_with(".rels")
-            .then(|| source_of_rels(name))
+            .then(|| crate::verify::pkg::owner_of(name))
             .flatten()
         else {
             continue;
         };
         for (id, _, target, mode) in relationships(np, name) {
-            if mode != "External" && np.get(&resolve_target(&source, &target)).is_none() {
+            if mode != "External"
+                && np
+                    .get(&crate::verify::pkg::target_of(&source, &target))
+                    .is_none()
+            {
                 return Err(format!("{name} 的关系 {id} 指的部件 {target} 不在包里"));
             }
         }

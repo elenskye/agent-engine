@@ -3,12 +3,16 @@
 //! 从 Pith docx-engine 搬来，行为不变；错误改用本引擎的 `Error`。
 
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
+use std::io::Cursor;
 
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use engine_core::opc;
+use zip::ZipArchive;
 
 use crate::{Error, Result};
+
+/// 解压后的上限，防压缩炸弹：单个部件（Excel 是 500 MB），整个包（这里全部读进内存）。
+const MAX_PART: u64 = 500 << 20;
+const MAX_TOTAL: u64 = 1 << 30;
 
 #[derive(Clone)]
 pub struct Entry {
@@ -33,18 +37,36 @@ impl Package {
         }
     }
 
+    /// 核对自己读出来的部件（`verify::pkg`）
+    pub(crate) fn from_entries(entries: Vec<Entry>) -> Self {
+        Package {
+            entries,
+            ..Self::new()
+        }
+    }
+
+    /// 读出全部部件。解压后超过上限的报 `Damaged`。
     pub fn read(bytes: &[u8]) -> Result<Self> {
+        Self::read_within(bytes, MAX_PART, MAX_TOTAL)
+    }
+
+    fn read_within(bytes: &[u8], max_part: u64, max_total: u64) -> Result<Self> {
         let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(Error::damaged)?;
         let mut entries = Vec::with_capacity(zip.len());
+        let mut left = max_total;
         for i in 0..zip.len() {
-            let mut f = zip.by_index(i).map_err(Error::damaged)?;
+            let f = zip.by_index_raw(i).map_err(Error::damaged)?;
             if f.is_dir() {
                 continue;
             }
             let name = f.name().map_err(Error::damaged)?.into_owned();
-            let mut data = Vec::new();
-            f.read_to_end(&mut data)
-                .map_err(|e| Error::damaged(e).in_part(&name))?;
+            drop(f);
+            let data = opc::read(&mut zip, i, max_part.min(left)).map_err(|e| match e {
+                opc::Error::Zip(e) => Error::damaged(e),
+                opc::Error::Io(e) => Error::damaged(e).in_part(&name),
+                e @ opc::Error::TooLarge => Error::damaged(e).in_part(&name),
+            })?;
+            left -= data.len() as u64;
             entries.push(Entry {
                 name,
                 data,
@@ -235,22 +257,16 @@ impl Package {
                 .collect(),
             None => BTreeMap::new(),
         };
-        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut out = opc::Writer::new();
         for e in &self.entries {
             match (&mut src, index.get(&e.name)) {
                 (Some(z), Some(&i)) if !e.changed => {
-                    let f = z.by_index_raw(i).map_err(zerr)?;
-                    out.raw_copy_file(f).map_err(zerr)?;
+                    out.copy(z.by_index_raw(i).map_err(zerr)?).map_err(zerr)?;
                 }
-                _ => {
-                    out.start_file(e.name.as_str(), opts).map_err(zerr)?;
-                    out.write_all(&e.data)
-                        .map_err(|e| Error::Internal(e.to_string()))?;
-                }
+                _ => out.put(&e.name, &e.data, None).map_err(zerr)?,
             }
         }
-        Ok(out.finish().map_err(zerr)?.into_inner())
+        out.finish().map_err(zerr)
     }
 }
 
@@ -310,9 +326,10 @@ pub fn story_parts(pkg: &Package) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::patch::{relative_target, rels_path, resolve_target, source_of_rels};
 
-    /// 迁到 `engine_core::opc` 之前的行为：多余的 `..` 停在包根，不解百分号；关系文件反查收不标准的名字。
+    /// 和迁到 `engine_core::opc` 之前一样：多余的 `..` 停在包根，不解百分号；关系文件反查收不标准的名字。
     #[test]
     fn odd_targets() {
         for (source, target, want) in [
@@ -337,5 +354,24 @@ mod tests {
         assert_eq!(relative_target("a.xml", "b.xml"), "b.xml");
         assert_eq!(relative_target("a/b/c.xml", "a/d.xml"), "../d.xml");
         assert_eq!(relative_target("A/b.xml", "a/c.xml"), "../a/c.xml");
+    }
+
+    /// 单个部件、整个包各有上限；正好到上限的读得了，报的是损坏、带部件名。
+    #[test]
+    fn oversized_packages_are_refused() {
+        let mut pkg = Package::new();
+        pkg.set("a.xml", vec![b'a'; 600]);
+        pkg.set("b.xml", vec![b'b'; 500]);
+        let bytes = pkg.write().unwrap();
+        assert_eq!(
+            Package::read_within(&bytes, 600, 1100).unwrap().names(),
+            ["a.xml", "b.xml"]
+        );
+        for (part, total, at) in [(599, 5000, "a.xml"), (600, 1099, "b.xml")] {
+            let error = Package::read_within(&bytes, part, total).err().unwrap();
+            assert_eq!(error.kind(), "damaged");
+            assert_eq!(error.detail(), Some("部件解压后超过上限"));
+            assert!(error.to_string().contains(at), "{error}");
+        }
     }
 }

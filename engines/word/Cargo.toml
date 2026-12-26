@@ -15,7 +15,7 @@ default = []
 samples = []
 
 [dependencies]
-engine-core = { path = "../../core" }
+engine-core = { path = "../../core", features = ["opc"] }
 engine-image = { path = "../image", features = ["codecs", "svg"] }
 pulldown-cmark = { version = "^0.13.6", default-features = false }
 quick-xml = "^0.42.0"

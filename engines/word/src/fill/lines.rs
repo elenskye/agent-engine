@@ -419,7 +419,7 @@ fn check_new(
     likes: &[Option<String>],
     sect: Option<&str>,
 ) -> std::result::Result<(), String> {
-    let new = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let new = crate::verify::pkg::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let src = new.package().get_str(main).map_err(|e| e.to_string())?;
     let tree = roxmltree::Document::parse(&src).map_err(|e| format!("{main} 解析不了：{e}"))?;
     let ps: Vec<Node> = tree

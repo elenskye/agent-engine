@@ -16,7 +16,7 @@ use crate::document::Document;
 use crate::dom::is;
 use crate::notes::NoteKind;
 use crate::package::{Package, relationships};
-use crate::patch::rels_path;
+use crate::verify::pkg::{read, rels_path};
 use crate::{NS_R, NS_W};
 
 /// 交叉引用的结果怎么核对
@@ -367,7 +367,7 @@ pub(super) fn count_seq(
     for (_, ty, target, mode) in relationships(pkg, &rels_path(main)) {
         let foot = ty.ends_with("/footnotes");
         if mode != "External" && (foot || ty.ends_with("/endnotes")) {
-            let part = crate::patch::resolve_target(main, &target);
+            let part = crate::verify::pkg::target_of(main, &target);
             texts.push((foot, part.clone(), pkg.get_str(&part)?));
         }
     }
@@ -397,7 +397,7 @@ pub(crate) fn verify(
     allowed: &BTreeSet<String>,
 ) -> std::result::Result<Found, String> {
     let old_pkg = doc.package();
-    let new_pkg = Package::read(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let new_pkg = read(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let main = doc.main_part();
     // 说好的部件以外逐字节一样
     let names: BTreeSet<&str> = old_pkg.names().into_iter().chain(new_pkg.names()).collect();

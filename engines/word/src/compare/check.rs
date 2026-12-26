@@ -317,7 +317,7 @@ pub(crate) fn check(
     out: &[u8],
     claim: &Claim,
 ) -> Result<(), String> {
-    let doc = Document::open(out).map_err(|e| format!("结果打不开：{e}"))?;
+    let doc = crate::verify::pkg::open(out).map_err(|e| format!("结果打不开：{e}"))?;
     let (np, op) = (new.package(), doc.package());
     let main = new.main_part();
     if doc.main_part() != main {

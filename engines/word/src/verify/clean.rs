@@ -17,6 +17,7 @@ use roxmltree::Node;
 use crate::clean::{NS_CP, NS_DC, NS_EP, Options, REL_APP, REL_CORE, REL_CUSTOM};
 use crate::document::Document;
 use crate::package::{Package, relationships};
+use crate::verify::pkg::{open, rels_path, target_of};
 use crate::verify::revisions as vr;
 use crate::{NS_W, patch, revisions, verify};
 
@@ -66,10 +67,10 @@ struct Hide {
 
 impl Hide {
     fn of(pkg: &Package, main: &str) -> Hide {
-        let path = relationships(pkg, &patch::rels_path(main))
+        let path = relationships(pkg, &rels_path(main))
             .into_iter()
             .find(|r| r.1.ends_with("/styles"))
-            .map(|r| patch::resolve_target(main, &r.2))
+            .map(|r| target_of(main, &r.2))
             .unwrap_or_else(|| "word/styles.xml".into());
         let mut styles = HashMap::new();
         let mut normal = None;
@@ -207,7 +208,7 @@ fn marks(t: &roxmltree::Document, hide: &Hide) -> usize {
 }
 
 pub(crate) fn verify(mid: &Document, bytes: &[u8], ex: &Expect) -> Result<(), String> {
-    let new = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let new = open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     patch::read_all(&new).map_err(|e| format!("新文件读不了：{e}"))?;
     let (mp, np) = (mid.package(), new.package());
     let main = mid.main_part();
@@ -234,7 +235,7 @@ pub(crate) fn verify(mid: &Document, bytes: &[u8], ex: &Expect) -> Result<(), St
         };
         let source = format!("{dir}{}", name.strip_suffix(".rels").unwrap_or(name));
         for (_, _, target, mode) in relationships(np, path) {
-            let to = patch::resolve_target(&source, &target);
+            let to = target_of(&source, &target);
             if mode != "External" && np.get(&to).is_none() && mp.get(&to).is_some() {
                 return Err(format!("{path} 里的关系指着删掉的部件 {to}"));
             }
@@ -359,7 +360,7 @@ pub(crate) fn verify(mid: &Document, bytes: &[u8], ex: &Expect) -> Result<(), St
 
     // 批注部件
     if ex.opts.comments {
-        let rels = relationships(np, &patch::rels_path(main));
+        let rels = relationships(np, &rels_path(main));
         let ct = np
             .get_str(patch::CONTENT_TYPES)
             .map_err(|e| e.to_string())?;
@@ -382,7 +383,7 @@ pub(crate) fn verify(mid: &Document, bytes: &[u8], ex: &Expect) -> Result<(), St
         root_rels
             .iter()
             .find(|r| r.3 != "External" && r.1.rsplit('/').next() == Some(ty))
-            .map(|r| patch::resolve_target("", &r.2))
+            .map(|r| target_of("", &r.2))
     };
     let filled = |src: &str, ns: &str, name: &str| -> Option<String> {
         let t = verify::parse(src).ok()?;
@@ -470,9 +471,9 @@ pub(crate) fn verify(mid: &Document, bytes: &[u8], ex: &Expect) -> Result<(), St
 }
 
 fn settings_of(pkg: &Package, main: &str) -> Option<String> {
-    let path = relationships(pkg, &patch::rels_path(main))
+    let path = relationships(pkg, &rels_path(main))
         .into_iter()
         .find(|r| r.1.ends_with("/settings"))
-        .map(|r| patch::resolve_target(main, &r.2))?;
+        .map(|r| target_of(main, &r.2))?;
     pkg.get_str(&path).ok()
 }

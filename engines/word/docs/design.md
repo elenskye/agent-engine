@@ -71,7 +71,7 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 
 每个写工具写出前独立核对，不过报 `verify_failed`、不交文件：
 
-- **另一条路**：核对用 roxmltree 自己读新旧两份，不调写入的代码。
+- **另一条路**：核对用 roxmltree 自己读新旧两份，不调写入的代码；新文件的包也自己读（`src/verify/pkg.rs`），不经过 `Package::read`、`Document::open`、`engine_core::opc`（`tests/rules.rs` 守着）。
 - **该不变的逐字节不变**：说好的部件和段以外一字不差，域代码、书签、修订这类元素个数正好是说好的增减。
 - **改了的读回来比**。
 - 单元测试把写出的文件故意改坏，核对要拦得下。

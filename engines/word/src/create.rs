@@ -582,22 +582,7 @@ fn part_target(rels_owner: &str, target: &str) -> String {
     if let Some(t) = target.strip_prefix('/') {
         return t.to_string();
     }
-    let dir = rels_owner.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-    let mut parts: Vec<&str> = if dir.is_empty() {
-        Vec::new()
-    } else {
-        dir.split('/').collect()
-    };
-    for piece in target.split('/') {
-        match piece {
-            ".." => {
-                parts.pop();
-            }
-            "." | "" => {}
-            p => parts.push(p),
-        }
-    }
-    parts.join("/")
+    crate::patch::resolve_target(rels_owner, target)
 }
 
 fn template(bytes: &[u8], look: &Look, pal: &Palette) -> Result<FromTemplate> {
@@ -2315,7 +2300,7 @@ fn rels_xml(list: &[(String, String, String, bool)]) -> String {
 /// 写出前核对：每个 XML 部件解析得了；用引擎的「读」读回来，每段的字、标题级别、列表，脚注，表格个数都对得上
 fn check(bytes: &[u8], want: &[Want], notes: &[String], tables: usize) -> Result<()> {
     let fail = |why: String| Error::VerifyFailed(why);
-    let pkg = Package::read(bytes).map_err(|e| fail(format!("压缩包读不回来：{e}")))?;
+    let pkg = crate::verify::pkg::read(bytes).map_err(|e| fail(format!("压缩包读不回来：{e}")))?;
     for e in &pkg.entries {
         if e.name.ends_with(".xml") || e.name.ends_with(".rels") {
             let text =
@@ -2324,7 +2309,7 @@ fn check(bytes: &[u8], want: &[Want], notes: &[String], tables: usize) -> Result
                 .map_err(|x| fail(format!("{} 不是合法的 XML：{x}", e.name)))?;
         }
     }
-    let doc = Document::open(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
+    let doc = crate::verify::pkg::open(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
     let r = doc
         .read(&ReadOptions {
             parts: Parts::ALL,
@@ -2376,7 +2361,7 @@ fn check_pictures(
         return Ok(());
     }
     let fail = |why: String| Error::VerifyFailed(why);
-    let doc = Document::open(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
+    let doc = crate::verify::pkg::open(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
     let (listing, spots) = crate::patch::read_all(&doc)
         .and_then(|r| images::list_with(&doc, &r))
         .map_err(|e| fail(format!("图片读不回来：{e}")))?;
@@ -2414,7 +2399,7 @@ fn check_note_math(bytes: &[u8], want: &[String]) -> Result<()> {
         return Ok(());
     }
     let fail = |why: String| Error::VerifyFailed(why);
-    let pkg = Package::read(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
+    let pkg = crate::verify::pkg::read(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
     let xml = pkg
         .get_str("word/footnotes.xml")
         .map_err(|e| fail(format!("脚注读不回来：{e}")))?;
@@ -2454,7 +2439,7 @@ fn check_math(bytes: &[u8], want: &[WantMath]) -> Result<()> {
         return Ok(());
     }
     let fail = |why: String| Error::VerifyFailed(why);
-    let doc = Document::open(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
+    let doc = crate::verify::pkg::open(bytes).map_err(|e| fail(format!("打不开：{e}")))?;
     let got = math::list(&doc).map_err(|e| fail(format!("公式读不回来：{e}")))?;
     if got.len() != want.len() {
         return Err(fail(format!(

@@ -1956,7 +1956,7 @@ fn write(
 
     // 批注读成表，和说好的比
     let before = model(pkg, cx.main, false)?;
-    let new_doc = Document::open(&bytes)?;
+    let new_doc = crate::verify::pkg::open(&bytes)?;
     let after = model(new_doc.package(), cx.main, true)?;
     let mut want = before.notes.clone();
     for i in &deleted {

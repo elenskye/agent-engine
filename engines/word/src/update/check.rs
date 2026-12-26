@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use roxmltree::{Document as Tree, Node, NodeId};
 
 use crate::NS_W;
-use crate::package::Package;
 
 /// 一个部件里说好的改动（顶层域按先后从 0 数，和搬的那边一样）
 #[derive(Clone, Debug, Default)]
@@ -31,8 +30,8 @@ pub(crate) struct Expect {
 
 /// 核对；不过交回哪里不对
 pub(crate) fn verify(old: &[u8], new: &[u8], ex: &Expect) -> Result<(), String> {
-    let a = Package::read(old).map_err(|e| format!("原件读不出来：{e}"))?;
-    let b = Package::read(new).map_err(|e| format!("新文件读不出来：{e}"))?;
+    let a = crate::verify::pkg::read(old).map_err(|e| format!("原件读不出来：{e}"))?;
+    let b = crate::verify::pkg::read(new).map_err(|e| format!("新文件读不出来：{e}"))?;
     let names_a: BTreeSet<&str> = a.names().into_iter().collect();
     let names_b: BTreeSet<&str> = b.names().into_iter().collect();
     if names_a != names_b {

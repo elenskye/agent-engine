@@ -284,7 +284,7 @@ pub(crate) fn verify(
     main: &str,
     ex: &Expect,
 ) -> Result<(), String> {
-    let new = Document::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
+    let new = crate::verify::pkg::open(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let (op, np) = (old.package(), new.package());
     for e in &op.entries {
         match np.get(&e.name) {
