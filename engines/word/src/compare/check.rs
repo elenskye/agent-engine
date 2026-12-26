@@ -402,7 +402,18 @@ pub(crate) fn check(
     for (source, accept) in [(&new, true), (&old, false)] {
         let (rows, formats) = projection(source, true, !accept, claim);
         let (actual, seen) = projection(&result, accept, false, claim);
-        if rows != actual {
+        // 两稿都有的行，跨列照新稿（写不成修订）；接受后全部、拒绝后插回来的旧行才逐格对跨列。
+        let same_rows = rows.len() == actual.len()
+            && rows.iter().zip(&actual).all(|(want, got)| {
+                (want.table, want.parent) == (got.table, got.parent)
+                    && want.cells.len() == got.cells.len()
+                    && want
+                        .cells
+                        .iter()
+                        .zip(&got.cells)
+                        .all(|(a, b)| a.1 == b.1 && (a.0 == b.0 || !accept && !got.restored))
+            });
+        if !same_rows {
             return Err(format!(
                 "{}后表格归属、行列、跨列或每格文字不对（{} 行，应为 {} 行）",
                 if accept { "接受" } else { "拒绝" },
@@ -473,9 +484,17 @@ pub(crate) fn check(
 }
 
 // 按可见行、格和字读；同一段拆成几个 run 不影响结果。段落标记被并掉时，属性取后一段。
-// 表序、外层单元格、各格的跨度和内容。
-type Cell = (u32, String);
-type Grid = Vec<(usize, Option<(usize, usize)>, Vec<Cell>)>;
+struct GridRow {
+    /// 第几张表
+    table: usize,
+    /// 套在哪一行的第几格里
+    parent: Option<(usize, usize)>,
+    /// 标着删除、从旧稿插回来的行
+    restored: bool,
+    /// 各格的跨度和内容
+    cells: Vec<(u32, String)>,
+}
+type Grid = Vec<GridRow>;
 type Faces = Vec<(char, std::sync::Arc<str>)>;
 
 fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Faces) {
@@ -532,7 +551,6 @@ fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Fac
     };
     let mut cell_index = HashMap::new();
     let mut para_start = None;
-
     let mut ppr = HashMap::new();
     let paired: HashSet<_> = claim.paired_props.values().copied().collect();
     for node in tree.descendants().filter(|n| is(n, "p") || is(n, "tr")) {
@@ -562,7 +580,12 @@ fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Fac
                     .map_or(1, |v| v.parse().unwrap_or(0));
                 cells.push((span, String::new()));
             }
-            grid.push((number, parent, cells));
+            grid.push(GridRow {
+                table: number,
+                parent,
+                restored: child(node, "trPr").is_some_and(|pr| child(pr, "del").is_some()),
+                cells,
+            });
             continue;
         }
         let i = ord;
@@ -600,7 +623,7 @@ fn projection(tree: &Tree, accept: bool, old: bool, claim: &Claim) -> (Grid, Fac
                     _ => continue,
                 };
                 if let Some((row, col)) = cell {
-                    grid[row].2[col].1.push_str(text);
+                    grid[row].cells[col].1.push_str(text);
                 }
                 if claim.track {
                     let id = face.get_or_insert_with(|| std::sync::Arc::<str>::from(sig(r, "rPr")));

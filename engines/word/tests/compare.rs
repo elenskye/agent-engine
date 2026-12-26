@@ -1433,6 +1433,32 @@ fn row_boundary() {
     bad.set("word/document.xml", xml.into_bytes());
     assert!(compare::verify(&n, &out, &bytes(&bad)).is_err());
 }
+
+/// 两稿都有的行只是合并不同：照新稿、提醒，不算核对不过。
+#[test]
+fn merged_columns_follow_the_new_draft() {
+    let old = table(&[&["甲", "乙"], &["丙", "丁"]]);
+    let new = old.replacen("</w:tcPr>", r#"<w:gridSpan w:val="3"/></w:tcPr>"#, 1);
+    assert_ne!(old, new);
+    for (a, b) in [(&old, &new), (&new, &old)] {
+        let make = |t: &str, tail: &str| bytes(&doc(&(t.to_owned() + &para("", &r(tail))), &[]));
+        let (a, b) = (make(a, "旧尾"), make(b, "新尾"));
+        let out = run(&a, &b);
+        assert!(out.warnings.iter().any(|w| w.contains("合并的列数")));
+        let n = Document::open(&b).unwrap();
+        compare::verify(&n, &out, &out.bytes).unwrap();
+        // 字还是逐格对的
+        let mut bad = n.package().clone();
+        bad.set(
+            "word/document.xml",
+            document_xml(&out.bytes)
+                .replacen("丙", "两", 1)
+                .into_bytes(),
+        );
+        assert!(compare::verify(&n, &out, &bytes(&bad)).is_err());
+    }
+}
+
 #[test]
 fn nested_formats() {
     let make = |s: &str| {

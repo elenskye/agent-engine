@@ -354,6 +354,7 @@ fn compare(
             paired_props: HashMap::new(),
             track: opts.track_formats,
             skipped_rows: BTreeSet::new(),
+            respanned: 0,
             formats: 0,
             notices: BTreeSet::new(),
             omitted: BTreeSet::new(),
@@ -441,6 +442,12 @@ fn compare(
             "全部拒绝后会保留 {} 处空段：{}。原因见改动清单。",
             cx.extra_empty.len(),
             cx.extra_empty.join("、")
+        ));
+    }
+    if cx.respanned > 0 {
+        warnings.push(format!(
+            "表格里有 {} 行合并的列数两稿不同：写不成修订，照新稿。",
+            cx.respanned
         ));
     }
     let Some(pkg) = pkg else {
@@ -1100,6 +1107,20 @@ fn cells<'a, 'i>(tr: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
     tr.children().filter(|c| patch::is(c, "tc")).collect()
 }
 
+/// 一行各格跨几列
+fn spans(tr: Node) -> Vec<usize> {
+    cells(tr)
+        .iter()
+        .map(|c| {
+            patch::child(*c, "tcPr")
+                .and_then(|pr| patch::child(pr, "gridSpan"))
+                .and_then(|n| n.attribute((NS_W, "val")))
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(1)
+        })
+        .collect()
+}
+
 fn row_key(tr: Node) -> String {
     let cs = cells(tr);
     format!(
@@ -1192,6 +1213,8 @@ struct Cx<'s> {
     paired_props: HashMap<i64, usize>,
     track: bool,
     skipped_rows: BTreeSet<usize>,
+    /// 两稿都有、跨列不一样的行数
+    respanned: usize,
     formats: usize,
     notices: BTreeSet<String>,
     omitted: BTreeSet<String>,
@@ -2221,6 +2244,7 @@ impl<'s> Cx<'s> {
     }
 
     fn row_pair(&mut self, o: Node, n: Node) -> Result<()> {
+        self.respanned += usize::from(spans(o) != spans(n));
         for (oc, nc) in cells(o).into_iter().zip(cells(n)) {
             self.container(oc, nc)?;
         }
@@ -2241,18 +2265,6 @@ impl<'s> Cx<'s> {
             .map(|n| n.range().start)
             .or_else(|| new_rows.last().map(|n| n.range().end))
             .unwrap_or(usize::MAX - 1);
-        let span = |r: Node| {
-            cells(r)
-                .iter()
-                .map(|c| {
-                    patch::child(*c, "tcPr")
-                        .and_then(|pr| patch::child(pr, "gridSpan"))
-                        .and_then(|n| n.attribute((NS_W, "val")))
-                        .and_then(|v| v.parse::<usize>().ok())
-                        .unwrap_or(1)
-                })
-                .collect::<Vec<_>>()
-        };
         let merging = |r: Node| {
             r.descendants()
                 .any(|n| patch::is(&n, "vMerge") && n.attribute((NS_W, "val")) != Some("restart"))
@@ -2264,9 +2276,9 @@ impl<'s> Cx<'s> {
                 .unwrap_or(0)
         };
         let reason = if near.is_none_or(|r| {
-            span(r) != span(tr)
+            spans(r) != spans(tr)
                 || grid(r) != grid(tr)
-                || (grid(r) > 0 && grid(r) != span(tr).iter().sum::<usize>())
+                || (grid(r) > 0 && grid(r) != spans(tr).iter().sum::<usize>())
         }) || tr.descendants().any(|n| {
             patch::is(&n, "gridBefore") || patch::is(&n, "gridAfter") || patch::is(&n, "hMerge")
         }) {
