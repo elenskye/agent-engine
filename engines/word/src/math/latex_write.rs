@@ -648,6 +648,12 @@ impl Writer {
 
     /// 编号：`(1.3)` → `\tag{1.3}`，别的写法 `\tag*{…}`
     fn tag(&mut self, t: &Row) -> String {
+        if let Some(text) = plain_text(t)
+            && let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+            && inner.chars().all(|c| c.is_ascii_digit() || c == '.')
+        {
+            return format!(r"\tag{{{inner}}}");
+        }
         if let [
             Node::Delim {
                 open: Some('('),

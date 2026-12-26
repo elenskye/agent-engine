@@ -946,6 +946,9 @@ struct WantPicture {
 }
 
 struct Writer<'a> {
+    equation_fields: bool,
+    equation_labels: BTreeMap<String, (String, String)>,
+    equation_counter: i64,
     look: &'a Look,
     lang: Lang,
     pal: Palette,
@@ -1047,6 +1050,32 @@ impl<'a> Writer<'a> {
             Some(n) => self.formula_numbered(latex, n)?,
             None => self.formula(latex, true, None)?,
         };
+        let mut xml = omml_write::omath_para(&w.row, &MATH_NS);
+        if self.equation_fields
+            && let Some(n) = &number
+        {
+            let value = math_edit::seq_value(n).map_err(bad)?;
+            if n.chars().filter(|c| c.is_ascii_digit()).count() != value.to_string().len() {
+                return Err(bad(
+                    "Markdown 域编号只支持单级正整数，按章请用 word_math_edit",
+                ));
+            }
+            let mut native =
+                omml_write::seq_xml("m", "w", n, value != self.equation_counter + 1, "Equation");
+            self.equation_counter = value;
+            if let Some((_, label)) = latex.split_once(r"\label{") {
+                let key = label.split('}').next().unwrap_or("");
+                let name = self
+                    .equation_labels
+                    .get(key)
+                    .ok_or_else(|| bad("读不到公式标签"))?
+                    .0
+                    .clone();
+                native = self.next_bookmark(&name, &native)?;
+            }
+            let range = omml_write::tag_range(&xml, "m").ok_or_else(|| bad("找不到公式编号"))?;
+            xml.replace_range(range, &native);
+        }
         let ind = Some(math_edit::zero_ind("w"));
         Ok(self.para(
             K::Normal,
@@ -1054,7 +1083,7 @@ impl<'a> Writer<'a> {
                 ind,
                 ..PPr::default()
             },
-            &omml_write::omath_para(&w.row, &MATH_NS),
+            &xml,
             Self::wanted(""),
         ))
     }
@@ -1179,8 +1208,34 @@ impl<'a> Writer<'a> {
                         link: base.link,
                     };
                     let t = clean(text);
-                    xml.push_str(&run(&t, &self.rpr(&m)?));
-                    plain.push_str(&t);
+                    let rpr = self.rpr(&m)?;
+                    if self.equation_fields && !m.code && t.contains(r"\ref{") {
+                        let mut rest = t.as_str();
+                        while let Some((lead, key)) = rest.split_once(r"\ref{") {
+                            let (label, tail) =
+                                key.split_once('}').ok_or_else(|| bad("公式引用缺右括号"))?;
+                            let (name, number) = self
+                                .equation_labels
+                                .get(label)
+                                .ok_or_else(|| bad(format!("没有公式标签「{label}」")))?;
+                            self.refs.push(name.clone());
+                            xml.push_str(&run(lead, &rpr));
+                            plain.push_str(lead);
+                            xml.push_str(&crate::fields::field_with_cache(
+                                "w",
+                                &rpr,
+                                &crate::fields::ref_code(name, None, false, true),
+                                number,
+                                true,
+                            ));
+                            rest = tail;
+                        }
+                        xml.push_str(&run(rest, &rpr));
+                        plain.push_str(rest);
+                    } else {
+                        xml.push_str(&run(&t, &rpr));
+                        plain.push_str(&t);
+                    }
                 }
                 Inline::Link { url, inlines } => {
                     let u = url.trim();
@@ -1743,7 +1798,39 @@ pub fn docx(doc: &Doc, opts: &Options) -> Result<Created> {
 
 /// 同 [`docx`]，逐块查 `cancel`（工具包用）：取消了报 `Cancelled`，不交文件
 pub fn docx_cancellable(doc: &Doc, opts: &Options, cancel: &Cancel) -> Result<Created> {
+    docx_with_equations(doc, opts, cancel, false)
+}
+
+pub(crate) fn docx_with_equations(
+    doc: &Doc,
+    opts: &Options,
+    cancel: &Cancel,
+    seq: bool,
+) -> Result<Created> {
     cancel.check()?;
+    let mut equation_labels = BTreeMap::new();
+    if seq {
+        for (i, b) in doc.blocks.iter().enumerate() {
+            if let Block::Math { latex, number } = b
+                && let Some((_, label)) = latex.split_once(r"\label{")
+            {
+                let (key, _) = label
+                    .split_once('}')
+                    .ok_or_else(|| bad("公式标签缺右括号"))?;
+                let n = number
+                    .as_deref()
+                    .ok_or_else(|| bad("带 label 的公式要写 tag"))?;
+                let mark = format!("Eq{}", i + 1);
+                if key.is_empty()
+                    || equation_labels
+                        .insert(key.to_string(), (mark, n.to_string()))
+                        .is_some()
+                {
+                    return Err(bad("公式标签为空或重复"));
+                }
+            }
+        }
+    }
     let look = &doc.look;
     if !(look.size_pt.is_finite() && (5.0..=72.0).contains(&look.size_pt)) {
         return Err(bad("正文字号要在 5–72 磅"));
@@ -1804,6 +1891,9 @@ pub fn docx_cancellable(doc: &Doc, opts: &Options, cancel: &Cancel) -> Result<Cr
     };
 
     let mut w = Writer {
+        equation_labels,
+        equation_fields: seq,
+        equation_counter: 0,
         look,
         lang: opts.lang,
         pal,

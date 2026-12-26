@@ -53,11 +53,23 @@ pub(crate) fn text_xml(w: &str, text: &str) -> String {
 /// 一个复杂域：开始、代码、分开、结果、结束，每样一个 run（Word 的写法），格式都是 `rpr`（`w:rPr` 原文，可空）。
 /// `result` 空时结果那一段什么都不写，等 [`super::refresh`] 填
 pub fn field_xml(w: &str, rpr: &str, instr: &str, result: &str) -> String {
+    field_with_cache(w, rpr, instr, result, false)
+}
+
+pub(crate) fn field_with_cache(
+    w: &str,
+    rpr: &str,
+    instr: &str,
+    result: &str,
+    math: bool,
+) -> String {
     let r = tag(w, "r");
     let fc = tag(w, "fldChar");
     let ty = tag(w, "fldCharType");
     let it = tag(w, "instrText");
-    let res = if result.is_empty() {
+    let res = if math {
+        super::math_result(w, result)
+    } else if result.is_empty() {
         String::new()
     } else {
         format!("<{r}>{rpr}{}</{r}>", text_xml(w, result))
@@ -422,10 +434,14 @@ pub(crate) fn codes_in(p: Node) -> Vec<String> {
     // 复杂域：(代码, 到了 separate 没有)；只收最外层的
     let mut stack: Vec<(String, bool)> = Vec::new();
     for n in p.descendants().filter(|n| n.is_element()) {
-        if n.tag_name().namespace() != Some(NS_W) {
+        if n.tag_name().namespace() != Some(NS_W) && !crate::math::instruction(n) {
             continue;
         }
-        match n.tag_name().name() {
+        match if crate::math::instruction(n) {
+            "instrText"
+        } else {
+            n.tag_name().name()
+        } {
             "fldSimple" if stack.is_empty() => {
                 out.push(n.attribute((NS_W, "instr")).unwrap_or("").to_string());
             }

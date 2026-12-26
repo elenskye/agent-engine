@@ -433,6 +433,61 @@ impl Writer<'_> {
     }
 }
 
+/// 给刚写出的原生编号换尾部。已有文档用 edit::tag_spot 解析定位。
+pub(crate) fn tag_range(xml: &str, m: &str) -> Option<std::ops::Range<usize>> {
+    let end = xml.rfind(&format!("</{m}:e>"))?;
+    let hash = xml[..end].rfind('#')?;
+    let close = format!("</{m}:r>");
+    let start = xml[hash..end].find(&close)? + hash + close.len();
+    Some(start..end)
+}
+pub(crate) fn seq_xml(m: &str, w: &str, n: &str, reset: bool, name: &str) -> String {
+    let value = super::edit::seq_value(n).expect("已核对").to_string();
+    let (before, after) = n.rsplit_once(&value).expect("有编号");
+    let mut writer = Writer {
+        ns: Ns {
+            m,
+            w,
+            declare_m: false,
+        },
+        out: String::new(),
+    };
+    let pr = writer.rpr();
+    let style = format!(r#"<{m}:sty {m}:val="p"/>"#);
+    let field = |writer: &mut Writer, code: String, cache: &str| {
+        for part in ["begin", "code", "separate", "result", "end"] {
+            let body = match part {
+                "code" => format!(r#"<{m}:t xml:space="preserve"> {code} </{m}:t>"#),
+                "result" => format!("<{m}:t>{cache}</{m}:t>"),
+                _ => format!(r#"<{w}:fldChar {w}:fldCharType="{part}"/>"#),
+            };
+            writer.out.push_str(&format!(
+                "<{m}:r><{m}:rPr>{style}</{m}:rPr>{pr}{body}</{m}:r>"
+            ));
+        }
+    };
+    let mut switches = String::new();
+    if let Some(start) = before.find(|x: char| x.is_ascii_digit()) {
+        let end = before.trim_end_matches(|x: char| !x.is_ascii_digit()).len();
+        writer.run(&before[..start], "");
+        field(&mut writer, r"STYLEREF 1 \s".into(), &before[start..end]);
+        writer.run(&before[end..], "");
+        switches.push_str(r" \s 1");
+    } else {
+        writer.run(before, "");
+    }
+    if reset {
+        let _ = write!(switches, " \\r {value}");
+    }
+    field(
+        &mut writer,
+        format!(r"SEQ {}{switches} \* ARABIC", esc(name)),
+        &value,
+    );
+    writer.run(after, "");
+    writer.out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

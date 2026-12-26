@@ -3,7 +3,7 @@
 //! - **位置都按改之前的文档算**：插入用「段落编号 + 开头几个字」，换、删、改编号用 `word_math` 列的「公式 N」加
 //!   它现在的 LaTeX（`was`，开头一截，对不上不改）。一处不行别的照做；同一个公式上两处改动、改到同一块字节整次拒绝。
 //! - **插入**：独立公式是这一段后面新加的一段（`m:oMathPara`，缩进 0）；带编号的用 Word 自己的编号写法：公式写成
-//!   一行方程组（`m:eqArr`，带 `m:maxDist`），行末 `#` 后面是编号（普通的字，`math::tag_latex`），`auto` 照前一个
+//!   一行方程组（`m:eqArr`，带 `m:maxDist`），行末 `#` 后面是编号（默认写字，number_mode:seq 写域），`auto` 照前一个
 //!   编号公式接着编。行内公式放在段里某几个字的前面或后面，落在 run 中间就切开（`patch::put_at`）。
 //! - **改编号**：公式外面的字（排版认的三种排法）改那几个字；写在公式里的（`#` 后面）只换 `#` 后面那一截。
 //! - **删**：行内的只去掉公式；独立公式整段删，编号在下一段的两段一起删；段里有书签、批注、分节符，或删了会让
@@ -73,6 +73,8 @@ pub struct MathOp {
     /// insert：编号或 `auto`；number：新编号
     #[serde(default)]
     pub number: Option<String>,
+    #[serde(default)]
+    pub number_mode: Option<String>,
     /// 行内 insert：插在这几个字后面
     #[serde(default)]
     pub after: Option<String>,
@@ -98,6 +100,7 @@ impl MathOp {
             starts_with: None,
             display: None,
             number: None,
+            number_mode: None,
             after: None,
             before: None,
             occurrence: None,
@@ -211,6 +214,14 @@ pub fn check(ops: &[MathOp]) -> std::result::Result<(), String> {
     }
     for (k, o) in ops.iter().enumerate() {
         let miss = |what: &str| Err(format!("第 {} 处（{}）{what}", k + 1, o.op.name()));
+        if let Some(mode) = &o.number_mode
+            && (mode != "seq"
+                || o.number.is_none()
+                || !o.display.unwrap_or(true)
+                || !matches!(o.op, OpKind::Insert | OpKind::Number))
+        {
+            return miss("number_mode 只支持独立公式编号的 seq");
+        }
         match o.op {
             OpKind::Insert => {
                 if o.para.is_none() {
@@ -262,7 +273,7 @@ pub fn check(ops: &[MathOp]) -> std::result::Result<(), String> {
                 if o.op == OpKind::Number {
                     match o.number.as_deref().map(str::trim) {
                         None | Some("") => return miss("没写 number（新编号，如「（3.2）」）"),
-                        Some("auto") => {
+                        Some("auto") if o.number_mode.is_none() => {
                             return miss("的 number 不能写 auto，直接写新编号");
                         }
                         _ => {}
@@ -571,7 +582,21 @@ impl<'a, 'i> Cx<'a, 'i> {
     }
 }
 
-/// 编号的下一个：「（3.5）」→「（3.6）」；中间隔了 `crossed` 个一级标题时章号加上去、序号从 1 起。照不出来交 None
+pub(crate) fn seq_value(n: &str) -> std::result::Result<i64, String> {
+    let digits = n
+        .trim_end_matches([')', '）'])
+        .trim_end()
+        .rsplit(|x: char| !x.is_ascii_digit())
+        .next()
+        .unwrap_or("");
+    digits
+        .parse::<i32>()
+        .ok()
+        .filter(|v| *v > 0 && v.to_string() == digits)
+        .map(i64::from)
+        .ok_or_else(|| "SEQ 要正整数编号".into())
+}
+
 fn next_number(prev: &str, crossed: usize) -> Option<String> {
     let re = regex::Regex::new(r"^([（(]\s*(?:公?式\s*)?)(.*?)(\d+)(\s*[)）])$").expect("正则");
     let c = re.captures(prev.trim())?;
@@ -757,25 +782,91 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
     }
 
     // 定编号：按位置的先后，auto 照前一个（原有的或这一批前面插的）接着编
-    numbering.sort();
+
     let mut warnings: Vec<String> = Vec::new();
     let mut last: Option<(usize, String)> = None;
     // 这一批里要删的、要改编号的公式：auto 照改完以后的样子接
     let mut cut: BTreeSet<usize> = BTreeSet::new();
     let mut renamed: BTreeMap<usize, String> = BTreeMap::new();
-    for (_, p) in &plans {
+    for (op, p) in &plans {
         match p {
             Planned::Delete { k, .. } => {
                 cut.insert(*k);
             }
             Planned::Number { k, number, .. } | Planned::Retag { k, number, .. } => {
+                if ops[*op].number_mode.is_some() || cx.listed[*k].number_mode == Some("seq") {
+                    if !matches!(p, Planned::Retag { .. }) {
+                        return Err(Error::BadRange("公式外的编号先用字编号".into()));
+                    }
+                    numbering.push((
+                        cx.spots[*k].pi,
+                        *op,
+                        (number != "auto").then(|| number.clone()),
+                    ));
+                }
                 renamed.insert(*k, number.clone());
             }
             _ => {}
         }
     }
+    numbering.sort();
+    let mut occupied: BTreeSet<_> = cx
+        .listed
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !cut.contains(i))
+        .filter_map(|(i, f)| renamed.get(&i).or(f.number.as_ref()))
+        .map(|n| number_key(n))
+        .collect();
+    occupied.extend(
+        numbering
+            .iter()
+            .filter_map(|(_, _, n)| n.as_deref().map(number_key)),
+    );
+    let explicit_dynamic = ops.iter().any(|o| o.number_mode.is_some());
+    let mut previous_counts = BTreeMap::new();
+    for n in cx.listed.iter().filter_map(|f| f.number.as_ref()) {
+        *previous_counts.entry(number_key(n)).or_insert(0usize) += 1;
+    }
+    // 已有序列按物理段顺序消费。跳过本批删除和改号的旧域；字编号只占号。
+    let mut seq = BTreeMap::new();
+    let mut counter = 0i64;
+    let mut cursor = 0;
+    let mut chapter_start = 0;
+    let mut last_seq = 0;
+    let skip_paras: BTreeSet<_> = cut
+        .iter()
+        .chain(renamed.keys())
+        .map(|i| cx.spots[*i].pi)
+        .collect();
+    let nums = if numbering.is_empty() {
+        Default::default()
+    } else {
+        crate::wordcount::numbers(doc.package()).unwrap_or_default()
+    };
+    let mut names = BTreeSet::new();
+    for (i, spot) in cx.spots.iter().enumerate() {
+        if cut.contains(&i) || renamed.contains_key(&i) || cx.listed[i].number.is_none() {
+            continue;
+        }
+        for code in crate::fields::codes_in(cx.ps[spot.pi]) {
+            if let Some(name) = crate::fields::seq_name(&code) {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    if names.len() > 1 && explicit_dynamic {
+        return Err(Error::BadRange(
+            "公式使用不同 SEQ 序列，无法决定该接哪一组".into(),
+        ));
+    }
+    let name = names.first().map(String::as_str).unwrap_or("Equation");
     for (pi, k, given) in numbering {
-        let para = pi + 1;
+        let at = plans.iter().position(|(x, _)| *x == k).expect("这一处在");
+        let retag = matches!(plans[at].1, Planned::Retag { .. });
+        let dynamic = ops[k].number_mode.is_some() || retag;
+        let automatic = given.is_none();
+        let para = if retag { pi } else { pi + 1 };
         let number = match given {
             Some(n) => Ok(n),
             None => {
@@ -797,6 +888,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
                     (b, _) => b,
                 };
                 match prev {
+                    None if dynamic => Ok("(1)".to_string()),
                     None => Err(
                         "前面没有带编号的公式，照不出编号的写法；请直接写编号，如「（1）」「（3.1）」"
                             .to_string(),
@@ -810,7 +902,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
                             .count();
                         match next_number(&prev, crossed) {
                             Some(n) => {
-                                if crossed > 0 {
+                                if crossed > 0 && !dynamic {
                                     warnings.push(format!(
                                         "第 {} 处：和前一个编号公式{prev}之间隔了 {crossed} 个一级标题，编成了{n}，请核对",
                                         k + 1
@@ -826,7 +918,100 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
                 }
             }
         };
-        let at = plans.iter().position(|(x, _)| *x == k).expect("这一处在");
+        let number = if dynamic {
+            while cursor <= pi {
+                if cx.reading.paras[cursor].heading == 1 {
+                    chapter_start = cursor + 1;
+                }
+                if !skip_paras.contains(&cursor) {
+                    for code in crate::fields::codes_in(cx.ps[cursor]) {
+                        if crate::fields::seq_name(&code)
+                            .is_some_and(|x| x.eq_ignore_ascii_case(name))
+                        {
+                            let words: Vec<_> = code.split_whitespace().collect();
+                            if let Some(i) = words.iter().position(|x| *x == r"\s") {
+                                if words.get(i + 1) != Some(&"1") {
+                                    return Err(Error::BadRange("公式只支持按一级标题重编".into()));
+                                }
+                                if last_seq < chapter_start {
+                                    counter = 0;
+                                }
+                            }
+                            if words.iter().any(|s| {
+                                s.starts_with('\\') && !matches!(*s, r"\s" | r"\r" | r"\*" | r"\n")
+                            }) || words.windows(2).any(|w| {
+                                w[0] == r"\*"
+                                    && !matches!(
+                                        w[1].to_ascii_uppercase().as_str(),
+                                        "ARABIC" | "MERGEFORMAT" | "CHARFORMAT"
+                                    )
+                            }) {
+                                return Err(Error::BadRange(
+                                    "序列里有隐藏号或重复号，不能安全续编".into(),
+                                ));
+                            }
+                            if let Some(i) = words.iter().position(|v| *v == r"\r") {
+                                counter =
+                                    words.get(i + 1).and_then(|x| x.parse().ok()).ok_or_else(
+                                        || Error::BadRange("SEQ Equation 重置号读不出".into()),
+                                    )?;
+                            } else {
+                                counter = counter
+                                    .checked_add(1)
+                                    .ok_or_else(|| Error::BadRange("SEQ 号超出范围".into()))?;
+                            }
+                            last_seq = cursor + 1;
+                        }
+                    }
+                }
+                cursor += 1;
+            }
+            number.and_then(|mut n| {
+                if automatic {
+                    while occupied.contains(&number_key(&n)) {
+                        n = next_number(&n, 0).ok_or("自动号超出范围")?;
+                    }
+                }
+                let value = seq_value(&n)?;
+                let digits = value.to_string();
+                let prefix = n.rsplit_once(&digits).ok_or("编号格式不明")?.0;
+                let chapter = prefix.chars().any(|x| x.is_ascii_digit());
+                if chapter {
+                    let expected = nums
+                        .get(&chapter_start)
+                        .ok_or("章号需要前面有自动编号的一级标题")?;
+                    let actual = prefix.trim_matches(|x: char| !x.is_ascii_digit());
+                    if actual != expected.core.trim().trim_end_matches(['.', '．', '。']) {
+                        return Err("章号和最近一级标题的自动编号不符".into());
+                    }
+                    if last_seq < chapter_start {
+                        counter = 0;
+                    }
+                }
+                last_seq = pi + 1;
+                seq.insert(k, (n.clone(), Some(value) != counter.checked_add(1), name));
+                counter = value;
+                Ok(n)
+            })
+        } else {
+            number
+        };
+        if retag {
+            match number {
+                Ok(n) => {
+                    if let Planned::Retag { k: fk, number, .. } = &mut plans[at].1 {
+                        *number = n.clone();
+                        renamed.insert(*fk, n.clone());
+                        occupied.insert(number_key(&n));
+                    }
+                }
+                Err(e) => {
+                    plans.remove(at);
+                    rejected.push(cx.refuse(k, OpKind::Number, "bad_range", e));
+                }
+            }
+            continue;
+        }
         // 编号写进公式：再写一遍
         let number = number
             .map_err(|why| ("bad_range", why))
@@ -838,6 +1023,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
             });
         match number {
             Ok((n, w)) => {
+                occupied.insert(number_key(&n));
                 last = Some((para, n.clone()));
                 if let Planned::Display {
                     number, written, ..
@@ -874,7 +1060,7 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
 
     for (k, p) in plans {
         let o = &ops[k];
-        match emit(&cx, k, p, &mut batch, &mut ex) {
+        match emit(&cx, k, p, &mut batch, &mut ex, seq.get(&k)) {
             Ok(done) => {
                 match done.effect {
                     Effect::Added { pi, toks, number } => {
@@ -1081,15 +1267,26 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
             })
         })
         .collect();
+    if (!seq.is_empty() || explicit_dynamic)
+        && seen.iter().any(|(key, indices)| {
+            indices.len() > 1
+                && previous_counts.get(key).copied().unwrap_or_default() < indices.len()
+        })
+    {
+        return Err(Error::BadRange(format!(
+            "新增的编号重复：{}",
+            dup.join("、")
+        )));
+    }
     if !dup.is_empty() {
         warnings.push(format!(
             "编号重了：{}。后面的编号不会自动顺延：用 number 逐个改（公式编号按新文件重新 word_math），正文里引用编号的字用 word_edit 改。",
             dup.join("；")
         ));
     }
-    // 加删了 SEQ 域（编号是域的公式）：写好以后重算后面的编号和引用
+    // 改号会改域代码和引用目标，即使改前改后域数相同也要重算。
     let renumber =
-        crate::fields::seq_count(doc)? != crate::fields::seq_count(&Document::open(&bytes)?)?;
+        !seq.is_empty() || crate::fields::seq_count(doc)? != crate::fields::seq_count(&new)?;
     let cut: Vec<&str> = changed
         .iter()
         .filter(|c| c.what == "delete")
@@ -1103,8 +1300,46 @@ pub fn apply_cancellable(doc: &Document, ops: &[MathOp], cancel: &Cancel) -> Res
     }
 
     let mut parts = batch.parts();
-    let (bytes, fields) = if renumber {
-        crate::fields::after_edit(bytes, &mut parts, &mut warnings, cancel)?
+    let (bytes, fields) = if renumber || !renamed.is_empty() && src.contains("REF ") {
+        let updated = crate::fields::refresh_cancellable(&new, cancel)?;
+        if updated
+            .pending
+            .iter()
+            .any(|p| crate::fields::seq_name(&p.code).is_some_and(|v| v.eq_ignore_ascii_case(name)))
+        {
+            return Err(Error::BadRange(
+                "已有公式域算不出，不能保证重算后的编号".into(),
+            ));
+        }
+        if let Some(msg) = updated.summary() {
+            warnings.push(msg);
+        }
+        warnings.extend(updated.warnings);
+        for c in &updated.changes {
+            if !parts.contains(&c.part) {
+                parts.push(c.part.clone());
+            }
+        }
+        let result = if updated.bytes.is_empty() {
+            bytes
+        } else {
+            updated.bytes
+        };
+        let mut taken = BTreeMap::new();
+        for f in super::list(&Document::open(&result)?)? {
+            if let Some(n) = f.number {
+                let key = number_key(&n);
+                let count = taken.entry(key.clone()).or_insert(0);
+                *count += 1;
+                if *count > 1 && *count > previous_counts.get(&key).copied().unwrap_or_default() {
+                    return Err(Error::BadRange(format!(
+                        "重算后公式 {} 编号 {n} 重复，需改动其他编号",
+                        f.index
+                    )));
+                }
+            }
+        }
+        (result, updated.changes)
     } else {
         (bytes, Vec::new())
     };
@@ -1293,6 +1528,16 @@ fn plan<'a, 'i>(
             let (_, s, node) = cx
                 .pick(index, o.was.as_deref().unwrap_or(""))
                 .map_err(|(kind, why)| no(kind, why))?;
+            if node.descendants().any(|d| {
+                is_w(&d, "bookmarkStart")
+                    || is_w(&d, "bookmarkEnd")
+                    || is_w(&d, "commentRangeStart")
+            }) {
+                return Err(no(
+                    "not_editable",
+                    "公式里有书签或批注，请先核对引用并移除书签或批注".into(),
+                ));
+            }
             let how = removal(cx, s.pi, node).map_err(|why| no("not_editable", why))?;
             Ok(Planned::Delete { k: index - 1, how })
         }
@@ -1302,7 +1547,9 @@ fn plan<'a, 'i>(
                 .pick(index, o.was.as_deref().unwrap_or(""))
                 .map_err(|(kind, why)| no(kind, why))?;
             let number = o.number.as_deref().unwrap_or("").trim().to_string();
-            if !equations::number_re().is_match(&number) {
+            if !(number == "auto" && o.number_mode.is_some()
+                || equations::number_re().is_match(&number))
+            {
                 return Err(no(
                     "bad_range",
                     format!(
@@ -1593,6 +1840,7 @@ fn emit<'a, 'i>(
     p: Planned<'a, 'i>,
     batch: &mut Batch,
     ex: &mut Expect,
+    seq: Option<&(String, bool, &str)>,
 ) -> std::result::Result<Emitted, (&'static str, String)> {
     let na = |why: String| ("not_editable", why);
     match p {
@@ -1603,7 +1851,13 @@ fn emit<'a, 'i>(
             ..
         } => {
             let (anchor, info) = (cx.ps[pi], &cx.reading.paras[pi]);
-            let xml = cx.display_para(anchor, info, &written);
+            let mut xml = cx.display_para(anchor, info, &written);
+            if let Some((n, reset, name)) = seq {
+                let (m, _) = cx.ns(anchor);
+                let range =
+                    omml_write::tag_range(&xml, &m).ok_or_else(|| na("编号行找不到".into()))?;
+                xml.replace_range(range, &omml_write::seq_xml(&m, cx.w, n, *reset, name));
+            }
             let mut trial = ex.clone();
             cx.swap(&mut trial, "", &xml).map_err(na)?;
             *ex = trial;
@@ -1687,7 +1941,20 @@ fn emit<'a, 'i>(
         } => {
             let f = &cx.listed[fk];
             let at = node.parent_element().unwrap_or(node);
-            let xml = cx.omath(at, &written);
+            let mut xml = cx.omath(at, &written);
+            if node
+                .descendants()
+                .any(|c| is_w(&c, "fldChar") || is_w(&c, "bookmarkStart"))
+            {
+                let (_, tail) = tag_spot(cx.src, node).map_err(na)?;
+                if tag_of(&written.latex) != f.number {
+                    return Err(na("换公式要保留域编号，改号用 number".into()));
+                }
+                let (m, _) = cx.ns(at);
+                let range =
+                    omml_write::tag_range(&xml, &m).ok_or_else(|| na("新公式找不到编号".into()))?;
+                xml.replace_range(range, &cx.src[tail.0..tail.1]);
+            }
             let mut trial = ex.clone();
             cx.swap(&mut trial, &cx.src[node.range()], &xml)
                 .map_err(na)?;
@@ -1773,7 +2040,7 @@ fn emit<'a, 'i>(
             let f = &cx.listed[fk];
             let (m, _) = cx.ns(node);
             let nodes = number_nodes(&number).map_err(|e| ("bad_range", e.to_string()))?;
-            let xml = omml_write::fragment(
+            let mut xml = omml_write::fragment(
                 &nodes,
                 &Ns {
                     m: &m,
@@ -1781,6 +2048,51 @@ fn emit<'a, 'i>(
                     declare_m: false,
                 },
             );
+            if let Some((n, reset, name)) = seq {
+                xml = omml_write::seq_xml(&m, cx.w, n, *reset, name);
+            }
+            let old = &cx.src[tail.0..tail.1];
+            if old.contains(":bookmark") {
+                let marks: Vec<_> = node
+                    .descendants()
+                    .filter(|c| {
+                        c.range().start >= tail.0
+                            && c.range().end <= tail.1
+                            && (is_w(c, "bookmarkStart") || is_w(c, "bookmarkEnd"))
+                    })
+                    .collect();
+                let runs: Vec<_> = node
+                    .descendants()
+                    .filter(|c| {
+                        c.range().start >= tail.0
+                            && c.range().end <= tail.1
+                            && (is_m(c, "r") || is_w(c, "r"))
+                    })
+                    .collect();
+                let mut inserts = Vec::new();
+                for b in marks {
+                    let pos = runs.partition_point(|r| r.range().end <= b.range().start);
+                    let at = if pos == 0 {
+                        0
+                    } else if pos == runs.len() {
+                        xml.len()
+                    } else if seq.is_some() && pos == 1 && is_w(&b, "bookmarkStart") {
+                        xml.find(&format!("</{m}:r>"))
+                            .ok_or_else(|| na("编号开头不明".into()))?
+                            + m.len()
+                            + 5
+                    } else if seq.is_some() && pos + 1 == runs.len() && is_w(&b, "bookmarkEnd") {
+                        xml.rfind(&format!("<{m}:r>"))
+                            .ok_or_else(|| na("编号结尾不明".into()))?
+                    } else {
+                        return Err(na("编号带局部书签，不能安全改范围".into()));
+                    };
+                    inserts.push((at, &cx.src[b.range()]));
+                }
+                for (at, raw) in inserts.into_iter().rev() {
+                    xml.insert_str(at, raw);
+                }
+            }
             let mut trial = ex.clone();
             cx.swap(&mut trial, &cx.src[tail.0..tail.1], &xml)
                 .map_err(na)?;

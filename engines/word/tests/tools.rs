@@ -655,3 +655,26 @@ fn was_catches_caption_numbers_taken_for_table_and_image_numbers() {
     assert_eq!(e.kind, "para_mismatch", "{}", e.message);
     assert!(e.message.contains("图片 3 没有图题"), "{}", e.message);
 }
+
+#[test]
+fn markdown_equation_fields() {
+    let out = call(
+        "word_create",
+        json!({"number_mode":"seq","markdown":r"见 \ref{eq:foo}。
+
+$$x=1 \tag{4}\label{eq:foo}$$"}),
+    )
+    .unwrap();
+    let engine_core::call::AttachmentContent::Bytes(bytes) = &out.attachments[0].content else {
+        panic!()
+    };
+    let xml = engine_word::package::Package::read(bytes)
+        .unwrap()
+        .get_str("word/document.xml")
+        .unwrap();
+    assert!(
+        xml.contains(r"SEQ Equation \r 4")
+            && xml.contains(" REF ")
+            && xml.contains("<m:t>(4)</m:t>")
+    );
+}

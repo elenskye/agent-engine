@@ -95,6 +95,12 @@ impl Reader {
             let ns = c.tag_name().namespace().unwrap_or("");
             let name = c.tag_name().name();
             if ns == NS_M {
+                if name == "r"
+                    && (c.children().any(super::instruction)
+                        || c.children().any(|x| is_ns(&x, NS_W, "fldChar")))
+                {
+                    continue;
+                }
                 if name.ends_with("Pr") {
                     continue; // ctrlPr、argPr、oMathParaPr 这类属性
                 }
@@ -113,6 +119,25 @@ impl Reader {
                     | "hyperlink" => {
                         let inner = self.row(c);
                         append(&mut out, inner);
+                    }
+                    "r" if c.children().any(|t| is_ns(&t, NS_W, "t"))
+                        && c.prev_siblings()
+                            .skip(1)
+                            .filter_map(|s| {
+                                s.children()
+                                    .find_map(|x| x.attribute((NS_W, "fldCharType")))
+                            })
+                            .next()
+                            == Some("separate") =>
+                    {
+                        push_run(
+                            &mut out,
+                            c.children()
+                                .filter(|t| is_ns(t, NS_W, "t"))
+                                .filter_map(|t| t.text())
+                                .collect(),
+                            Style::default(),
+                        )
                     }
                     "r" => self.w_run(c, &mut out),
                     _ => {} // 删掉的修订、书签、批注起止、拼写标记……

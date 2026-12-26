@@ -1056,3 +1056,163 @@ fn deleting_a_seq_numbered_formula_renumbers_the_rest() {
         out.warnings
     );
 }
+
+#[test]
+fn seq_in_native_tag() {
+    let doc = open(&samples::build_math());
+    let ops: Vec<MathOp> = serde_json::from_value(serde_json::json!([
+        {"op":"insert","para":1,"starts_with":"italic","latex":"x","number":"auto","number_mode":"seq"},
+        {"op":"insert","para":1,"starts_with":"italic","latex":"y","number":"(3)"},
+        {"op":"insert","para":1,"starts_with":"italic","latex":"z","number":"auto","number_mode":"seq"}
+    ])).unwrap();
+    let out = edit::apply(&doc, &ops).unwrap();
+    let (d, list, _) = after(&out);
+    assert_eq!(list[0].number.as_deref(), Some("(1)"));
+    assert_eq!(list[2].number.as_deref(), Some("(4)"));
+    assert!(!list[0].latex.contains("SEQ"));
+    let refs: Vec<engine_word::refs::RefOp> = serde_json::from_value(serde_json::json!([
+        {"op":"add_cross_ref","para":1,"starts_with":"italic","to":{"math":3}},
+        {"op":"add_cross_ref","para":1,"starts_with":"italic","to":{"math":3},"show":"number"}
+    ]))
+    .unwrap();
+    let linked = engine_word::refs::apply(&d, &refs, &engine_core::Cancel::new()).unwrap();
+    assert!(linked.rejected.is_empty(), "{linked:#?}");
+    let linked_doc = Document::open(&linked.bytes).unwrap();
+    let numbered = edit::apply(&linked_doc, &[MathOp::renumber(3, "z", "(6)")]).unwrap();
+    let (renumbered, _, _) = after(&numbered);
+    let changed = main_xml(&renumbered);
+    assert!(changed.contains("<m:t>(6)</m:t>"));
+    let replaced = edit::apply(&renumbered, &[MathOp::replace(3, "z", "a+b")]).unwrap();
+    let (new, _, _) = after(&replaced);
+    assert!(main_xml(&new).contains(r"SEQ Equation \r 6"));
+    let blocked = edit::apply(&new, &[MathOp::delete(3, "a")]).unwrap();
+    assert!(!blocked.rejected.is_empty());
+    let listed = math::list(&Document::open(&linked.bytes).unwrap()).unwrap();
+    assert_eq!(listed[2].number_mode, Some("seq"));
+    assert_eq!(listed[2].bookmarks.len(), 2);
+    let raw = main_xml(&Document::open(&linked.bytes).unwrap());
+    assert!(raw.contains(" REF _Ref"));
+    assert!(raw.contains("<m:t>(4)</m:t>"));
+    let stale = raw
+        .replace("<m:t>(4)</m:t>", "<m:t>(0)</m:t>")
+        .replace("<m:t>4</m:t>", "<m:t>8</m:t>");
+    let mut pkg = Document::open(&linked.bytes).unwrap().package().clone();
+    pkg.set(d.main_part(), stale.into_bytes());
+    let fresh = engine_word::fields::refresh(&open(&pkg)).unwrap();
+    assert!(fresh.changes.len() >= 2, "{fresh:?}");
+    let failed = engine_word::fields::refresh_tampered(&open(&pkg), |pkg| {
+        let s = pkg
+            .get_str("word/document.xml")
+            .unwrap()
+            .replace("SEQ Equation", "SEQ Other");
+        pkg.set("word/document.xml", s.into_bytes());
+    });
+    assert!(matches!(failed, Err(Error::VerifyFailed(_))));
+    let wrong = engine_word::fields::refresh_tampered(&open(&pkg), |pkg| {
+        let s = pkg
+            .get_str("word/document.xml")
+            .unwrap()
+            .replace("<m:t>(4)</m:t>", "<m:t>(7)</m:t>");
+        pkg.set("word/document.xml", s.into_bytes());
+    });
+    assert!(matches!(wrong, Err(Error::VerifyFailed(_))));
+    assert!(main_xml(&Document::open(&fresh.bytes).unwrap()).contains("<m:t>(4)</m:t>"));
+    assert!(main_xml(&d).contains(r"SEQ Equation \r 4"));
+}
+
+#[test]
+fn convert_native_tag_to_field_and_renumber() {
+    let d = open(&samples::build_math());
+    let first = edit::apply(&d, &[MathOp::display(1, "italic", "x", Some("(3)"))]).unwrap();
+    let (d, _, _) = after(&first);
+    let mut op = MathOp::renumber(1, "x", "auto");
+    op.number_mode = Some("seq".into());
+    let out = edit::apply(&d, &[op]).unwrap();
+    let (d, list, _) = after(&out);
+    assert_eq!(list[0].number.as_deref(), Some("(1)"));
+    assert!(main_xml(&d).contains("SEQ Equation"));
+    let out = edit::apply(&d, &[MathOp::renumber(1, "x", "(6)")]).unwrap();
+    let (d, list, _) = after(&out);
+    assert_eq!(list[0].number.as_deref(), Some("(6)"));
+    assert!(main_xml(&d).contains(r"SEQ Equation \r 6"));
+}
+
+#[test]
+fn seq_chapter_switches() {
+    let d = open(&samples::build_fields());
+    let ops:Vec<MathOp>=serde_json::from_value(serde_json::json!([
+        {"op":"insert","para":1,"starts_with":"绪论","latex":"x","number":"(1.1)","number_mode":"seq"},
+        {"op":"insert","para":9,"starts_with":"方法","latex":"z","number":"auto","number_mode":"seq"}
+    ])).unwrap();
+    let out = edit::apply(&d, &ops).unwrap();
+    let (d, list, _) = after(&out);
+    assert_eq!(list[1].number.as_deref(), Some("(2.1)"));
+    assert!(
+        main_xml(&d).contains(r"\s 1") && main_xml(&d).contains("SEQ Equation"),
+        "{:?}",
+        engine_word::fields::refresh(&d).unwrap().changes
+    );
+    assert!(main_xml(&d).contains(r"STYLEREF 1 \s"));
+}
+
+#[test]
+fn seq_reserves_later_numbers_and_refuses_new_duplicates() {
+    let d = open(&samples::build_math());
+    let ops:Vec<MathOp>=serde_json::from_value(serde_json::json!([
+        {"op":"insert","para":1,"starts_with":"italic","latex":"x","number":"auto","number_mode":"seq"},
+        {"op":"insert","para":3,"starts_with":"","latex":"y","number":"（1）"}
+    ])).unwrap();
+    let mut batch = ops;
+    batch[1].starts_with = Some(start(&read(&d), 3));
+    let out = edit::apply(&d, &batch).unwrap();
+    let (d, list, _) = after(&out);
+    assert_eq!(list[0].number.as_deref(), Some("(2)"));
+    let err = edit::apply(&d, &[MathOp::renumber(1, "x", "(1)")]).unwrap_err();
+    assert!(matches!(err, Error::BadRange(_)));
+}
+
+#[test]
+fn field_number_without_auto_label_is_rejected() {
+    let d = open(&samples::build_math());
+    let mut op = MathOp::display(1, "italic", "x", Some("(2.1)"));
+    op.number_mode = Some("seq".to_string());
+    let out = edit::apply(&d, &[op]).unwrap();
+    assert!(out.bytes.is_empty() && out.rejected.len() == 1);
+}
+
+#[test]
+fn seq_delete_updates_following_math_and_forward_refs() {
+    let d = open(&samples::build_math());
+    let mut a = MathOp::display(1, "italic", "u", Some("(1)"));
+    a.number_mode = Some("seq".into());
+    let mut b = MathOp::display(1, "italic", "v", Some("auto"));
+    b.number_mode = Some("seq".into());
+    let inserted = edit::apply(&d, &[a, b]).unwrap();
+    let (d, _, _) = after(&inserted);
+    let refs: Vec<engine_word::refs::RefOp> = serde_json::from_value(serde_json::json!([
+        {"op":"add_cross_ref","para":1,"starts_with":"italic","to":{"math":2}}
+    ]))
+    .unwrap();
+    let out = engine_word::refs::apply(&d, &refs, &engine_core::Cancel::new()).unwrap();
+    let prev = Document::open(&out.bytes).unwrap();
+    let gone = edit::apply(&prev, &[MathOp::delete(1, "u")]).unwrap();
+    let (d, fs, _) = after(&gone);
+    assert_eq!(fs[0].number.as_deref(), Some("(1)"));
+    assert!(main_xml(&d).contains("<m:t>(1)</m:t>"));
+    assert!(gone.fields.iter().any(|f| f.code.starts_with("REF ")));
+}
+
+#[test]
+fn seq_insert_and_delete_in_the_same_batch() {
+    let d = open(&samples::build_math());
+    let mut a = MathOp::display(1, "italic", "u", Some("(5)"));
+    a.number_mode = Some("seq".into());
+    let mut b = MathOp::display(1, "italic", "v", Some("auto"));
+    b.number_mode = Some("seq".into());
+    let (d, _, _) = after(&edit::apply(&d, &[a, b.clone()]).unwrap());
+    b.latex = Some("w".into());
+    let out = edit::apply(&d, &[MathOp::delete(1, "u"), b]).unwrap();
+    let (_, f, _) = after(&out);
+    assert_eq!(f[0].number.as_deref(), Some("(1)"));
+    assert_eq!(f[1].number.as_deref(), Some("(2)"));
+}

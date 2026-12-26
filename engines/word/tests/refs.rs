@@ -552,3 +552,36 @@ fn bad_args_are_caught_before_opening() {
         assert!(refs::check(&ops(v.clone())).is_err(), "{v}");
     }
 }
+
+#[test]
+fn references_native_literal_and_external_numbers() {
+    let d = open(&samples::build_math());
+    let made = engine_word::math::edit::apply(
+        &d,
+        &[engine_word::math::edit::MathOp::display(
+            1,
+            "italic",
+            "x",
+            Some("(3)"),
+        )],
+    )
+    .unwrap();
+    let d = Document::open(&made.bytes).unwrap();
+    for show in ["label_number", "number"] {
+        let out = run(
+            &d,
+            json!([{"op":"add_cross_ref","para":1,"starts_with":"italic","to":{"math":1},"show":show}]),
+        );
+        assert!(out.rejected.is_empty(), "{out:#?}");
+    }
+    let d = open(&samples::build_extras());
+    let all = engine_word::math::list(&d).unwrap();
+    let anchor = para(&read(&d), 1);
+    for f in all.iter().filter(|f| f.number.is_some()) {
+        let out = run(
+            &d,
+            json!([{"op":"add_cross_ref","para":1,"starts_with":anchor,"to":{"math":f.index}}]),
+        );
+        assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+    }
+}

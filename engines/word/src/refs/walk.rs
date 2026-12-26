@@ -161,10 +161,23 @@ impl State<'_> {
                 self.walk(c, deleted, true);
                 continue;
             }
-            if ns == Some(crate::NS_M) {
+            if ns == Some(crate::NS_M)
+                && name == "t"
+                && self.fields.is_empty()
+                && self.marks.is_empty()
+            {
                 continue;
             }
-            if ns != Some(NS_W) {
+            if ns == Some(crate::NS_M) && name != "t" {
+                self.walk(c, deleted, copy);
+                continue;
+            }
+            let name = if crate::math::instruction(c) {
+                "instrText"
+            } else {
+                name
+            };
+            if ns != Some(NS_W) && ns != Some(crate::NS_M) {
                 self.walk(c, deleted, copy);
                 continue;
             }
@@ -177,7 +190,13 @@ impl State<'_> {
                 }
                 "t" => {
                     for ch in c.text().unwrap_or("").chars() {
-                        self.emit(ch, deleted);
+                        if ns == Some(crate::NS_M) && self.fields.is_empty() {
+                            for i in self.marks.values() {
+                                self.out.marks[*i].text.push(ch);
+                            }
+                        } else {
+                            self.emit(ch, deleted);
+                        }
                     }
                 }
                 "tab" => self.emit('\t', deleted),

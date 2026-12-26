@@ -7,6 +7,12 @@
   "params": {
     "type": "object",
     "properties": {
+      "number_mode": {
+        "type": "string",
+        "enum": ["seq"],
+        "description": "seq 把独立公式的正整数编号写成域，省略写普通字",
+        "details": "Markdown 用 \\tag{4}\\label{eq:x} 和正文 \\ref{eq:x}"
+      },
       "markdown": {
         "type": "string",
         "description": "Markdown 写的正文（和 doc 二选一），$…$、$$…$$ 是公式"

@@ -225,7 +225,7 @@ fn model(t: &Tree) -> Model {
             ));
             continue;
         }
-        if w(&n, "instrText") {
+        if w(&n, "instrText") || crate::math::instruction(n) {
             if let Some(o) = stack.last()
                 && !o.result
             {
@@ -234,7 +234,7 @@ fn model(t: &Tree) -> Model {
             }
             continue;
         }
-        let piece = if w(&n, "t") {
+        let piece = if w(&n, "t") || n.has_tag_name((crate::NS_M, "t")) {
             n.children().filter_map(|c| c.text()).collect::<String>()
         } else if (w(&n, "tab") || w(&n, "br") || w(&n, "cr"))
             && n.parent().is_some_and(|p| w(&p, "r"))

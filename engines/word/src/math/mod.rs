@@ -51,6 +51,13 @@ pub struct Formula {
     /// 编号（「（2.1）」），同一段、下一段（段落标记隐藏）、同一行的另一格里的
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<String>,
+    /// 字编号、SEQ 域；没编号时不交。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number_mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number_para: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<String>,
     /// 读不准的几处（认不出的元素、符号）：LaTeX 里写成 `\text{?}` 或 `\text{符号}`
     pub unsure: Vec<String>,
     pub kind: Kind,
@@ -105,6 +112,24 @@ pub(crate) fn own<'a, 'i>(p: X<'a, 'i>) -> Vec<Own<'a, 'i>> {
         }
         if is(&d, NS_M, "oMath") {
             if d.ancestors().skip(1).any(|a| is(&a, NS_M, "oMath")) {
+                continue;
+            }
+            // 数学书签的 REF 结果也用 oMath，公式序号不能因此移动。
+            if d.prev_siblings()
+                .skip(1)
+                .flat_map(|n| n.children())
+                .find_map(|c| c.attribute((NS_W, "fldCharType")))
+                == Some("separate")
+                && d.prev_siblings()
+                    .skip(1)
+                    .take_while(|r| {
+                        !r.children()
+                            .any(|c| c.attribute((NS_W, "fldCharType")) == Some("begin"))
+                    })
+                    .flat_map(|r| r.children())
+                    .filter(|c| is(c, NS_W, "instrText"))
+                    .any(|t| t.text().unwrap_or("").trim_start().starts_with("REF "))
+            {
                 continue;
             }
             let display = d.parent().is_some_and(|x| is(&x, NS_M, "oMathPara"));
@@ -189,6 +214,22 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
         let alone = equations::formula_only(&toks, true) || same_para_number(&toks).is_some();
         let number = number_of(*p, ps.get(i + 1).copied());
         let last = found.len() - 1;
+        let mut number_p = *p;
+        if number.is_some() && same_para_number(&toks).is_none() {
+            if equations::hidden_mark(*p)
+                && let Some(q) = ps.get(i + 1)
+                && equations::number_only(&equations::tokens(*q)).is_some()
+            {
+                number_p = *q;
+            } else if let Some((first, q, _)) = p
+                .ancestors()
+                .find(|n| is(n, NS_W, "tr"))
+                .and_then(equations::table_row)
+                && first == *p
+            {
+                number_p = q;
+            }
+        }
         for (k, f) in found.into_iter().enumerate() {
             // 编号给谁：段里只有一个公式的给它；中间有字的给最后一个
             let single = last == 0 || (words && k == last);
@@ -200,11 +241,14 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
                 display: false,
                 latex: String::new(),
                 number: None,
+                number_mode: None,
+                number_para: None,
+                bookmarks: Vec::new(),
                 unsure: Vec::new(),
                 kind: Kind::Omml,
                 program: None,
             };
-            out.push(match f {
+            let mut item = match f {
                 Own::Omml { node, display } => {
                     let (latex, unsure) = latex_of(node);
                     // Word 自己的编号（`#(1.3)`）读成了 `\tag{1.3}`
@@ -225,7 +269,36 @@ pub fn list(doc: &Document) -> Result<Vec<Formula>> {
                     program: ole_program(prog_id).map(str::to_string),
                     ..base
                 },
-            });
+            };
+            if item.number.is_some() {
+                let q = if tag_of(&item.latex).is_some() {
+                    *p
+                } else {
+                    number_p
+                };
+                item.number_para = if q == *p {
+                    Some(info.para)
+                } else {
+                    ps.iter().position(|x| *x == q).map(|n| n + 1)
+                };
+                item.number_mode = Some(
+                    if crate::fields::codes_in(q)
+                        .iter()
+                        .any(|code| crate::fields::seq_name(code).is_some())
+                    {
+                        "seq"
+                    } else {
+                        "text"
+                    },
+                );
+                item.bookmarks = q
+                    .descendants()
+                    .filter(|x| is(x, NS_W, "bookmarkStart"))
+                    .filter_map(|x| x.attribute((NS_W, "name")))
+                    .map(str::to_string)
+                    .collect();
+            }
+            out.push(item);
         }
     }
     Ok(out)
@@ -417,4 +490,20 @@ pub fn compile(latex: &str) -> Result<Written> {
         row,
         latex: back_latex,
     })
+}
+
+/// Word 另存后数学域的代码用 m:t，域边界仍是 w:fldChar。
+pub(crate) fn instruction(n: X) -> bool {
+    n.has_tag_name((crate::NS_M, "t"))
+        && n.parent().is_some_and(|r| {
+            r.prev_siblings()
+                .skip(1)
+                .filter(|s| s.is_element())
+                .filter_map(|s| {
+                    s.children()
+                        .find_map(|c| c.attribute((crate::NS_W, "fldCharType")))
+                })
+                .next()
+                == Some("begin")
+        })
 }

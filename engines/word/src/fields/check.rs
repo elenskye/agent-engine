@@ -111,10 +111,24 @@ impl Reader {
                 self.copy -= 1;
                 continue;
             }
-            if ns != Some(NS_W) {
-                if ns != Some(crate::NS_M) {
-                    self.walk(c);
-                }
+            if ns == Some(crate::NS_M)
+                && name == "t"
+                && self.fields.is_empty()
+                && self.marks.is_empty()
+            {
+                continue;
+            }
+            if ns == Some(crate::NS_M) && name != "t" {
+                self.walk(c);
+                continue;
+            }
+            let name = if crate::math::instruction(c) {
+                "instrText"
+            } else {
+                name
+            };
+            if ns != Some(NS_W) && ns != Some(crate::NS_M) {
+                self.walk(c);
                 continue;
             }
             match name {
@@ -127,6 +141,11 @@ impl Reader {
                 }
                 "del" | "moveFrom" | "pPr" | "rPr" | "sectPr" | "tblPr" | "trPr" | "tcPr"
                 | "sdtPr" | "tblGrid" => {}
+                "t" if ns == Some(crate::NS_M) && self.fields.is_empty() => {
+                    for (_, t) in self.marks.values_mut() {
+                        t.push_str(c.text().unwrap_or(""));
+                    }
+                }
                 "t" => self.text(c.text().unwrap_or("")),
                 "tab" => self.text("\t"),
                 "br" | "cr" => self.text("\n"),

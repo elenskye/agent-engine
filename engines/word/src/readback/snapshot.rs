@@ -945,8 +945,12 @@ fn links_and_fields(
         .descendants()
         .filter(|d| d.is_element() && d.ancestors().skip(1).find(|p| is(p, "p")) == Some(node))
     {
-        let name = d.tag_name().name();
-        if d.tag_name().namespace() != Some(NS_W) {
+        let name = if crate::math::instruction(d) {
+            "instrText"
+        } else {
+            d.tag_name().name()
+        };
+        if d.tag_name().namespace() != Some(NS_W) && !crate::math::instruction(d) {
             continue;
         }
         match name {

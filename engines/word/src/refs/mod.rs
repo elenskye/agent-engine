@@ -127,13 +127,15 @@ pub enum NoteRef {
     Name(String),
 }
 
-/// 交叉引用指向哪（三选一）；`caption` 可以带 `in`、`note`、`id`、`section`、`kind` 说清在哪个容器（这时 `note` 是第几条
+/// 交叉引用指向哪（四选一）；`caption` 可以带 `in`、`note`、`id`、`section`、`kind` 说清在哪个容器（这时 `note` 是第几条
 /// 脚注、尾注）
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
     #[serde(default)]
     pub caption: Option<CaptionRef>,
+    #[serde(default)]
+    pub math: Option<usize>,
     #[serde(default)]
     pub bookmark: Option<String>,
     #[serde(default)]
@@ -439,7 +441,7 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
                 starts()?;
                 let Some(to) = &o.to else {
                     return Err(format!(
-                        "{at}（cross_ref）要写 to：caption（「图 3」或段号）、bookmark 或 note 选一个"
+                        "{at}（cross_ref）要写 to：caption（「图 3」或段号）、math、bookmark 或 note 选一个"
                     ));
                 };
                 if to.placed() && to.caption.is_none() {
@@ -449,6 +451,7 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
                 }
                 let n = [
                     to.caption.is_some(),
+                    to.math.is_some(),
                     to.bookmark.is_some(),
                     to.note.is_some() && !to.placed(),
                 ]
@@ -457,7 +460,7 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
                 .count();
                 if n != 1 {
                     return Err(format!(
-                        "{at}的 to 要在 caption、bookmark、note 里正好写一个"
+                        "{at}的 to 要在 caption、math、bookmark、note 里正好写一个"
                     ));
                 }
                 if o.after.is_some() && o.before.is_some() {
@@ -467,6 +470,9 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
                     || o.before.as_deref().is_some_and(str::is_empty)
                 {
                     return Err(format!("{at}的 after、before 是空的：放在段末就都不写"));
+                }
+                if to.math == Some(0) {
+                    return Err(format!("{at}的 to.math 从 1 算起"));
                 }
                 if to.note.is_some() && o.show == Some(Show::Text) {
                     return Err(format!(
@@ -644,6 +650,7 @@ fn write(
         }
         for (key, by) in &p.counts {
             ex.count(main, key, *by);
+            ex.math |= *key == "公式";
         }
         for key in &p.ids {
             ex.ids.insert(key.to_string());

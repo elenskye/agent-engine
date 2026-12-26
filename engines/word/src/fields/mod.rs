@@ -45,7 +45,7 @@ pub use write::{
     Bookmark, Insert, Inserted, NumberMode, bookmarks, check_name, field_xml, insert, noteref_code,
     ref_code, ref_name,
 };
-pub(crate) use write::{codes_in, seq_name, wrap_bookmark};
+pub(crate) use write::{codes_in, field_with_cache, seq_name, wrap_bookmark};
 
 /// 改了的一处
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -230,7 +230,18 @@ fn refresh_inner(
         if !final_ok {
             match &f.region {
                 Ok(r) => {
-                    let xml = result_xml(&story.w, r, value);
+                    let math_ref = word == "REF"
+                        && plain_ref(&f.instr)
+                        && f.instr.split_whitespace().nth(1).is_some_and(|name| {
+                            m.bookmarks
+                                .iter()
+                                .any(|b| b.math && b.name.eq_ignore_ascii_case(name))
+                        });
+                    let xml = if math_ref {
+                        format!("{}{}{}", r.before, math_result(&story.w, value), r.after)
+                    } else {
+                        result_xml(&story.w, r, value)
+                    };
                     patches
                         .entry(f.story)
                         .or_default()
@@ -329,7 +340,24 @@ fn plain_ref(instr: &str) -> bool {
 }
 
 /// 结果那一段的新 XML
+pub(crate) fn math_result(w: &str, value: &str) -> String {
+    let value = crate::patch::esc(value);
+    format!(
+        r#"<m:oMath xmlns:m="{}"><m:r><m:rPr><m:sty m:val="p"/></m:rPr><{w}:rPr><{w}:rFonts {w}:ascii="Cambria Math" {w}:hAnsi="Cambria Math"/></{w}:rPr><m:t>{value}</m:t></m:r></m:oMath>"#,
+        crate::NS_M
+    )
+}
+
 fn result_xml(w: &str, r: &scan::Region, text: &str) -> String {
+    if let Some(m) = &r.math {
+        return format!(
+            r#"{}<{m}:r><{m}:rPr><{m}:sty {m}:val="p"/></{m}:rPr>{}<{m}:t>{}</{m}:t></{m}:r>{}"#,
+            r.before,
+            r.rpr,
+            crate::patch::esc(text),
+            r.after
+        );
+    }
     let inner = write::text_xml(w, text);
     if r.inside {
         return inner;

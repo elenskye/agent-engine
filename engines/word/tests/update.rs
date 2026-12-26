@@ -637,3 +637,68 @@ fn bookmarks_crossing_the_toc_edge_are_kept() {
     assert!(out.tocs.is_empty());
     assert!(out.skipped[0].why.contains("「wrap」"), "{:?}", out.skipped);
 }
+
+#[test]
+#[ignore = "ENGINE_WORD_EQ 指向 Word 另存的三份样例目录"]
+fn saved_math_fields() {
+    let dir = std::path::PathBuf::from(std::env::var_os("ENGINE_WORD_EQ").unwrap());
+    let get = |file: &str| std::fs::read(dir.join(file)).unwrap();
+    let original = get("eq.docx");
+    for file in ["eq.docx", "re.docx", "re2.docx"] {
+        let bytes = get(file);
+        let d = Document::open(&bytes).unwrap();
+        let fs = engine_word::math::list(&d).unwrap();
+        assert!(fs.iter().all(|x| !x.latex.contains("SEQ")), "{file}");
+        assert!(
+            fs.iter().filter(|x| x.number.is_some()).count() >= 2,
+            "{file}"
+        );
+        assert!(
+            fs.iter().filter(|x| x.number_mode == Some("seq")).count() >= 2,
+            "{file}"
+        );
+        let fresh = engine_word::fields::refresh(&d).unwrap();
+        if file == "re2.docx" {
+            assert!(!fresh.pending.iter().any(|v| v.code.contains("SEQ")));
+        }
+        let xml = d.package().get_str(d.main_part()).unwrap();
+        let tree = roxmltree::Document::parse(&xml).unwrap();
+        let native: Vec<_> = tree
+            .descendants()
+            .filter(|n| n.has_tag_name((engine_word::NS_M, "oMathPara")))
+            .collect();
+        assert!(
+            native
+                .iter()
+                .filter_map(|n| n.parent())
+                .filter_map(engine_word::equation_numbers::native_number)
+                .count()
+                >= 2,
+            "{file}"
+        );
+    }
+    struct Resaved(Vec<u8>);
+    impl Word for Resaved {
+        fn update(&self, _: &[u8], _: &str, _: &Job, _: &Cancel) -> Result<Saved> {
+            Ok(Saved {
+                updated: Some(self.0.clone()),
+                pages: 1,
+                ..Saved::default()
+            })
+        }
+    }
+    let out = run(
+        &original,
+        &Options {
+            toc: false,
+            ..Default::default()
+        },
+        &Resaved(get("re2.docx")),
+    )
+    .unwrap();
+    assert!(
+        out.fields.iter().any(|x| x.code.contains("SEQ")),
+        "{:?}",
+        out.skipped
+    );
+}

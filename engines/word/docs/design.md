@@ -80,7 +80,6 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 
 做不做、怎么做都要站主定；已知局限见根 `ROADMAP.md`「已知局限」。
 
-- **公式编号和交叉引用**：`word_math_edit` 的编号是公式里的字（`\tag`），不进 `SEQ` 计数，混用会重号（只提醒）；`word_ref` 指不了公式。要改得把编号写成域、给公式包书签，并借 Word 验。
 - **对比的格式差别**：只进清单，不写成 `w:rPrChange` / `w:pPrChange`；旧稿多的表格行不插回。要借 Word 验。
 - **`word_update` 搬不了的**：目录块里夹的书签、批注范围、文本框，页眉页脚里每页不同的域，`HYPERLINK`。
 - **英文界面的 Word**：目录域 `\t` 里的「标题 1」它不认，更新出来少几条；`word_format` 排目录时会换掉（见「6」），`word_update` 不改域代码，没排过的照旧少。自定义样式的中文名在英文界面认不认没验。
@@ -113,11 +112,13 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 - **移动**：`word_edit.moves` 用原稿编号，正文顶层块按原字节换序，整节止于下一同级或更高标题。先核块顺序及修订的两种视图，再按映射改字，最后由 `fields::after_edit` 重算。预览按源区间列一次移动，重复文字也不靠猜。
 
 ### 12.2 公式：`word_math`、`word_math_edit`（`math`）
+- 公式交叉引用按全文序号取目标，公式段、编号段、编号段书签分别见 `para`、`number_para`、`bookmarks`。`number_mode` 是 `seq` 或 `text`。按章须一级标题有自动编号。`word_create` 可用 `number_mode: seq` 把 Markdown 独立公式的整数 `\tag` 和 `\label`、正文 `\ref` 写成域。
+
 
 - **读写共用一棵树**：OMML ↔ 树 ↔ LaTeX，符号表一份。读不认的元素写成 `\text{?}`、记进 `unsure`，不丢。写只认论文常见的 LaTeX，不认的、会写出不同意思的报 `bad_latex`。
 - **读回是规范写法**，和输入可能不同；读→写→再读记号一样。
 - **自查**（`math::compile`）写成 OMML 再读回按记号比；查不出 Word 里的样子，靠用例表和借 Word 打开（`tests/word_app.rs`）。
-- **编号**：写成 Word 自己的写法（方程组 + `m:maxDist`，行末 `#` 后是编号）；半角括号里只有数字和点的读回 `\tag{…}`，其余当正文字（`\tag*{…}`）。`auto` 接前一个编号公式，隔了一级标题换章号。读和排版认的编号写法一样多（同一段、下一段、表格、中间有字、点线、`#`）。编号是域的拒绝改。
+- **编号**：写成 Word 自己的写法（方程组 + `m:maxDist`，行末 `#` 后是编号）；半角括号里只有数字和点的读回 `\tag{…}`，其余当正文字（`\tag*{…}`）。`auto` 接前一个编号公式，隔了一级标题换章号。读和排版认的编号写法一样多（同一段、下一段、表格、中间有字、点线、`#`）。插入或改号用 `number_mode:seq` 写公式域。Word 另存后把代码挪进 `m:t`，另认原件的 `w:instrText`。引用用 `to.math`，书签包整号或括号内的号，REF 结果是行内公式。
 - **不改**夹着书签、超链接的（别的见 `details`）。
 
 ### 12.3 批注：`word_comment`（`comments`）

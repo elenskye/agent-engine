@@ -156,6 +156,7 @@ pub(crate) const MATH: Spec = Spec {
                 "starts_with",
                 "display",
                 "number",
+                "number_mode",
                 "after",
                 "before",
                 "occurrence",
@@ -163,7 +164,7 @@ pub(crate) const MATH: Spec = Spec {
         ),
         ("replace", &["math", "was", "latex"]),
         ("delete", &["math", "was"]),
-        ("number", &["math", "was", "number"]),
+        ("number", &["math", "was", "number", "number_mode"]),
     ],
     renamed: &[("index", "math")],
     hints: &[(

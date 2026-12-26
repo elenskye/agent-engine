@@ -3067,3 +3067,48 @@ fn real_places() {
     }
     assert!(docs > 0 && bad.is_empty(), "{} 处不对", bad.len());
 }
+
+/// 只读副本，域重算的新包留在内存里。
+#[test]
+#[ignore = "ENGINE_WORD_REAL 指向真实副本目录"]
+fn real_math_fields() {
+    let root = PathBuf::from(std::env::var_os("ENGINE_WORD_REAL").unwrap());
+    let mut paths = Vec::new();
+    files(&root, &root.join("baseline"), &mut paths);
+    let (
+        mut total,
+        mut opened,
+        mut formulas,
+        mut tags,
+        mut refreshed,
+        mut unsupported,
+        mut failures,
+    ) = (0, 0, 0, 0, 0, 0, 0);
+    for p in paths
+        .iter()
+        .filter(|p| p.extension().is_some_and(|v| v == "docx"))
+    {
+        total += 1;
+        let Ok(d) = Document::open(&std::fs::read(p).unwrap()) else {
+            continue;
+        };
+        opened += 1;
+        let Ok(found) = engine_word::math::list(&d) else {
+            failures += 1;
+            continue;
+        };
+        formulas += found.len();
+        tags += found.iter().filter(|x| x.number.is_some()).count();
+        if !found.is_empty() {
+            match engine_word::fields::refresh(&d) {
+                Ok(_) => refreshed += 1,
+                Err(e) if e.kind() == "unsupported" => unsupported += 1,
+                Err(_) => failures += 1,
+            }
+        }
+    }
+    println!(
+        "docx={total} opened={opened} formulas={formulas} tags={tags} refreshed={refreshed} unsupported={unsupported} failures={failures}"
+    );
+    assert_eq!(failures, 0);
+}

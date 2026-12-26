@@ -128,7 +128,7 @@ pub(super) fn word_create(
         None => None,
     };
     ctx.cancel.check()?;
-    let mut created: Created = create::docx_cancellable(
+    let mut created: Created = create::docx_with_equations(
         &doc,
         &create::Options {
             media,
@@ -136,6 +136,7 @@ pub(super) fn word_create(
             lang,
         },
         ctx.cancel,
+        args["number_mode"] == "seq",
     )
     .map_err(tool_error)?;
     // 图片的提醒和没写成的公式分开说，data.warnings 里都有

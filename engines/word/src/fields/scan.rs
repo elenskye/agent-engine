@@ -46,6 +46,7 @@ pub(crate) struct Story {
 /// 结果那一段：换成新的字时怎么写
 #[derive(Clone, Debug)]
 pub(crate) struct Region {
+    pub math: Option<String>,
     /// 部件原文里要换掉的字节
     pub(crate) range: (usize, usize),
     /// 换掉的那段里要留着的记号：开头类的（书签开头……）放在新 run 前面，结尾类的放后面
@@ -84,6 +85,7 @@ pub(crate) struct Fld {
 
 /// 一个书签
 pub(crate) struct Bm {
+    pub math: bool,
     pub(crate) story: usize,
     pub(crate) name: String,
     pub(crate) id: String,
@@ -214,8 +216,17 @@ impl<'t, 'i> Walker<'t, 'i> {
             match c.tag_name().namespace() {
                 Some(NS_W) => self.element(c, name),
                 Some(NS_M) => {
-                    if matches!(name, "oMath" | "oMathPara") {
+                    if name == "oMath" && self.stacks[self.cur].is_empty() {
                         self.push(OBJ);
+                    }
+                    if name == "t" && crate::math::instruction(c) {
+                        self.element(c, "instrText");
+                    } else if name == "t"
+                        && (!self.stacks[self.cur].is_empty() || !self.open_bms.is_empty())
+                    {
+                        self.element(c, "t");
+                    } else {
+                        self.walk(c);
                     }
                 }
                 Some(NS_MC) if name == "AlternateContent" => self.alternate(c),
@@ -279,6 +290,7 @@ impl<'t, 'i> Walker<'t, 'i> {
                 };
                 let k = self.m.bookmarks.len();
                 self.m.bookmarks.push(Bm {
+                    math: c.ancestors().any(|x| x.has_tag_name((NS_M, "oMath"))),
                     story: self.cur,
                     name: bm.to_string(),
                     id: id.to_string(),
@@ -503,7 +515,7 @@ impl<'t, 'i> Walker<'t, 'i> {
 /// 结果里的 run 能不能整个换掉：只有格式和字、制表符、换行这类
 fn plain_run(r: Node) -> Result<(), &'static str> {
     for k in r.children().filter(|k| k.is_element()) {
-        if k.tag_name().namespace() != Some(NS_W) {
+        if k.tag_name().namespace() != Some(NS_W) && !matches!(k.tag_name().name(), "rPr" | "t") {
             return Err("结果里有图片、公式这类东西");
         }
         match k.tag_name().name() {
@@ -550,7 +562,17 @@ fn collect<'a, 'i: 'a>(
         if !k.is_element() {
             continue;
         }
-        if is(&k, "r") {
+        if k.has_tag_name((NS_M, "oMath"))
+            && k.descendants().filter(|x| x.is_element()).all(|x| {
+                matches!(
+                    x.tag_name().name(),
+                    "oMath" | "r" | "rPr" | "rFonts" | "t" | "sty" | "nor"
+                )
+            })
+        {
+            continue;
+        }
+        if is(&k, "r") || k.has_tag_name((NS_M, "r")) {
             plain_run(k)?;
             if rpr.is_none() {
                 rpr = Some(
@@ -587,7 +609,9 @@ fn complex_region(
     let (Some(sr), Some(er)) = (sep.parent(), end.parent()) else {
         return Err("结果的写法少见");
     };
-    if !is(&sr, "r") || !is(&er, "r") {
+    if !(is(&sr, "r") && is(&er, "r")
+        || sr.has_tag_name((NS_M, "r")) && er.has_tag_name((NS_M, "r")))
+    {
         return Err("结果的写法少见");
     }
     if sr.id() == er.id() {
@@ -615,6 +639,7 @@ fn complex_region(
             k = n.next_sibling();
         }
         return Ok(Region {
+            math: None,
             range: (sep.range().end, end.range().start),
             before: String::new(),
             after: String::new(),
@@ -629,7 +654,7 @@ fn complex_region(
     }
     if er
         .children()
-        .find(|k| k.is_element() && !is(k, "rPr"))
+        .find(|k| k.is_element() && !is(k, "rPr") && !k.has_tag_name((NS_M, "rPr")))
         .map(|k| k.id())
         != Some(end.id())
     {
@@ -652,6 +677,9 @@ fn complex_region(
     }
     let (before, after, rpr) = collect(src, nodes.into_iter())?;
     Ok(Region {
+        math: sr
+            .has_tag_name((NS_M, "r"))
+            .then(|| sr.lookup_prefix(NS_M).unwrap_or("m").to_string()),
         range: (sr.range().end, er.range().start),
         before,
         after,
@@ -667,6 +695,7 @@ fn simple_region(src: &str, n: Node) -> Result<Region, &'static str> {
     if n.first_child().is_none() && raw.ends_with("/>") {
         let head = raw[..raw.len() - 2].trim_end();
         return Ok(Region {
+            math: None,
             range: (r.start, r.end),
             before: String::new(),
             after: String::new(),
@@ -679,6 +708,7 @@ fn simple_region(src: &str, n: Node) -> Result<Region, &'static str> {
     let close = raw.rfind("</").map_or(r.end, |i| r.start + i);
     let (before, after, rpr) = collect(src, n.children())?;
     Ok(Region {
+        math: None,
         range: (start, close),
         before,
         after,

@@ -228,6 +228,7 @@ pub(crate) fn scan(src: &str) -> Result<Scan> {
     let mut text: Option<(bool, usize, String)> = None;
     let mut revs: Vec<usize> = Vec::new();
     let mut w = String::from("w");
+    let mut math = String::from("m");
     let mut mc = String::new();
     loop {
         let start = reader.buffer_position() as usize;
@@ -253,6 +254,9 @@ pub(crate) fn scan(src: &str) -> Result<Scan> {
                     if let Some(p) = out.prefix_of(NS_W) {
                         w = p.to_string();
                     }
+                    if let Some(p) = out.prefix_of(crate::NS_M) {
+                        math = p.to_string();
+                    }
                     if let Some(p) = out.prefix_of(NS_MC) {
                         mc = p.to_string();
                         let key = format!("{mc}:Ignorable");
@@ -264,7 +268,8 @@ pub(crate) fn scan(src: &str) -> Result<Scan> {
                         }
                     }
                 }
-                let local = local_w(&name, &w);
+                let local = local_w(&name, &w)
+                    .or_else(|| local_w(&name, &math).filter(|x| matches!(*x, "t" | "r" | "rPr")));
                 let parent = stack.last().map_or(0, |o| o.start);
                 // run 的直接子元素
                 if let Some(r) = runs.last_mut()
@@ -303,7 +308,13 @@ pub(crate) fn scan(src: &str) -> Result<Scan> {
                         pending: Vec::new(),
                     }),
                     Some("t") | Some("instrText") if !empty => {
-                        text = Some((local == Some("instrText"), start, String::new()));
+                        text = Some((
+                            local == Some("instrText")
+                                || (local_w(&name, &math) == Some("t")
+                                    && fields.last().is_some_and(|i| out.fields[*i].sep.is_none())),
+                            start,
+                            String::new(),
+                        ));
                     }
                     Some("tab") | Some("br") | Some("cr")
                         if runs.last().is_some_and(|r| stack.len() == r.depth + 1) =>
@@ -452,7 +463,9 @@ pub(crate) fn scan(src: &str) -> Result<Scan> {
                 let Some(open) = stack.pop() else {
                     return Err(Error::damaged("多余的结束标签"));
                 };
-                match local_w(&open.name, &w) {
+                match local_w(&open.name, &w)
+                    .or_else(|| local_w(&open.name, &math).filter(|x| matches!(*x, "r" | "t")))
+                {
                     Some("p") => {
                         if let Some(p) = paras.pop() {
                             out.paras[p].end = end;

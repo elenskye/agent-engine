@@ -3214,3 +3214,52 @@ fn check_places(name: &str, bytes: &[u8], want: usize) {
         );
     }
 }
+
+#[test]
+#[ignore = "用真实 Word 更新两次按章公式编号并另存"]
+fn word_keeps_chapter_equation_fields() {
+    use engine_word::{math::edit, refs, update};
+    let d = Document::open(&samples::build_fields().write().unwrap()).unwrap();
+    let ops:Vec<edit::MathOp>=serde_json::from_value(serde_json::json!([
+        {"op":"insert","para":1,"starts_with":"绪论","latex":r"\frac{x}{y}","number":"(1.1)","number_mode":"seq"},
+        {"op":"insert","para":1,"starts_with":"绪论","latex":r"\sum_{i=1}^n x_i","number":"auto","number_mode":"seq"},
+        {"op":"insert","para":9,"starts_with":"方法","latex":"a+b+c+d+e+f+g+h+i+j+k+l=m+n+o+p+q+r+s","number":"auto","number_mode":"seq"}
+    ])).unwrap();
+    let out = edit::apply(&d, &ops).unwrap();
+    let linked: Vec<refs::RefOp> = serde_json::from_value(serde_json::json!([
+        {"op":"add_cross_ref","para":4,"starts_with":"本章引言","to":{"math":3}}
+    ]))
+    .unwrap();
+    let cancel = engine_core::Cancel::new();
+    let r = refs::apply(&Document::open(&out.bytes).unwrap(), &linked, &cancel).unwrap();
+    assert!(r.rejected.is_empty(), "{:?}", r.rejected);
+    let mut b = r.bytes;
+    for _ in 0..2 {
+        let u = update::run(
+            &b,
+            &update::Options {
+                toc: false,
+                ..Default::default()
+            },
+            &update::LocalWord,
+            &cancel,
+        )
+        .unwrap();
+        assert!(
+            u.skipped.iter().all(|v| !v.code.contains("SEQ Equation")),
+            "{:?}",
+            u.skipped
+        );
+        b = word_resaves(u.bytes.as_deref().unwrap_or(&b)).unwrap();
+        let d = Document::open(&b).unwrap();
+        let f = engine_word::math::list(&d).unwrap();
+        let tags: Vec<_> = f.iter().filter_map(|x| x.number.as_deref()).collect();
+        assert_eq!(tags, ["(1.1)", "(1.2)", "(2.1)"]);
+        assert!(
+            engine_word::fields::bookmarks(&d)
+                .unwrap()
+                .iter()
+                .any(|b| b.text == "(2.1)")
+        );
+    }
+}

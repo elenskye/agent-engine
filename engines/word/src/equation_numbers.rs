@@ -311,7 +311,7 @@ pub fn native_number(p: RNode) -> Option<String> {
 fn row_number(e: RNode) -> Option<Option<String>> {
     let texts = |n: RNode| -> String {
         n.descendants()
-            .filter(|d| is(d, NS_M, "t"))
+            .filter(|d| (is(d, NS_M, "t") || is(d, NS_W, "t")) && !crate::math::instruction(*d))
             .filter_map(|d| d.text())
             .collect()
     };
@@ -328,7 +328,7 @@ fn row_number(e: RNode) -> Option<Option<String>> {
                     return None;
                 }
             }
-            Some(n) if is(&c, NS_M, "r") => n.push_str(&texts(c)),
+            Some(n) if is(&c, NS_M, "r") || is(&c, NS_W, "r") => n.push_str(&texts(c)),
             Some(n) if is(&c, NS_M, "d") => {
                 let pr = c.children().find(|x| is(x, NS_M, "dPr"));
                 let chr = |k: &str, dflt: &str| {
@@ -342,7 +342,10 @@ fn row_number(e: RNode) -> Option<Option<String>> {
                 n.push_str(&texts(c));
                 n.push_str(&close);
             }
-            Some(_) if is(&c, NS_M, "ctrlPr") => {}
+            Some(_)
+                if is(&c, NS_W, "bookmarkStart")
+                    || is(&c, NS_W, "bookmarkEnd")
+                    || is(&c, NS_M, "ctrlPr") => {}
             Some(_) => return None,
         }
     }

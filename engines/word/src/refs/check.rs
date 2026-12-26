@@ -282,19 +282,12 @@ impl Count {
                 .any(|a| is(&a, "del") || is(&a, "moveFrom") || a.tag_name().name() == "Fallback")
         };
         for n in root.descendants().filter(|n| n.is_element()) {
-            let tag = n.tag_name().name();
-            if ![
-                "fldChar",
-                "fldSimple",
-                "instrText",
-                "t",
-                "footnoteReference",
-                "endnoteReference",
-            ]
-            .iter()
-            .any(|t| is(&n, t))
-                || skip(&n)
-            {
+            let tag = if crate::math::instruction(n) {
+                "instrText"
+            } else {
+                n.tag_name().name()
+            };
+            if !(is(&n, tag) || n.has_tag_name((crate::NS_M, "t"))) || skip(&n) {
                 continue;
             }
             let p = n

@@ -59,6 +59,9 @@
             "display": {
               "type": "boolean"
             },
+            "number_mode": { "type": "string", "enum": ["text", "seq"] },
+            "number_para": { "type": "integer", "minimum": 1 },
+            "bookmarks": { "type": "array", "items": { "type": "string" } },
             "latex": {
               "type": "string"
             },
@@ -79,7 +82,7 @@
             "kind"
           ]
         },
-        "description": "每个公式：index（全文第几个）、para（段落编号）、container、label、display（独立）、latex、number（编号，可能没有）、unsure（读不准的几处）、kind、program（嵌入对象是什么）"
+        "description": "每个公式：index（全文第几个）、para（段落编号）、container、label、display（独立）、latex、number（编号，可能没有）、number_mode（text、seq）、number_para、bookmarks、unsure（读不准的几处）、kind、program（嵌入对象是什么）"
       }
     },
     "required": [

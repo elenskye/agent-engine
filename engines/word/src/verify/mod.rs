@@ -162,7 +162,7 @@ impl Walk<'_> {
             match (ns, name) {
                 (NS_W, "t") => self.story.text.push_str(c.text().unwrap_or("")),
                 (NS_W, "delText") => self.story.deleted.push_str(c.text().unwrap_or("")),
-                (NS_W, "instrText") => {
+                (NS_W, "instrText") | (NS_M, "t") if ns == NS_W || crate::math::instruction(c) => {
                     if let Some(top) = self.fields.last_mut() {
                         top.push_str(c.text().unwrap_or(""));
                     }
