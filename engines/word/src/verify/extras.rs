@@ -16,6 +16,7 @@ use crate::dom::{child, is, wattr};
 use crate::equation_numbers::{self as equations, Kind, Target};
 use crate::outline;
 use crate::package::Package;
+use crate::para_map::ParaMap;
 use crate::plan::Plan;
 use crate::spec::{Spec, TocStyle};
 use crate::toc::{self, Shift};
@@ -411,6 +412,84 @@ pub(crate) fn toc_problems(
         }
     }
     Ok(out)
+}
+
+// ---------- 保真：段落编号对应 ----------
+
+/// 排版报告里的段落编号对应（`format::Report::para_map`）对不对，只看排版前后两份文件：一段不多一段不少；
+/// 对上的两段字一样（编号公式挪编号、换点线的除外）；说插进的、删掉的都在正文目录里
+pub fn check_para_map(
+    before: &Package,
+    after: &Package,
+    map: &ParaMap,
+) -> Result<Vec<crate::verify::Problem>> {
+    let texts = |pkg: &Package| -> Result<Vec<String>> {
+        let xml = pkg.get_str(DOC)?;
+        let doc = crate::verify::parse(&xml)?;
+        Ok(doc
+            .descendants()
+            .find(|n| is(n, "body"))
+            .into_iter()
+            .flat_map(|b| b.descendants().filter(|n| is(n, "p")))
+            .map(para_text)
+            .collect())
+    };
+    let (b, a) = (texts(before)?, texts(after)?);
+    let mut bad: Vec<String> = Vec::new();
+    let mut back = vec![None; a.len() + 1];
+    let mut gone = Vec::new();
+    let (equations, _) = equations::targets(before, &Plan::default(), &outline::read(before)?)?;
+    for (i, text) in b.iter().enumerate() {
+        let old = i + 1;
+        let Some(new) = map.old_to_new(old) else {
+            gone.push(old);
+            continue;
+        };
+        match a.get(new.wrapping_sub(1)) {
+            None => bad.push(format!(
+                "原来的第 {old} 段对到第 {new} 段，排版后没有这一段"
+            )),
+            Some(_) if back[new].is_some() => bad.push(format!("有两段都对到第 {new} 段")),
+            Some(now) => {
+                back[new] = Some(old);
+                let numbered = || {
+                    equations
+                        .iter()
+                        .any(|t| t.paragraph == old || t.number_para == old)
+                };
+                if now != text && !numbered() {
+                    bad.push(format!("原来的第 {old} 段对到第 {new} 段，字不一样"));
+                }
+            }
+        }
+    }
+    let (rb, ra) = (toc_regions(before)?, toc_regions(after)?);
+    let extra: Vec<usize> = (1..=a.len()).filter(|n| back[*n].is_none()).collect();
+    for n in &extra {
+        if !map.inserted(*n) || !ra.iter().any(|r| r.contains(*n)) {
+            bad.push(format!("排版后的第 {n} 段没有对应，也不是目录里插进的"));
+        }
+    }
+    for n in &gone {
+        if !rb.iter().any(|r| r.contains(*n)) {
+            bad.push(format!("说第 {n} 段删掉了，它不在目录里"));
+        }
+    }
+    let more = bad.len();
+    Ok(bad
+        .into_iter()
+        .next()
+        .map(|first| crate::verify::Problem {
+            part: DOC.into(),
+            kind: "段落编号对应不对".into(),
+            detail: if more > 1 {
+                format!("{first}（一共 {more} 处）")
+            } else {
+                first
+            },
+        })
+        .into_iter()
+        .collect())
 }
 
 // ---------- 生效 ----------

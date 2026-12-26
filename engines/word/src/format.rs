@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::dom::yes;
 use crate::package::{Package, relationships, story_parts};
+use crate::para_map::ParaMap;
 use crate::plan::Plan;
 use crate::spec::{A4_TWIPS, Spec, TextStyle, TocStyle, cm_to_twips, same_font};
 use crate::structure::{P_ORDER, SECT_ORDER, SETTINGS_ORDER};
@@ -135,6 +136,10 @@ pub struct Report {
     pub notes: Vec<String>,
     /// 结构类排版做了什么（规范里有结构类要求时）
     pub structure: Option<crate::structure::StructReport>,
+    /// 排版前后的段落编号对应：目录插进、删掉段落以后，拿原稿的编号找排好的那一段（反过来也行）。
+    /// 工具的结果里不写，那里看逐段对照的 `para`、`old_para`
+    #[serde(skip)]
+    pub para_map: ParaMap,
 }
 
 fn none(n: &usize) -> bool {
@@ -1837,6 +1842,9 @@ fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> 
     // 结构类要求（页眉、页码、三线表等）在格式排完之后做
     cancel.check()?;
     rep.structure = crate::structure::apply(pkg, spec, plan)?;
+    if let Some(s) = &mut rep.structure {
+        rep.para_map = ParaMap::new(std::mem::take(&mut s.para_edits));
+    }
     if margins_moved {
         let (n, parts) = fixed_header_drawings(pkg)?;
         if n > 0 {
@@ -1903,7 +1911,12 @@ pub fn run_cancellable(
     cancel.check()?;
     let bytes = pkg.write()?;
     let after = Package::read(&bytes)?;
-    let (problems, checks) = crate::verify::verify_all(original, &after, spec, plan)?;
+    let (mut problems, checks) = crate::verify::verify_all(original, &after, spec, plan)?;
+    problems.extend(crate::verify::check_para_map(
+        original,
+        &after,
+        &report.para_map,
+    )?);
     let markdown = crate::report::markdown(Some(&report), &problems, &checks);
     Ok(Formatted {
         bytes: problems.is_empty().then_some(bytes),

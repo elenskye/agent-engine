@@ -335,9 +335,9 @@ pub struct StructReport {
     /// 四线表合计线的粗细（磅；规范写了 `four_line_rule_pt` 才有，不写是 0.75）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub four_line_rule_pt: Option<f64>,
-    /// 目录挪了段落：排版前编号 >= from 的挪 delta 段，每个目录一个（核对、段前分页那一步用）
+    /// 目录插进、删掉了哪些段（`format::Report::para_map` 从这里拿）
     #[serde(skip)]
-    pub(crate) shift: Vec<crate::toc::Shift>,
+    pub(crate) para_edits: Vec<crate::para_map::ParaEdit>,
     #[serde(skip)]
     pub(crate) flow_edit: Vec<crate::toc::FlowEdit>,
 }
@@ -1363,7 +1363,7 @@ pub fn apply(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Option<Struc
             .rev()
             .fold(plan.clone(), |p, s| p.shifted(s.from, s.delta));
         plan = &shifted;
-        rep.shift = done.shifts;
+        rep.para_edits = done.edits;
         rep.flow_edit = done.flows;
         rep.styles_created = done.styles_created;
         let mut reports = done.reports.into_iter();

@@ -24,6 +24,8 @@ use crate::plan::Plan;
 use crate::spec::{A4_TWIPS, Spec, TextStyle, cm_to_twips, same_font};
 use crate::{NS_A, NS_M, NS_V, NS_W, Result};
 
+pub use extras::check_para_map;
+
 use crate::dom::NS_MC;
 
 /// 统计的结构：(命名空间, 元素名, 报告用中文名)

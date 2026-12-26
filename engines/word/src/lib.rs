@@ -52,6 +52,7 @@ pub(crate) mod origin;
 pub mod outline;
 pub mod package;
 pub mod pages;
+pub mod para_map;
 pub mod patch;
 pub mod plan;
 pub mod preview;

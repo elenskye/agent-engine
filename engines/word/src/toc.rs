@@ -20,6 +20,7 @@ use serde::Serialize;
 use crate::dom::yes;
 use crate::outline::Outline;
 use crate::package::Package;
+use crate::para_map::ParaEdit;
 use crate::plan::Plan;
 use crate::spec::TocBuild;
 use crate::structure::{P_ORDER, check_anchor};
@@ -1100,6 +1101,8 @@ pub(crate) struct Done {
     /// 每个换了的目录挪了几段（排版前的编号，按先后；挪的时候从后往前挪）
     pub shifts: Vec<Shift>,
     pub flows: Vec<FlowEdit>,
+    /// 每个目录删掉、插进了哪些段
+    pub edits: Vec<ParaEdit>,
     pub styles_created: Vec<String>,
 }
 
@@ -1623,6 +1626,7 @@ pub(crate) fn apply(
         reports: Vec::new(),
         shifts: Vec::new(),
         flows: Vec::new(),
+        edits: Vec::new(),
         styles_created: styles.created,
     };
     for ((t, b), (items, added, numbered)) in targets.iter().zip(&built).zip(&lists) {
@@ -1647,6 +1651,11 @@ pub(crate) fn apply(
             section_breaks: t.mids.len(),
         });
         done.shifts.push(shift);
+        done.edits.push(ParaEdit {
+            at: t.first_para,
+            removed: t.removed,
+            added: added_paras,
+        });
         done.flows.push(FlowEdit {
             at: b.flow_at,
             removed: t.removed,
