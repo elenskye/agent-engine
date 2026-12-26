@@ -1,11 +1,11 @@
-//! 规划和写出：照 `docs/design.md` §8.6 的先后（删透视表 → 删表格对象 → 改 → 新建 → 新建透视表）把每一项换成预览和要写的东西，
+//! 规划和写出：照 `docs/design.md` §8.6 的先后（删透视表 → 删表格对象 → 改 → 新建 → 改透视表 → 新建透视表）把每一项换成预览和要写的东西，
 //! 写不了的在这里拒绝；整批通过才写新文件。写的时候先写格子（表头改写成列名、汇总行），再换表格部件和表上的
 //! `tableParts`，再把整份的结构化引用改一遍（改名、删表格），最后打包：只重写动过的部件，别的按原压缩字节复制。
 
 use super::names::SameText;
 use super::names::{HeaderCell, column_names, default_table_name, header_cell, table_name_problem};
 use super::objects::{self, NewTable, TABLE_CT, TABLE_REL, TotalCell};
-use super::{AddTable, EditTable, TableRequest, Total, pivot};
+use super::{AddTable, EditTable, TableRequest, Total, pivot, pivot_edit};
 use crate::addr::{Area, MAX_COL, MAX_ROW, cell_name, col_name, col_number};
 use crate::cancel::check;
 use crate::edit::ooxml::{Put, drop_calc_chain, put_cells, recalc_on_open};
@@ -63,6 +63,8 @@ pub(super) struct State<'a> {
     defined: Vec<String>,
     pub(super) pivots: Vec<pivot::PivotPart>,
     uses: Vec<pivot::PivotUse>,
+    /// 这一批删、改的透视表清掉的格子：(表, 范围)。
+    pub(super) cleared: Vec<(usize, Area)>,
     /// 表格对象上的切片器：(表格 `id`, 列 `id`)。
     slicers: Vec<(u32, u32)>,
     /// 每张表自己的筛选范围。
@@ -222,11 +224,12 @@ struct Work {
 }
 
 /// 参数的组照清单的先后（`items` 照它排）。
-const GROUPS: [&str; 5] = [
+const GROUPS: [&str; 6] = [
     "add_tables",
     "edit_tables",
     "delete_tables",
     "add_pivots",
+    "edit_pivots",
     "delete_pivots",
 ];
 
@@ -421,7 +424,7 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
         }
     }
 
-    // 5. 新建透视表：数据源按这一批做完的表格对象找
+    // 5. 改、新建透视表：数据源按这一批做完的表格对象找
     let finals = final_tables(&st, &work);
     let headers: HashMap<(usize, u32, u32), String> = work
         .cells
@@ -434,7 +437,20 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
             _ => None,
         })
         .collect();
-    let adds = pivot::plan_adds(&mut st, req, &finals, &gone, &headers, &mut report)?;
+    let mut edits = pivot_edit::plan(
+        &mut st,
+        req,
+        &pivot_edit::After {
+            tables: &finals,
+            headers: &headers,
+            sources: &work.caches,
+            gone: &gone,
+        },
+        &mut report,
+        &mut work.cells,
+    )?;
+    let mut adds = pivot::plan_adds(&mut st, req, &finals, &gone, &headers, &mut report)?;
+    pivot::plan_formats(&st, &mut adds, &mut edits, &mut report)?;
 
     report.order(&GROUPS);
     if report.is_rejected() {
@@ -442,10 +458,10 @@ pub(super) fn run(bytes: &[u8], open: &Open<'_>, req: &TableRequest) -> Result<E
     }
     write(bytes, &pkg, &mut st, work, &mut report, open)?;
     if !report.is_rejected()
-        && (!gone.is_empty() || !adds.is_empty())
+        && (!gone.is_empty() || !adds.is_empty() || !edits.is_empty())
         && let Some(out) = report.bytes.take()
     {
-        report.bytes = pivot::write(&out, open, &st, &gone, adds, &mut report)?;
+        report.bytes = pivot::write(&out, open, &st, &gone, (adds, edits), &mut report)?;
     }
     Ok(report.ordered_result(&GROUPS))
 }
@@ -1518,6 +1534,7 @@ fn read_state<'a>(pkg: &'a Package<'a>, bytes: &[u8], open: &'a Open<'a>) -> Res
         defined,
         pivots,
         uses,
+        cleared: vec![],
         slicers,
         filters,
         custom_styles,

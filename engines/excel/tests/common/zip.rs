@@ -63,3 +63,23 @@ pub fn swapped(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
         xml.replacen(from, to, 1).into_bytes()
     })
 }
+
+/// 去掉几个部件（内容类型、关系要自己另改）。
+pub fn without_parts(bytes: &[u8], gone: &[&str]) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut parts: Vec<(String, Vec<u8>)> = vec![];
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).unwrap();
+        let n = f.name().unwrap().to_string();
+        if !gone.contains(&n.as_str()) {
+            let mut b = vec![];
+            f.read_to_end(&mut b).unwrap();
+            parts.push((n, b));
+        }
+    }
+    let refs: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    samples::zipped(&refs)
+}

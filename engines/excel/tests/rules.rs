@@ -32,6 +32,7 @@ const WRITERS: &[&str] = &[
     "table::apply",
     "table::objects",
     "table::pivot",
+    "table::pivot_edit",
     "table::names",
     // 写入器用的两棵小元素树
     "xml::patch",

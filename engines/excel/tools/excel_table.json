@@ -1,9 +1,9 @@
 {
   "name": "excel_table",
   "title": "新建、修改、删除表格对象和数据透视表",
-  "summary": "管理结构化表格对象，创建或删除透视表",
-  "description": "建、改、转换表格对象；建、删透视表。先用 excel_outline 看对象名与数据源。",
-  "details": "ops 每项写 action；add_table 写 range，新名字写 name；edit_table、delete_table、delete_pivot 用 id 指原对象，edit_table 的 name 是新名。add_pivots 单独写，rows/columns/values 至少一项，sheet 和 cell 同写或都省略（建新表），不继承顶层 sheet。ops（add_table、edit_table、delete_table、delete_pivot）和 add_pivots 至少给一项（只给 file 报 bad_args）。add_table、delete_pivot 的 sheet 一批都一样时可以只在顶层写一次（各项写了的优先）；add_pivots 的 sheet 是透视表放到哪张已有的表上，不跟着顶层的。先用 excel_outline 看表名、已有的表格对象（名字、范围、列名、样式）和透视表（名字、位置、数据源、字段），用 excel_read 看区域里的字。这个工具不挪格子，位置都按现在读到的写；查重叠按这一批前面改完的范围（含开关的汇总行）。一批里先删透视表、删表格对象，再改、新建表格对象，最后新建透视表；同一个表格对象一批里只出现一次；add_pivots 的 source 写这一批做完以后的名字（新建、改名的照新名字）。\n\n表格对象：add_table 把一块区域做成表格对象，range 含表头行（如 A2:E20）。header=true（默认）时第一行是列名：空格子照 Excel 写成「列1」「列2」，重名的加数字（「金额2」），数字、日期写成它们的字，都写进表头格子并进提醒；表头里有公式、错误值的拒绝。header=false 时没有表头行，列名记成 列1、列2…，格子不动。名字不写取没用过的 表1、表2…；样式默认 TableStyleMedium2（Excel 的默认）。totals_row=true 在范围下面一行加汇总行（那一行在这几列里要空着）；不写 totals 照 Excel：第一列写「汇总」，最后一列全是数就求和、不然计数；写了 totals 就只算写了的列。汇总写成 SUBTOTAL(109,表1[金额]) 这类公式，筛掉、藏起来的行不算。edit_table 按名字改，只改给了的几样：range 改范围（表头行不能挪、要和原范围重叠；多出的列照表头格子起列名，去掉的列被结构化引用、透视表用着或挂着切片器时拒绝，去掉的列上有筛选条件时条件跟着去掉、表格里藏起来的行都显示出来（进提醒）；有汇总行的只能改列，要扩行先关掉汇总行另一批改，或用 excel_edit 在表格里加行）；name 改名（所有公式、定义的名称、计算列、超链接的位置、透视表数据源里的 表1[…] 跟着改）；style 换样式；totals_row 开关汇总行（关掉时那一行的格子清空，被 表1[#Totals] 用着时拒绝，被普通引用点到的进提醒）；totals 改汇总行的算法。delete_table 把表格对象变回普通区域：格子的值、公式和格子自己的格式留着，表格样式的颜色不留；用到它的结构化引用（含超链接的位置）照 Excel 改成普通引用（表1[金额] → 表!$C$2:$C$20，本行的 表1[@金额] → C2），以它为数据源的透视表改成表名加范围；表格的筛选去掉，因筛选藏起来的行显示出来；带切片器的拒绝（请用户在 Excel 里先删切片器）。表内增删列、改列名用 excel_edit（add_cols、delete_cols，set_cell 改表头格子）。\n\n透视表：add_pivots 的 source 是数据源：表!A1:E200（有界范围）、表格对象名或定义的名称；第一行是字段名（不能有空的，不分大小写不能重名），至少一行数据。数据会变多时先把它做成表格对象、source 写表格对象名，以后加行透视表自己跟上。rows、columns 是行、列字段（从外到里）；values 是值字段（默认求和；显示名不写照 Excel 写「求和项:金额」这类，不能和字段同名；number_format 写格式码）；filters 是报表筛选字段（不写 value 是全部，写了只看这一个值）；group 把行、列里的日期字段按年、季度、月分组：最细的一级留在这个字段上，粗的几级成了新字段「年」「季度」排在它前面（rows [日期] 加 by [years, months] 成了 行 年 › 日期（按月））。同一个字段只能在行、列、筛选里出现一次，可以同时是值字段；rows、columns、values 至少给一样。放在哪：写 sheet 和 cell 放在已有的表上，cell 是透视表（含上面的筛选字段）的左上角，从 cell 往右、往下到这张表用到的最后一行、最后一列都要空着（刷新出来多大事先不知道，压到格子上 Excel 会弹框）；都不写就新建一张表（名字写 new_sheet，不写取透视表的名字），放在数据源那张表后面，主体从 A3 起（照 Excel）。名字不写取没用过的 数据透视表1、2…。引擎只写透视表的定义、设成打开时刷新，不自己汇总：交回的文件里透视表那块是空的，Excel 打开时才算出来；要当场知道结果写 recalc=true（借本机 Excel 刷新，把透视表算出的格子读回结果里，交回的仍是引擎写的文件；借不到 Excel 时照实说没刷新）。delete_pivot 删透视表，连同它占的格子（值和格式）一起清掉，它的缓存没别的透视表用时一起去掉；连着数据透视图、切片器、日程表的拒绝（请用户在 Excel 里先删它们）。不做：计算字段、值显示方式（占比这类）、排序、总计开关、按天分组；改已有透视表的字段请删了重建。\n\n做不到：表格对象不能盖住合并格、多格的数组公式、别的表格对象、透视表和这张表自己的筛选（先用 excel_format 去掉筛选）；连着外部数据（查询表）、XML 映射的表格对象只能看；设了保护的表、图表页不能改；CSV、TSV 存不了表格对象和透视表（请用户另存成 .xlsx；表很小的也可以用 excel_create 重建，数字、日期会按样子认）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经独立核对后作为附件交回，存到哪由调用方决定。",
+  "summary": "管理结构化表格对象，建、改、删透视表",
+  "description": "建、改、转换表格对象，建、改、删透视表。对象名、字段先看 excel_outline。",
+  "details": "ops 每项写 action；add_table 写 range，新名字写 name；edit_table、delete_table、edit_pivot、delete_pivot 用 id 指原对象，edit_table、edit_pivot 的 name 是新名。add_pivots 单独写，rows/columns/values 至少一项，sheet 和 cell 同写或都省略（建新表），不继承顶层 sheet。ops（add_table、edit_table、delete_table、edit_pivot、delete_pivot）和 add_pivots 至少给一项（只给 file 报 bad_args）。add_table、edit_pivot、delete_pivot 的 sheet 一批都一样时可以只在顶层写一次（各项写了的优先）；add_pivots 的 sheet 是透视表放到哪张已有的表上，不跟着顶层的。先用 excel_outline 看表名、已有的表格对象（名字、范围、列名、样式）和透视表（名字、位置、数据源、字段），用 excel_read 看区域里的字。这个工具不挪格子，位置都按现在读到的写；查重叠按这一批前面改完的范围（含开关的汇总行）。一批里先删透视表、删表格对象，再改、新建表格对象，然后改透视表，最后新建透视表；同一个表格对象、透视表一批里只出现一次；透视表的 source 写这一批做完以后的名字（新建、改名的照新名字）。\n\n表格对象：add_table 把一块区域做成表格对象，range 含表头行（如 A2:E20）。header=true（默认）时第一行是列名：空格子照 Excel 写成「列1」「列2」，重名的加数字（「金额2」），数字、日期写成它们的字，都写进表头格子并进提醒；表头里有公式、错误值的拒绝。header=false 时没有表头行，列名记成 列1、列2…，格子不动。名字不写取没用过的 表1、表2…；样式默认 TableStyleMedium2（Excel 的默认）。totals_row=true 在范围下面一行加汇总行（那一行在这几列里要空着）；不写 totals 照 Excel：第一列写「汇总」，最后一列全是数就求和、不然计数；写了 totals 就只算写了的列。汇总写成 SUBTOTAL(109,表1[金额]) 这类公式，筛掉、藏起来的行不算。edit_table 按名字改，只改给了的几样：range 改范围（表头行不能挪、要和原范围重叠；多出的列照表头格子起列名，去掉的列被结构化引用、透视表用着或挂着切片器时拒绝，去掉的列上有筛选条件时条件跟着去掉、表格里藏起来的行都显示出来（进提醒）；有汇总行的只能改列，要扩行先关掉汇总行另一批改，或用 excel_edit 在表格里加行）；name 改名（所有公式、定义的名称、计算列、超链接的位置、透视表数据源里的 表1[…] 跟着改）；style 换样式；totals_row 开关汇总行（关掉时那一行的格子清空，被 表1[#Totals] 用着时拒绝，被普通引用点到的进提醒）；totals 改汇总行的算法。delete_table 把表格对象变回普通区域：格子的值、公式和格子自己的格式留着，表格样式的颜色不留；用到它的结构化引用（含超链接的位置）照 Excel 改成普通引用（表1[金额] → 表!$C$2:$C$20，本行的 表1[@金额] → C2），以它为数据源的透视表改成表名加范围；表格的筛选去掉，因筛选藏起来的行显示出来；带切片器的拒绝（请用户在 Excel 里先删切片器）。表内增删列、改列名用 excel_edit（add_cols、delete_cols，set_cell 改表头格子）。\n\n透视表：add_pivots 的 source 是数据源：表!A1:E200（有界范围）、表格对象名或定义的名称；第一行是字段名（不能有空的，不分大小写不能重名），至少一行数据。数据会变多时先把它做成表格对象、source 写表格对象名，以后加行透视表自己跟上。rows、columns 是行、列字段（从外到里）；values 是值字段（默认求和；显示名不写照 Excel 写「求和项:金额」这类，不能和字段同名；number_format 写格式码）；filters 是报表筛选字段（不写 value 是全部，写了只看这一个值）；group 把行、列里的日期字段按年、季度、月分组：最细的一级留在这个字段上，粗的几级成了新字段「年」「季度」排在它前面（rows [日期] 加 by [years, months] 成了 行 年 › 日期（按月））。同一个字段只能在行、列、筛选里出现一次，可以同时是值字段；rows、columns、values 至少给一样。放在哪：写 sheet 和 cell 放在已有的表上，cell 是透视表（含上面的筛选字段）的左上角，从 cell 往右、往下到这张表用到的最后一行、最后一列都要空着（刷新出来多大事先不知道，压到格子上 Excel 会弹框）；都不写就新建一张表（名字写 new_sheet，不写取透视表的名字），放在数据源那张表后面，主体从 A3 起（照 Excel）。名字不写取没用过的 数据透视表1、2…。引擎只写透视表的定义、设成打开时刷新，不自己汇总：交回的文件里透视表那块是空的，Excel 打开时才算出来；要当场知道结果写 recalc=true（借本机 Excel 刷新，把透视表算出的格子读回结果里，交回的仍是引擎写的文件；借不到 Excel 时照实说没刷新）。delete_pivot 删透视表，连同它占的格子（值和格式）一起清掉，它的缓存没别的透视表用时一起去掉；连着数据透视图、切片器、日程表的拒绝（请用户在 Excel 里先删它们）。grand_totals 开关总计，sort 给行、列字段排序，values 里的 percent_of 显示成占比，新建、改都能用。\n\nedit_pivot 改已有的透视表：name 改名字；pivot 里写要改的几样（source、rows、columns、values、filters、grand_totals、sort），写了的整份换掉，没写的不动；样式、布局、手动格式原样留着，设在去掉了的字段、值上的手动格式和筛选条件跟着去掉（进提醒）。只改名字的格子不动；别的改动清掉它上次刷新占的格子，由 Excel 重新算（同新建）。透视表左上角不动，从那里往右、往下除了它自己要空着（只改算法、显示名、格式、占比、排序的不用空）；筛选字段加多了往上占，上面没空行就把主体往下推。换数据源时字段按名字对，用着的字段新数据源里没有就要把那一样也写上。和别的透视表共用一份缓存的，改完各用各的，别的不受影响。拒绝（请用户在 Excel 里改）：连着数据透视图、切片器、日程表的，数据来自外部、数据模型、多重合并的，有计算项的，上面的条件格式会断掉的，筛选字段排成几列又要加减的，给分了组的字段选值的。计算字段能留着、能放进 values，不能新建。不做：新建计算字段、按天分组、给已有的透视表加减日期分组。\n\n做不到：表格对象不能盖住合并格、多格的数组公式、别的表格对象、透视表和这张表自己的筛选（先用 excel_format 去掉筛选）；连着外部数据（查询表）、XML 映射的表格对象只能看；设了保护的表、图表页不能改；CSV、TSV 存不了表格对象和透视表（请用户另存成 .xlsx；表很小的也可以用 excel_create 重建，数字、日期会按样子认）；.xls、.xlsb、.ods、Numbers 只读，请用户另存成 .xlsx。check_only=true 只预览：照样生成并核对，不交文件。整批有一处被拒绝就不交文件：照 rejected 改好再整批提交。新文件经独立核对后作为附件交回，存到哪由调用方决定。",
   "params": {
     "type": "object",
     "properties": {
@@ -27,12 +27,13 @@
                 "add_table",
                 "edit_table",
                 "delete_table",
+                "edit_pivot",
                 "delete_pivot"
               ]
             },
             "sheet": {
               "type": "string",
-              "details": "add_table、delete_pivot 的表名，省略继承顶层。"
+              "details": "add_table、edit_pivot、delete_pivot 的表名，省略继承顶层。"
             },
             "range": {
               "type": "string",
@@ -44,12 +45,13 @@
             },
             "header": {
               "type": "boolean",
-              "description": "新建表格有表头，默认 true"
+              "description": "默认 true",
+              "details": "add_table 的第一行是列名"
             },
             "style": {
               "type": "string",
-              "description": "样式名；空串无样式",
-              "details": "新建默认 TableStyleMedium2；edit_table 省略不动。"
+              "description": "空串无样式",
+              "details": "表格样式名。新建默认 TableStyleMedium2；edit_table 省略不动。"
             },
             "totals_row": {
               "type": "boolean",
@@ -82,7 +84,7 @@
                   },
                   "label": {
                     "type": "string",
-                    "description": "写字时优先于 function"
+                    "details": "这一格写字；和 function 都写时用它。"
                   }
                 },
                 "required": [
@@ -95,6 +97,11 @@
             "id": {
               "type": "string",
               "description": "已有对象名"
+            },
+            "pivot": {
+              "type": "object",
+              "description": "edit_pivot 改的几样，写法同 add_pivots，写了的整份换",
+              "details": "能写 source、rows、columns、values、filters、grand_totals、sort，没写的不动。rows、columns、values、filters 写改完以后的整份清单（留着的也要写上），少写的就是去掉；把字段从行挪到列，两样都要写。values 里沿用原来的值字段时只写 field 和要改的，别的（显示名、算法、数字格式、显示方式）照原来的；同一字段有几个值字段时写上它的 name。number_format 写空字符串是改回常规。filters 里本来就有的字段不写 value 保持原来选的，写空字符串改回全部。sort 给了就把行、列字段的排序整份换掉，空数组是都不排。"
             }
           },
           "required": [
@@ -111,7 +118,7 @@
           "properties": {
             "source": {
               "type": "string",
-              "description": "表!A1:E200、表格名或定义名（改后）",
+              "description": "表!A1:E200、表格名或定义名",
               "details": "第一行是字段名（不能有空的，不分大小写不能重名），至少一行数据。要有界的范围（不认 A:E 整列）；数据会变多时先做成表格对象、写表格对象名。写这一批做完以后的名字。"
             },
             "name": {
@@ -128,8 +135,7 @@
             },
             "new_sheet": {
               "type": "string",
-              "description": "新表名，省略自动命名",
-              "details": "放在数据源那张表后面；重名的加序号。"
+              "details": "新表的名字，不写取透视表的名字。放在数据源那张表后面；重名的加序号。"
             },
             "rows": {
               "type": "array",
@@ -138,7 +144,8 @@
               },
               "maxItems": 8,
               "default": [],
-              "description": "字段名，由外到里"
+              "description": "由外到里",
+              "details": "字段名"
             },
             "columns": {
               "type": "array",
@@ -147,7 +154,7 @@
               },
               "maxItems": 8,
               "default": [],
-              "description": "字段名，由外到里"
+              "details": "字段名，由外到里"
             },
             "values": {
               "type": "array",
@@ -177,6 +184,16 @@
                   "number_format": {
                     "type": "string",
                     "details": "数字格式码，如 #,##0.00；不写是常规。写法同 excel_format 的 number_format。"
+                  },
+                  "percent_of": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "total",
+                      "row",
+                      "column"
+                    ],
+                    "details": "显示成占比：total 占总计、row 占这一行的合计、column 占这一列的合计；不写、none 是原来的数。没写 number_format 时用 0.00%。"
                   }
                 },
                 "required": [
@@ -198,8 +215,8 @@
                   },
                   "value": {
                     "type": "string",
-                    "description": "只看这一个值；不写是全部",
-                    "details": "照 excel_read 读出的写法写（数 3000、日期 2026-10-01），数据源这一列里要有这个值。一列里文字和数混着的不能选值。"
+                    "description": "只看这个值",
+                    "details": "照 excel_read 读出的写法写（数 3000、日期 2026-10-01），数据源这一列里要有这个值。一列里文字和数混着的不能选值。不写是全部。"
                   }
                 },
                 "required": [
@@ -241,6 +258,41 @@
               "maxItems": 4,
               "default": [],
               "details": "把行、列里的日期字段按年、季度、月分组"
+            },
+            "grand_totals": {
+              "type": "string",
+              "enum": [
+                "both",
+                "right",
+                "bottom",
+                "none"
+              ],
+              "details": "总计：both 都要（新建默认）、right 只要最右边的总计列、bottom 只要最下面的总计行、none 都不要。"
+            },
+            "sort": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "type": "string",
+                    "details": "行或列上的字段名"
+                  },
+                  "descending": {
+                    "type": "boolean",
+                    "details": "从大到小；不写从小到大"
+                  },
+                  "by": {
+                    "type": "string",
+                    "description": "按这个值字段排",
+                    "details": "写值字段的显示名（或字段名，只有一个值字段用它时），按它的总计排，如「金额最多的客户在前」。不写按字段自己的项（名字、日期）排。"
+                  }
+                },
+                "required": [
+                  "field"
+                ]
+              },
+              "details": "行、列字段的排序。每个字段最多一条，没写的照 Excel 刷新出来的先后。"
             }
           },
           "required": [
@@ -250,12 +302,13 @@
         "maxItems": 20,
         "default": [],
         "details": "rows、columns、values 至少给一样；同一个字段只能在行、列、筛选里出现一次，可以同时是值字段。",
-        "description": "rows/columns/values 至少一项；sheet+cell 都写或都省略建新表（不继承顶层 sheet）"
+        "description": "sheet、cell 同写，都省略建新表；不继承顶层 sheet"
       },
       "check_only": {
         "type": "boolean",
-        "description": "预览并核对，不交文件",
-        "default": false
+        "description": "只预览",
+        "default": false,
+        "details": "照样生成并核对，不交文件。"
       },
       "recalc": {
         "type": "boolean",
@@ -345,6 +398,7 @@
                 "edit_table",
                 "delete_table",
                 "add_pivot",
+                "edit_pivot",
                 "delete_pivot"
               ],
               "description": "动作名"
@@ -547,7 +601,9 @@
     "writes": "new_bytes"
   },
   "revises": "file",
-  "files": ["file"],
+  "files": [
+    "file"
+  ],
   "examples": [
     {
       "args": {
@@ -911,6 +967,61 @@
       },
       "expect": {
         "contains": "和字段「金额」同名"
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/pivot.xlsx",
+        "ops": [
+          {
+            "action": "edit_pivot",
+            "id": "数据透视表1",
+            "pivot": {
+              "rows": [
+                "产品"
+              ],
+              "values": [
+                {
+                  "field": "金额",
+                  "percent_of": "total"
+                }
+              ],
+              "sort": [
+                {
+                  "field": "产品",
+                  "by": "金额",
+                  "descending": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "contains": "行 地区 → 产品",
+        "data": {
+          "name": "pivot.xlsx",
+          "rejected": []
+        }
+      }
+    },
+    {
+      "args": {
+        "file": "samples/out/xlsx/pivot.xlsx",
+        "ops": [
+          {
+            "action": "edit_pivot",
+            "id": "数据透视表1",
+            "pivot": {
+              "fields": [
+                "产品"
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "error": "bad_args"
       }
     },
     {

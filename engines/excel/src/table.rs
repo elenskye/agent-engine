@@ -1,6 +1,6 @@
-//! 表格对象和透视表（`excel_table`）：新建、改、删表格对象（「转换为区域」），新建、删透视表。只改 .xlsx、.xlsm，
+//! 表格对象和透视表（`excel_table`）：新建、改、删表格对象（「转换为区域」）和透视表。只改 .xlsx、.xlsm，
 //! 只交回核对过的新文件。各部分：`names` 表格名、列名的规矩，`objects` 表格对象部件和表上 `tableParts` 的写法，
-//! `apply` 排一批、按 `docs/design.md` §8.6 的先后做、打包，`pivot` 透视表（只写定义，`recalc` 时借 Excel 刷新、读回 `PivotBack`）。公式里的结构化引用怎么认、
+//! `apply` 排一批、按 `docs/design.md` §8.6 的先后做、打包，`pivot` 透视表的读、建、删和写出（只写定义，`recalc` 时借 Excel 刷新、读回 `PivotBack`），`pivot_edit` 改已有的。公式里的结构化引用怎么认、
 //! 怎么改在 `crate::structured`。独立核对在 `verify::table`（不调用这里的函数）。做法见 `docs/design.md` §8.6、
 //! `docs/decisions.md`「表格对象和透视表」。
 
@@ -8,6 +8,7 @@ mod apply;
 pub(crate) mod names;
 pub(crate) mod objects;
 pub(crate) mod pivot;
+mod pivot_edit;
 
 use crate::edit::EditResult;
 use crate::{Book, Error, Open, Result, verify};
@@ -77,6 +78,9 @@ pub struct PivotValue {
     pub name: Option<String>,
     #[serde(default)]
     pub number_format: Option<String>,
+    /// 显示成占比：total、row、column；none 是原来的数。
+    #[serde(default)]
+    pub percent_of: Option<String>,
 }
 
 /// 报表筛选字段。
@@ -85,6 +89,17 @@ pub struct PivotFilter {
     pub field: String,
     #[serde(default)]
     pub value: Option<String>,
+}
+
+/// 一个行、列字段怎么排。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PivotSort {
+    pub field: String,
+    #[serde(default)]
+    pub descending: bool,
+    /// 按哪个值字段（显示名，或字段名）的总计排；不写按字段自己的项排。
+    #[serde(default)]
+    pub by: Option<String>,
 }
 
 /// 日期分组。
@@ -115,6 +130,30 @@ pub struct AddPivot {
     pub filters: Vec<PivotFilter>,
     #[serde(default)]
     pub group: Vec<PivotGroup>,
+    /// both（默认）、right 只要右边的总计列、bottom 只要最下面的总计行、none。
+    #[serde(default)]
+    pub grand_totals: Option<String>,
+    #[serde(default)]
+    pub sort: Vec<PivotSort>,
+}
+
+/// 改已有的透视表：给了的几样整份换掉，没给的原样。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditPivot {
+    pub pivot: String,
+    pub sheet: String,
+    /// 新名字。
+    pub to: Option<String>,
+    pub source: Option<String>,
+    pub rows: Option<Vec<String>>,
+    pub columns: Option<Vec<String>>,
+    /// 和原来同一个字段的沿用原来的写法，只换写了的几样。
+    pub values: Option<Vec<PivotValue>>,
+    /// 原来就在筛选里的，不写 `value` 保持原来选的，空字符串是全部。
+    pub filters: Option<Vec<PivotFilter>>,
+    pub grand_totals: Option<String>,
+    pub sort: Option<Vec<PivotSort>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133,6 +172,7 @@ pub struct TableRequest {
     /// 变回普通区域的表格对象名字。
     pub delete_tables: Vec<String>,
     pub add_pivots: Vec<AddPivot>,
+    pub edit_pivots: Vec<EditPivot>,
     pub delete_pivots: Vec<DeletePivot>,
     pub check_only: bool,
     /// 写完借 Excel 刷新、读回（工具层做）；规划只用它决定提不提醒「要 Excel 打开时刷新才有数」。
@@ -146,6 +186,7 @@ impl TableRequest {
             && self.edit_tables.is_empty()
             && self.delete_tables.is_empty()
             && self.add_pivots.is_empty()
+            && self.edit_pivots.is_empty()
             && self.delete_pivots.is_empty()
     }
 }

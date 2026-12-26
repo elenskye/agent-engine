@@ -180,6 +180,14 @@ const TABLE: &[Action] = &[
         rename: &[],
     },
     Action {
+        name: "edit_pivot",
+        group: "edit_pivots",
+        required: "id",
+        optional: "sheet name pivot",
+        limit: 50,
+        rename: &[("name", "to")],
+    },
+    Action {
         name: "delete_pivot",
         group: "delete_pivots",
         required: "id",
@@ -309,6 +317,55 @@ impl Origins {
     }
 }
 
+/// `edit_pivot` 的 `pivot`：按清单里 `add_pivots` 的同名参数查，不补默认值（没写的就是不动）。
+fn pivot_changes(asked: &Value) -> Result<serde_json::Map<String, Value>, String> {
+    const KEYS: &[&str] = &[
+        "source",
+        "rows",
+        "columns",
+        "values",
+        "filters",
+        "grand_totals",
+        "sort",
+    ];
+    fn no_defaults(v: &mut Value) {
+        match v {
+            Value::Object(o) => {
+                o.remove("default");
+                o.values_mut().for_each(no_defaults);
+            }
+            Value::Array(a) => a.iter_mut().for_each(no_defaults),
+            _ => {}
+        }
+    }
+    let mut spec = super::manifest()
+        .into_iter()
+        .find(|s| s.name == "excel_table")
+        .expect("清单里有 excel_table");
+    let all = &spec.params["properties"]["add_pivots"]["items"]["properties"];
+    let mut keep = serde_json::Map::new();
+    for k in KEYS {
+        keep.insert((*k).into(), all[*k].clone());
+    }
+    let mut params = json!({ "type": "object", "properties": { "pivot": {
+        "type": "object", "properties": keep
+    } } });
+    no_defaults(&mut params);
+    spec.params = params;
+    let checked = spec
+        .prepare_args(&json!({ "pivot": asked }))
+        .map_err(|e| match e {
+            engine_core::tool::SpecError::InvalidSpec { detail, .. } => {
+                detail.replace("参数.pivot", "pivot")
+            }
+            e => e.to_string(),
+        })?;
+    match &checked["pivot"] {
+        Value::Object(o) if !o.is_empty() => Ok(o.clone()),
+        _ => Err(format!("pivot 至少写一样：{}", KEYS.join("、"))),
+    }
+}
+
 pub(super) fn convert(tool: &str, args: &Value) -> Result<(Value, Origins), ToolError> {
     let actions = match tool {
         "edit" => EDIT,
@@ -393,6 +450,16 @@ pub(super) fn convert(tool: &str, args: &Value) -> Result<(Value, Origins), Tool
         }
         if action == "delete_table" {
             value = map.remove("id").unwrap();
+        } else if action == "edit_pivot" {
+            let id = map.remove("id").unwrap();
+            let asked = map.remove("pivot");
+            if asked.is_none() && !map.contains_key("to") {
+                return Err(bad(&at, "name、pivot 至少一项"));
+            }
+            if let Some(asked) = asked {
+                map.extend(pivot_changes(&asked).map_err(|why| bad(&at, why))?);
+            }
+            map.insert("pivot".into(), id);
         }
         list.push(value);
         origins.push(spec.group, spec.name, index);

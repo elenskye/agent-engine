@@ -1,11 +1,12 @@
 //! 透视表（`excel_table` 的 `add_pivots`、`delete_pivots`）：读已有的透视表，规划删和建（写不了的在这里拒绝），
-//! 写出部件。引擎只写定义：缓存设成打开时刷新、不带数据，从不汇总；筛选选值、日期分组只读数据源的一列。
+//! 写出部件（改已有的规划在 `pivot_edit.rs`，也在这里写出）。引擎只写定义：缓存设成打开时刷新、不带数据，从不汇总；筛选选值、日期分组只读数据源的一列。
 //! 部件的写法见 `docs/design.md` §8.6，选型见 `docs/decisions.md`「表格对象和透视表」。核对在 `verify/pivots.rs`（不调这里）。
 
 use super::apply::item;
 use super::apply::{State, parse_range};
 use super::names::SameText;
-use super::{AddPivot, TableRequest};
+use super::pivot_edit::Edited;
+use super::{AddPivot, PivotSort, TableRequest};
 use crate::addr::{Area, MAX_ROW, cell_name, parse_cell};
 use crate::cancel::check;
 use crate::edit::Report;
@@ -232,31 +233,12 @@ pub(super) fn plan_deletes(
     let mut gone: Vec<usize> = vec![];
     for (j, d) in req.delete_pivots.iter().enumerate() {
         check(st.cancel)?;
-        let want = d.pivot.trim();
-        let mut hits: Vec<usize> = (0..st.pivots.len())
-            .filter(|&k| st.pivots[k].name.same_text(want))
-            .collect();
-        let on = d.sheet.trim();
-        if !on.is_empty() {
-            hits.retain(|&k| st.sheets[st.pivots[k].sheet].name.same_text(on));
-        }
-        let k = match hits.as_slice() {
-            [k] => *k,
-            [] => {
-                report.reject(item("delete_pivots", j, on, want), missing(st, want));
-                continue;
-            }
-            _ => {
-                let sheets: Vec<&str> = hits
-                    .iter()
-                    .map(|&k| st.sheets[st.pivots[k].sheet].name.as_str())
-                    .collect();
+        let k = match locate(st, &d.pivot, &d.sheet) {
+            Ok(k) => k,
+            Err(why) => {
                 report.reject(
-                    item("delete_pivots", j, on, want),
-                    format!(
-                        "几张表上都有叫「{want}」的透视表（「{}」）：写 sheet 说是哪张",
-                        sheets.join("」「")
-                    ),
+                    item("delete_pivots", j, d.sheet.trim(), d.pivot.trim()),
+                    why,
                 );
                 continue;
             }
@@ -295,24 +277,8 @@ pub(super) fn plan_deletes(
             area.first_row,
             Put::Clear(area.last_col, area.last_row),
         ));
-        // 用 GETPIVOTDATA 取它的数的公式只提醒
-        let quoted = format!("'{}'!", sheet.replace('\'', "''")).to_uppercase();
-        let plain = format!("{sheet}!").to_uppercase();
-        let users: Vec<String> = st
-            .formulas()?
-            .iter()
-            .filter(|(spot, f)| {
-                let up = f.to_uppercase();
-                up.contains("GETPIVOTDATA(")
-                    && (up.contains(&quoted)
-                        || up.contains(&plain)
-                        || (spot.sheet.as_deref().is_some_and(|s| s.same_text(&sheet))
-                            && !up.contains('!')))
-            })
-            .map(|(spot, _)| spot.label())
-            .take(5)
-            .collect();
-        for u in users {
+        st.cleared.push((si, area));
+        for u in getpivotdata_users(st, &sheet)? {
             report.warn(
                 "delete_pivots",
                 j,
@@ -322,6 +288,55 @@ pub(super) fn plan_deletes(
         gone.push(k);
     }
     Ok(gone)
+}
+
+/// 用 GETPIVOTDATA 取表 `sheet` 上透视表的数的公式（前几处）：删、改透视表时只提醒。
+pub(super) fn getpivotdata_users(st: &mut State<'_>, sheet: &str) -> Result<Vec<String>> {
+    let quoted = format!("'{}'!", sheet.replace('\'', "''")).to_uppercase();
+    let plain = format!("{sheet}!").to_uppercase();
+    Ok(st
+        .formulas()?
+        .iter()
+        .filter(|(spot, f)| {
+            let up = f.to_uppercase();
+            up.contains("GETPIVOTDATA(")
+                && (up.contains(&quoted)
+                    || up.contains(&plain)
+                    || (spot.sheet.as_deref().is_some_and(|s| s.same_text(sheet))
+                        && !up.contains('!')))
+        })
+        .map(|(spot, _)| spot.label())
+        .take(5)
+        .collect())
+}
+
+/// 按名字（和表名）找一张已有的透视表。
+pub(super) fn locate(
+    st: &State<'_>,
+    pivot: &str,
+    sheet: &str,
+) -> std::result::Result<usize, String> {
+    let (want, on) = (pivot.trim(), sheet.trim());
+    let mut hits: Vec<usize> = (0..st.pivots.len())
+        .filter(|&k| st.pivots[k].name.same_text(want))
+        .collect();
+    if !on.is_empty() {
+        hits.retain(|&k| st.sheets[st.pivots[k].sheet].name.same_text(on));
+    }
+    match hits.as_slice() {
+        [k] => Ok(*k),
+        [] => Err(missing(st, want)),
+        _ => {
+            let sheets: Vec<&str> = hits
+                .iter()
+                .map(|&k| st.sheets[st.pivots[k].sheet].name.as_str())
+                .collect();
+            Err(format!(
+                "几张表上都有叫「{want}」的透视表（「{}」）：写 sheet 说是哪张",
+                sheets.join("」「")
+            ))
+        }
+    }
 }
 
 fn missing(st: &State<'_>, want: &str) -> String {
@@ -372,6 +387,8 @@ struct DataField {
     field: usize,
     name: String,
     subtotal: Option<&'static str>,
+    /// `showDataAs`（占总计、占行、占列）。
+    percent: Option<&'static str>,
     code: Option<String>,
     fmt: Option<u32>,
 }
@@ -388,7 +405,13 @@ pub(super) struct NewPivot {
     cols: Vec<usize>,
     pages: Vec<(usize, Option<usize>)>,
     values: Vec<DataField>,
+    /// 右边的总计列、最下面的总计行。
+    totals: (bool, bool),
+    sorts: Vec<Sort>,
 }
+
+/// 一个字段的排序：(字段, 从大到小, 按第几个值字段)。
+pub(super) type Sort = (usize, bool, Option<usize>);
 
 /// 一批新建的透视表，和要改的样式表（自定义数字格式）。
 #[derive(Default)]
@@ -404,13 +427,13 @@ impl Adds {
 }
 
 /// 数据源读成：在哪张表、字段名、字段在哪列、数据行，写进缓存的 `worksheetSource`、给人看的写法。
-struct Source {
-    sheet: usize,
-    first_col: u32,
-    rows: (u32, u32),
-    fields: Vec<String>,
-    xml: String,
-    text: String,
+pub(super) struct Source {
+    pub sheet: usize,
+    pub first_col: u32,
+    pub rows: (u32, u32),
+    pub fields: Vec<String>,
+    pub xml: String,
+    pub text: String,
 }
 
 /// 新建透视表的规划。`tables` 是这一批做完以后的表格对象，`gone` 是这一批删的透视表，`headers` 是这一批
@@ -452,11 +475,21 @@ pub(super) fn plan_adds(
             }
         }
     }
-    // 自定义数字格式登记进样式表
+    Ok(adds)
+}
+
+/// 自定义数字格式登记进样式表：新建的和改的一起。
+pub(super) fn plan_formats(
+    st: &State<'_>,
+    adds: &mut Adds,
+    edits: &mut [Edited],
+    report: &mut Report,
+) -> Result<()> {
     let codes: Vec<String> = adds
         .list
         .iter()
         .flat_map(|p| p.values.iter().filter_map(|v| v.code.clone()))
+        .chain(edits.iter().flat_map(|e| e.codes()))
         .collect();
     if !codes.is_empty() {
         let graph = st.pkg.graph()?;
@@ -477,6 +510,9 @@ pub(super) fn plan_adds(
                         v.fmt = ids.next().filter(|id| *id != 0);
                     }
                 }
+                for e in edits.iter_mut() {
+                    e.set_formats(&mut ids);
+                }
                 adds.styles = part.zip(new);
             }
             None => report.reject_all(
@@ -484,7 +520,7 @@ pub(super) fn plan_adds(
             ),
         }
     }
-    Ok(adds)
+    Ok(())
 }
 
 /// 去掉 `[ ] : * ? / \`，截到 31 字。
@@ -498,7 +534,7 @@ fn clean_sheet_name(name: &str) -> String {
 }
 
 /// `表!A1:E13` 拆成 (表名, 范围)；表名去掉引号。
-fn split_ref(text: &str) -> Option<(String, String)> {
+pub(super) fn split_ref(text: &str) -> Option<(String, String)> {
     let t = text.trim().trim_start_matches('=');
     let at = t.rfind('!')?;
     let (s, r) = (&t[..at], &t[at + 1..]);
@@ -506,7 +542,7 @@ fn split_ref(text: &str) -> Option<(String, String)> {
 }
 
 /// 整列（`A:E`）、整行（`1:20`）的写法。
-fn whole_lines(r: &str) -> bool {
+pub(super) fn whole_lines(r: &str) -> bool {
     let t = r.replace('$', "");
     let Some((a, b)) = t.split_once(':') else {
         return false;
@@ -516,7 +552,7 @@ fn whole_lines(r: &str) -> bool {
     (letters(a) && letters(b)) || (digits(a) && digits(b))
 }
 
-fn sheet_of(st: &State<'_>, name: &str) -> Option<usize> {
+pub(super) fn sheet_of(st: &State<'_>, name: &str) -> Option<usize> {
     st.sheets
         .iter()
         .position(|s| s.name == name)
@@ -567,7 +603,7 @@ fn range_source(
     Ok(Ok((fields, (area.first_row + 1, area.last_row))))
 }
 
-fn resolve(
+pub(super) fn resolve(
     st: &mut State<'_>,
     text: &str,
     tables: &[TableGeom],
@@ -675,7 +711,7 @@ enum Kind {
 
 /// 缓存里写得出的日期：序号 0（1900-01-00）、60（Excel 的 1900-02-29）没有对应的 `xsd:dateTime`，只有时间的
 /// 值（`time_only`）不是哪一天，都不当日期用。
-fn real_date(serial: f64, time_only: bool) -> bool {
+pub(super) fn real_date(serial: f64, time_only: bool) -> bool {
     !time_only && serial >= 1.0 && serial.floor() != 60.0
 }
 
@@ -703,7 +739,7 @@ fn ymd(serial: f64) -> (i64, u32, u32) {
 }
 
 /// 数据源一列的数据行：(行, 值)。
-fn column(st: &mut State<'_>, src: &Source, k: usize) -> Result<Vec<(u32, Value)>> {
+pub(super) fn column(st: &mut State<'_>, src: &Source, k: usize) -> Result<Vec<(u32, Value)>> {
     let col = src.first_col + k as u32;
     let s = st.sheet(src.sheet)?;
     Ok((src.rows.0..=src.rows.1)
@@ -719,7 +755,7 @@ fn column(st: &mut State<'_>, src: &Source, k: usize) -> Result<Vec<(u32, Value)
 }
 
 /// 筛选选一个值：列出这一列有哪些值（`sharedItems`），交回 (XML, 项数, 选中的下标)。
-fn pick(
+pub(super) fn pick(
     field: &str,
     values: &[(u32, Value)],
     want: &str,
@@ -901,7 +937,9 @@ fn group_xml(lv: u8, base: usize, par: Option<usize>, lo: f64, end: f64) -> (Str
     )
 }
 
-fn subtotal(f: Option<&str>) -> std::result::Result<(Option<&'static str>, &'static str), String> {
+pub(super) fn subtotal(
+    f: Option<&str>,
+) -> std::result::Result<(Option<&'static str>, &'static str), String> {
     match f.map(|x| x.trim().to_ascii_lowercase()).as_deref() {
         None | Some("" | "sum") => Ok((None, "求和项")),
         Some("count") => Ok((Some("count"), "计数项")),
@@ -912,6 +950,169 @@ fn subtotal(f: Option<&str>) -> std::result::Result<(Option<&'static str>, &'sta
             "值字段的 function 只认 sum、count、average、max、min，没有「{x}」"
         )),
     }
+}
+
+/// `percent_of` 的写法 → `showDataAs`：没写交 `None`，`none` 交 `Some(None)`。
+pub(super) fn percent(
+    p: Option<&str>,
+) -> std::result::Result<Option<Option<&'static str>>, String> {
+    Ok(match p.map(str::trim) {
+        None | Some("") => None,
+        Some("none") => Some(None),
+        Some("total") => Some(Some("percentOfTotal")),
+        Some("row") => Some(Some("percentOfRow")),
+        Some("column") => Some(Some("percentOfCol")),
+        Some(x) => {
+            return Err(format!(
+                "percent_of 只认 none、total、row、column，没有「{x}」"
+            ));
+        }
+    })
+}
+
+/// `showDataAs` 给人看的写法。
+pub(super) fn percent_text(p: Option<&str>) -> &'static str {
+    match p {
+        Some("percentOfTotal") => "占总计",
+        Some("percentOfRow") => "占行",
+        Some("percentOfCol") => "占列",
+        None | Some("normal") => "",
+        Some(_) => "别的显示方式",
+    }
+}
+
+/// `grand_totals` 的写法 → (右边的总计列, 最下面的总计行)。
+pub(super) fn grand_totals(p: Option<&str>) -> std::result::Result<Option<(bool, bool)>, String> {
+    Ok(match p.map(str::trim) {
+        None | Some("") => None,
+        Some("both") => Some((true, true)),
+        Some("right") => Some((true, false)),
+        Some("bottom") => Some((false, true)),
+        Some("none") => Some((false, false)),
+        Some(x) => {
+            return Err(format!(
+                "grand_totals 只认 both、right、bottom、none，没有「{x}」"
+            ));
+        }
+    })
+}
+
+pub(super) fn totals_text(t: (bool, bool)) -> &'static str {
+    match t {
+        (true, true) => "行列都有",
+        (true, false) => "只有右边的总计列",
+        (false, true) => "只有最下面的总计行",
+        (false, false) => "没有",
+    }
+}
+
+/// `sort` 换成字段号：`axis` 是行、列上的字段，`values` 是值字段的 (显示名, 字段名)。
+pub(super) fn plan_sorts(
+    list: &[PivotSort],
+    names: &[String],
+    axis: &[usize],
+    values: &[(String, String)],
+) -> std::result::Result<Vec<Sort>, String> {
+    let mut out: Vec<Sort> = vec![];
+    for s in list {
+        let want = s.field.trim();
+        let Some(k) = axis.iter().copied().find(|&k| names[k].same_text(want)) else {
+            return Err(format!("排序的字段「{want}」要在行或列上"));
+        };
+        if out.iter().any(|(f, _, _)| *f == k) {
+            return Err(format!("字段「{want}」排了两次"));
+        }
+        let by = match s.by.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            None => None,
+            Some(b) => {
+                let named = values.iter().position(|(n, _)| n.same_text(b));
+                let hits: Vec<usize> = (0..values.len())
+                    .filter(|&i| values[i].1.same_text(b))
+                    .collect();
+                match (named, hits.as_slice()) {
+                    (Some(i), _) => Some(i),
+                    (None, [i]) => Some(*i),
+                    _ => {
+                        let have: Vec<&str> = values.iter().map(|v| v.0.as_str()).collect();
+                        return Err(format!(
+                            "排序的 by「{b}」要写一个值字段的显示名：有 {}",
+                            have.join("、")
+                        ));
+                    }
+                }
+            }
+        };
+        out.push((k, s.descending, by));
+    }
+    Ok(out)
+}
+
+/// 一条排序给人看的写法。
+pub(super) fn sort_text(name: &str, descending: bool, by: Option<&str>) -> String {
+    let way = if descending {
+        "从大到小"
+    } else {
+        "从小到大"
+    };
+    match by {
+        Some(b) => format!("{name} 按 {b} {way}"),
+        None => format!("{name} {way}"),
+    }
+}
+
+/// 按第 `i` 个值字段的总计排（`pivotField` 里的 `autoSortScope`，照 Excel 的写法；-2 是「数值」）。
+pub(super) fn sort_scope(i: usize) -> String {
+    format!(
+        "<autoSortScope><pivotArea dataOnly=\"0\" outline=\"0\" fieldPosition=\"0\"><references count=\"1\"><reference field=\"4294967294\" count=\"1\" selected=\"0\"><x v=\"{i}\"/></reference></references></pivotArea></autoSortScope>"
+    )
+}
+
+/// 一块地方上挡着透视表刷新的东西（有值的格子、合并、表格对象、别的透视表），前几处。`hit` 说一格算不算在
+/// 里面，`meets` 说一块范围碰不碰得到；`skip` 是正在改的那张透视表。
+pub(super) fn in_the_way(
+    st: &mut State<'_>,
+    si: usize,
+    tables: &[TableGeom],
+    gone: &[usize],
+    skip: Option<usize>,
+    hit: &dyn Fn(u32, u32) -> bool,
+    meets: &dyn Fn(Area) -> bool,
+) -> Result<Vec<String>> {
+    let mut hits: Vec<String> = vec![];
+    // 这一批删、改的透视表清掉的格子不算
+    let cleared: Vec<Area> = st
+        .cleared
+        .iter()
+        .filter(|(s, _)| *s == si)
+        .map(|(_, a)| *a)
+        .collect();
+    let s = st.sheet(si)?;
+    for r in &s.rows {
+        for x in r.cells.iter().filter(|x| hit(x.col, r.row)) {
+            if cleared.iter().any(|a| a.contains(x.col, r.row)) {
+                continue;
+            }
+            if x.formula.is_some() || !matches!(x.value, Value::Empty) {
+                hits.push(cell_name(x.col, r.row));
+            }
+        }
+        if hits.len() >= 3 {
+            break;
+        }
+    }
+    hits.truncate(3);
+    for m in s.merged.iter().filter(|m| meets(**m)) {
+        hits.push(format!("合并的格子 {m}"));
+    }
+    for g in tables.iter().filter(|g| g.sheet == si && meets(g.area)) {
+        hits.push(format!("表格对象「{}」", g.name));
+    }
+    for (k, p) in st.pivots.iter().enumerate() {
+        if p.sheet == si && !gone.contains(&k) && Some(k) != skip && meets(p.area()) {
+            hits.push(format!("透视表「{}」", p.name));
+        }
+    }
+    Ok(hits)
 }
 
 type Planned = std::result::Result<(NewPivot, String), String>;
@@ -1161,14 +1362,24 @@ fn plan_one(
             .map(str::trim)
             .filter(|c| !c.is_empty())
             .map(str::to_string);
+        let percent = match percent(v.percent_of.as_deref()) {
+            Ok(p) => p.flatten(),
+            Err(why) => return Ok(Err(why)),
+        };
         values.push(DataField {
             field: k,
             name,
             subtotal: sub,
+            percent,
+            // 占比照 Excel 写成 0.00%（内置 10 号）
+            fmt: (percent.is_some() && code.is_none()).then_some(10),
             code,
-            fmt: None,
         });
     }
+    let totals = match grand_totals(a.grand_totals.as_deref()) {
+        Ok(t) => t.unwrap_or((true, true)),
+        Err(why) => return Ok(Err(why)),
+    };
     // 名字
     let alive = |st: &State<'_>, k: usize| !gone.contains(&k) && k < st.pivots.len();
     let taken_anywhere = |n: &str| {
@@ -1283,44 +1494,15 @@ fn plan_one(
                 );
             }
             // 从 cell 往右、往下要空着
-            let mut hits: Vec<String> = vec![];
-            // 这一批删掉的透视表清掉的格子不算
-            let cleared: Vec<Area> = gone
-                .iter()
-                .filter(|&&k| st.pivots[k].sheet == si)
-                .map(|&k| st.pivots[k].area())
-                .collect();
-            {
-                let s = st.sheet(si)?;
-                for r in s.rows.iter().filter(|r| r.row >= r0) {
-                    for x in r.cells.iter().filter(|x| x.col >= c0) {
-                        if cleared.iter().any(|a| a.contains(x.col, r.row)) {
-                            continue;
-                        }
-                        if x.formula.is_some() || !matches!(x.value, Value::Empty) {
-                            hits.push(cell_name(x.col, r.row));
-                        }
-                    }
-                    if hits.len() >= 3 {
-                        break;
-                    }
-                }
-                hits.truncate(3);
-                for m in s.merged.iter().filter(|m| meets_quad(**m, c0, r0)) {
-                    hits.push(format!("合并的格子 {m}"));
-                }
-            }
-            for g in tables
-                .iter()
-                .filter(|g| g.sheet == si && meets_quad(g.area, c0, r0))
-            {
-                hits.push(format!("表格对象「{}」", g.name));
-            }
-            for k in (0..st.pivots.len()).filter(|&k| {
-                alive(st, k) && st.pivots[k].sheet == si && meets_quad(st.pivots[k].area(), c0, r0)
-            }) {
-                hits.push(format!("透视表「{}」", st.pivots[k].name));
-            }
+            let hits = in_the_way(
+                st,
+                si,
+                tables,
+                gone,
+                None,
+                &|c, r| c >= c0 && r >= r0,
+                &|a| meets_quad(a, c0, r0),
+            )?;
             if !hits.is_empty() {
                 bail!(
                     "从 {} 往右、往下有内容（{}）：透视表刷新出来多大事先不知道，换个空地方或放新表",
@@ -1352,6 +1534,16 @@ fn plan_one(
             .collect()
     };
     let (rows, cols) = (expand(&rows), expand(&cols));
+    let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+    let axis: Vec<usize> = rows.iter().chain(&cols).copied().collect();
+    let shown_values: Vec<(String, String)> = values
+        .iter()
+        .map(|v| (v.name.clone(), names[v.field].clone()))
+        .collect();
+    let sorts = match plan_sorts(&a.sort, &names, &axis, &shown_values) {
+        Ok(s) => s,
+        Err(why) => return Ok(Err(why)),
+    };
     let shown = |k: &usize| match grouped.get(k) {
         Some((_, how)) => format!("{}（{how}）", fields[*k].name),
         None => fields[*k].name.clone(),
@@ -1374,9 +1566,16 @@ fn plan_one(
             "值 {}",
             values
                 .iter()
-                .map(|v| match &v.code {
-                    Some(c) => format!("{}（{c}）", v.name),
-                    None => v.name.clone(),
+                .map(|v| {
+                    let how: Vec<&str> = [percent_text(v.percent), v.code.as_deref().unwrap_or("")]
+                        .into_iter()
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    if how.is_empty() {
+                        v.name.clone()
+                    } else {
+                        format!("{}（{}）", v.name, how.join("，"))
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join("、")
@@ -1394,6 +1593,16 @@ fn plan_one(
             .collect();
         parts.push(format!("筛选 {}", f.join("、")));
     }
+    if totals != (true, true) {
+        parts.push(format!("总计{}", totals_text(totals)));
+    }
+    if !sorts.is_empty() {
+        let list: Vec<String> = sorts
+            .iter()
+            .map(|(k, d, by)| sort_text(&names[*k], *d, by.map(|i| values[i].name.as_str())))
+            .collect();
+        parts.push(format!("排序 {}", list.join("、")));
+    }
     let text = format!("新建透视表「{name}」：{where_text}（{}）", parts.join("；"));
     Ok(Ok((
         NewPivot {
@@ -1406,6 +1615,8 @@ fn plan_one(
             cols,
             pages,
             values,
+            totals,
+            sorts,
         },
         text,
     )))
@@ -1440,7 +1651,7 @@ fn cache_xml(p: &NewPivot) -> String {
     )
 }
 
-fn records_xml() -> String {
+pub(super) fn records_xml() -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<pivotCacheRecords xmlns=\"{MAIN}\" xmlns:r=\"{REL_NS}\" count=\"0\"/>"
     )
@@ -1480,6 +1691,15 @@ fn table_xml(p: &NewPivot, cache_id: u32) -> String {
             tag.push_str(" dataField=\"1\"");
         }
         tag.push_str(" showAll=\"0\"");
+        let sort = p.sorts.iter().find(|s| s.0 == k);
+        if let Some((_, desc, _)) = sort {
+            tag.push_str(if *desc {
+                " sortType=\"descending\""
+            } else {
+                " sortType=\"ascending\""
+            });
+        }
+        let scope = sort.and_then(|s| s.2).map(sort_scope).unwrap_or_default();
         match axis {
             None => fields.push_str(&format!("{tag}/>")),
             Some(_) => {
@@ -1489,7 +1709,7 @@ fn table_xml(p: &NewPivot, cache_id: u32) -> String {
                     .collect::<String>()
                     + "<item t=\"default\"/>";
                 fields.push_str(&format!(
-                    "{tag}><items count=\"{}\">{items}</items></pivotField>",
+                    "{tag}><items count=\"{}\">{items}</items>{scope}</pivotField>",
                     listed + 1
                 ));
             }
@@ -1528,11 +1748,14 @@ fn table_xml(p: &NewPivot, cache_id: u32) -> String {
             .iter()
             .map(|v| {
                 format!(
-                    "<dataField name=\"{}\" fld=\"{}\"{} baseField=\"0\" baseItem=\"0\"{}/>",
+                    "<dataField name=\"{}\" fld=\"{}\"{}{} baseField=\"0\" baseItem=\"0\"{}/>",
                     esc_attr(&v.name),
                     v.field,
                     v.subtotal
                         .map(|s| format!(" subtotal=\"{s}\""))
+                        .unwrap_or_default(),
+                    v.percent
+                        .map(|s| format!(" showDataAs=\"{s}\""))
                         .unwrap_or_default(),
                     v.fmt
                         .map(|f| format!(" numFmtId=\"{f}\""))
@@ -1545,8 +1768,16 @@ fn table_xml(p: &NewPivot, cache_id: u32) -> String {
             p.values.len()
         )
     };
+    let totals = [
+        ("rowGrandTotals", p.totals.0),
+        ("colGrandTotals", p.totals.1),
+    ]
+    .iter()
+    .filter(|(_, on)| !on)
+    .map(|(k, _)| format!(" {k}=\"0\""))
+    .collect::<String>();
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<pivotTableDefinition xmlns=\"{MAIN}\" name=\"{}\" cacheId=\"{cache_id}\" applyNumberFormats=\"0\" applyBorderFormats=\"0\" applyFontFormats=\"0\" applyPatternFormats=\"0\" applyAlignmentFormats=\"0\" applyWidthHeightFormats=\"1\" dataCaption=\"值\" updatedVersion=\"6\" minRefreshableVersion=\"3\" useAutoFormatting=\"1\" itemPrintTitles=\"1\" createdVersion=\"6\" indent=\"0\" outline=\"1\" outlineData=\"1\" multipleFieldFilters=\"0\" rowHeaderCaption=\"行标签\" colHeaderCaption=\"列标签\" grandTotalCaption=\"总计\"><location ref=\"{}\" firstHeaderRow=\"1\" firstDataRow=\"{first_data_row}\" firstDataCol=\"{first_data_col}\"{pages}/><pivotFields count=\"{}\">{fields}</pivotFields>{}{}{page_fields}{data_fields}<pivotTableStyleInfo name=\"PivotStyleLight16\" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/></pivotTableDefinition>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<pivotTableDefinition xmlns=\"{MAIN}\" name=\"{}\" cacheId=\"{cache_id}\" applyNumberFormats=\"0\" applyBorderFormats=\"0\" applyFontFormats=\"0\" applyPatternFormats=\"0\" applyAlignmentFormats=\"0\" applyWidthHeightFormats=\"1\" dataCaption=\"值\" updatedVersion=\"6\" minRefreshableVersion=\"3\" useAutoFormatting=\"1\"{totals} itemPrintTitles=\"1\" createdVersion=\"6\" indent=\"0\" outline=\"1\" outlineData=\"1\" multipleFieldFilters=\"0\" rowHeaderCaption=\"行标签\" colHeaderCaption=\"列标签\" grandTotalCaption=\"总计\"><location ref=\"{}\" firstHeaderRow=\"1\" firstDataRow=\"{first_data_row}\" firstDataCol=\"{first_data_col}\"{pages}/><pivotFields count=\"{}\">{fields}</pivotFields>{}{}{page_fields}{data_fields}<pivotTableStyleInfo name=\"PivotStyleLight16\" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/></pivotTableDefinition>",
         esc_attr(&p.name),
         cell_name(p.body.0, p.body.1),
         p.fields.len(),
@@ -1556,14 +1787,14 @@ fn table_xml(p: &NewPivot, cache_id: u32) -> String {
 }
 
 /// 关系上的 `r:id`（前缀不定）。
-fn rel_id(e: &crate::xml::patch::El) -> Option<&str> {
+pub(super) fn rel_id(e: &crate::xml::patch::El) -> Option<&str> {
     e.attrs
         .iter()
         .find(|(k, _)| k.ends_with(":id"))
         .map(|(_, v)| v.as_str())
 }
 
-/// 写出：在表格对象写好的 `bytes` 上，先建新表，再去掉删的透视表（部件、关系、没人用的缓存），加新的
+/// 写出：在表格对象写好的 `bytes` 上，先建新表，再去掉删的透视表（部件、关系、没人用的缓存），换掉改的，加新的
 /// （缓存定义、空的记录、透视表、关系、内容类型、工作簿的 `pivotCaches`），自定义数字格式进样式表。
 /// 有拒绝（如工作簿结构保护，建不了新表）时交 `None`。
 pub(super) fn write(
@@ -1571,7 +1802,7 @@ pub(super) fn write(
     open: &Open<'_>,
     st: &State<'_>,
     gone: &[usize],
-    adds: Adds,
+    (adds, edits): (Adds, Vec<Edited>),
     report: &mut Report,
 ) -> Result<Option<Vec<u8>>> {
     let cancel = open.cancel;
@@ -1775,6 +2006,81 @@ pub(super) fn write(
             relative(&sheet_part, &table),
             false,
         ));
+    }
+
+    // 改
+    for e in edits {
+        check(cancel)?;
+        let actual = |p: &str| pkg.actual(p).ok_or_else(damaged);
+        let (part, cache) = (actual(&e.part)?, actual(&e.cache)?);
+        if !e.refresh {
+            replaced.insert(part, e.xml(None));
+            continue;
+        }
+        let xml = pkg.read(&cache)?.ok_or_else(damaged)?;
+        let own = pkg
+            .rels(&cache)?
+            .into_iter()
+            .find(|r| !r.external && r.kind == "pivotCacheRecords");
+        if !e.split {
+            let new = e
+                .cache_xml(&xml, own.is_some(), false)
+                .ok_or_else(damaged)?;
+            replaced.insert(cache, new);
+            if let Some(r) = own {
+                replaced.insert(actual(&r.target)?, records_xml());
+            }
+            replaced.insert(part, e.xml(None));
+            continue;
+        }
+        // 自己的一份缓存：定义抄原来的，记录是空的
+        next_cache += 1;
+        let copy = free("xl/pivotCache/", "pivotCacheDefinition");
+        let new = e.cache_xml(&xml, own.is_some(), true).ok_or_else(damaged)?;
+        created.push((copy.clone(), NewPart::Text(new)));
+        types_added.push((copy.clone(), CACHE_CT.into()));
+        if own.is_some() {
+            let records = free("xl/pivotCache/", "pivotCacheRecords");
+            created.push((
+                rels_of(&copy),
+                NewPart::Text(rels_doc(&[(
+                    "rId1",
+                    "pivotCacheRecords",
+                    relative(&copy, &records),
+                )])),
+            ));
+            created.push((records.clone(), NewPart::Text(records_xml())));
+            types_added.push((records, RECORDS_CT.into()));
+        }
+        let wid = (1..)
+            .map(|n| format!("rId{n}"))
+            .find(|id| !used_wb_ids.contains(id))
+            .unwrap_or_default();
+        used_wb_ids.push(wid.clone());
+        rels.entry(wb_path.clone()).or_default().1.push((
+            wid.clone(),
+            format!("{REL_NS}/pivotCacheDefinition"),
+            relative(&wb_path, &copy),
+            false,
+        ));
+        new_caches.push((next_cache, wid));
+        // 透视表改指这一份
+        let have = pkg.rels(&part)?;
+        let entry = rels.entry(part.clone()).or_default();
+        for r in have.iter().filter(|r| r.kind == "pivotCacheDefinition") {
+            entry.0.push(r.id.clone());
+        }
+        let pid = (1..)
+            .map(|n| format!("rId{n}"))
+            .find(|id| !have.iter().any(|r| &r.id == id))
+            .unwrap_or_default();
+        entry.1.push((
+            pid,
+            format!("{REL_NS}/pivotCacheDefinition"),
+            relative(&part, &copy),
+            false,
+        ));
+        replaced.insert(part, e.xml(Some(next_cache)));
     }
 
     // 工作簿的 pivotCaches

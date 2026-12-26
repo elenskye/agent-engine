@@ -381,3 +381,75 @@ fn a_table_and_a_pivot_on_it_in_one_batch() {
     );
     opens(&file);
 }
+
+/// 已有透视表能改：Excel 刷新过、存过结果以后再改字段、算法、占比、排序、总计、筛选、数据源，打开不弹修复框，
+/// 刷新出来的数对（流水：苹果 650、梨 700，合计 1350）。
+#[test]
+#[ignore = "要本机装着 Excel"]
+fn pivots_change_in_place_and_refresh() {
+    if !excel() {
+        return;
+    }
+    let file = ledger();
+    let (file, _) = step(
+        "excel_table",
+        json!({ "file": file, "add_pivots": [{
+            "source": "流水!A1:E7", "sheet": "备用", "cell": "E5", "name": "按地区",
+            "rows": ["地区"], "values": [{ "field": "金额", "name": "合计金额" }]
+        }] }),
+        "pivot-edit-0.xlsx",
+    );
+    let change = |file: &str, to: &str, pivot: Value| {
+        step(
+            "excel_table",
+            json!({ "file": file, "recalc": true, "ops": [
+                { "action": "edit_pivot", "id": "按地区", "pivot": pivot }] }),
+            to,
+        )
+    };
+    // 换行字段、从大到小
+    let (file, out) = change(
+        &file,
+        "pivot-edit-1.xlsx",
+        json!({ "rows": ["产品"], "sort": [{ "field": "产品", "by": "合计金额", "descending": true }] }),
+    );
+    let p = pivot(&out, "按地区");
+    assert!(has_row(p, &["梨", "700"]), "{}", out.text);
+    assert!(has_row(p, &["苹果", "650"]), "{}", out.text);
+    assert!(has_row(p, &["总计", "1350"]), "{}", out.text);
+    let at = |name: &str| {
+        p["rows"].as_array().unwrap().iter().position(|r| {
+            r.as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c.as_str() == Some(name))
+        })
+    };
+    assert!(at("梨") < at("苹果"), "从大到小：{}", out.text);
+    // 两个值字段、占总计百分比、加列字段、关总计
+    let (file, out) = change(
+        &file,
+        "pivot-edit-2.xlsx",
+        json!({ "rows": ["地区"], "sort": [], "values": [
+            { "field": "金额", "name": "合计金额" },
+            { "field": "金额", "name": "占比", "percent_of": "total" }], "grand_totals": "bottom" }),
+    );
+    let p = pivot(&out, "按地区");
+    assert!(p["refreshed"] == true, "{}", out.text);
+    assert!(
+        p["rows"].to_string().contains("22.22%") || p["rows"].to_string().contains("0.2222"),
+        "华东 300 / 1350：{}",
+        out.text
+    );
+    // 筛选、数据源少两行、改名
+    let (file, out) = step(
+        "excel_table",
+        json!({ "file": file, "recalc": true, "ops": [{ "action": "edit_pivot", "id": "按地区",
+            "name": "按地区改", "pivot": { "source": "流水!A1:E5", "filters": [{ "field": "产品", "value": "梨" }],
+                "values": [{ "field": "金额", "name": "合计金额" }], "grand_totals": "both" } }] }),
+        "pivot-edit-3.xlsx",
+    );
+    let p = pivot(&out, "按地区改");
+    assert!(has_row(p, &["总计", "350"]), "梨 150 + 200：{}", out.text);
+    opens(&file);
+}

@@ -557,3 +557,41 @@ fn chart_cannot_delete_and_edit_the_same_chart() {
     assert!(out.attachments.is_empty());
     assert!(out.data.get("name").is_none());
 }
+
+#[test]
+fn edit_pivot_takes_only_the_fields_it_knows() {
+    let book = file("pivot.xlsx", &samples::pivot_xlsx());
+    let ask = |pivot: Value, name: Option<&str>| {
+        let mut op = json!({ "action": "edit_pivot", "id": "数据透视表1", "pivot": pivot });
+        if let Some(n) = name {
+            op["name"] = json!(n);
+        }
+        if op["pivot"].is_null() {
+            op.as_object_mut().unwrap().remove("pivot");
+        }
+        call("excel_table", json!({ "file": book, "ops": [op] }))
+    };
+    let out = ask(json!({ "rows": ["产品"] }), None).unwrap();
+    assert_eq!(out.data["rejected"], json!([]), "{}", out.text);
+    // 只改名：不写 pivot 也行
+    let out = ask(Value::Null, Some("新名")).unwrap();
+    assert_eq!(out.data["rejected"], json!([]), "{}", out.text);
+    assert!(out.text.contains("新名"), "{}", out.text);
+    // 不认识的键、类型不对、什么都没写
+    for (pivot, name) in [
+        (json!({ "row": ["产品"] }), None),
+        (json!({ "rows": "产品" }), None),
+        (
+            json!({ "values": [{ "field": "金额", "function": "total" }] }),
+            None,
+        ),
+        (json!({}), None),
+        (Value::Null, None),
+    ] {
+        let e = ask(pivot.clone(), name);
+        assert!(
+            matches!(&e, Err(e) if e.kind == "bad_args"),
+            "{pivot}：{e:?}"
+        );
+    }
+}

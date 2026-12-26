@@ -636,7 +636,13 @@ pub fn table(
             (was != now).then(|| o.name.clone())
         })
         .collect();
-    caches_match(before, after, max, &gone, &renames, &moved)?;
+    caches_match(
+        before,
+        after,
+        max,
+        (&gone, &renames, &moved),
+        &pivots.resourced(),
+    )?;
     // calamine 读不到的公式：条件格式、数据验证、扩展里的 xm:f、图表、汇总行公式
     let loose: Vec<String> = req
         .edit_tables
@@ -1048,14 +1054,21 @@ fn table_parts(xml: &str) -> Option<(Option<u32>, Vec<String>)> {
     }
 }
 
-/// 透视缓存的数据源：删掉的表格改成表名加范围，改名的跟着改，别的不变。
+/// 删掉的表格对象、改名的（旧名, 新名）、数据区变了的。
+type TableChanges<'a> = (
+    &'a [(Part, String, Vec<String>)],
+    &'a [(String, String)],
+    &'a [String],
+);
+
+/// 透视缓存的数据源：删掉的表格改成表名加范围，改名的跟着改，别的不变。`resourced` 是请求换了数据源的缓存
+/// （`verify/pivot_edit.rs` 查）。
 fn caches_match(
     before: &[u8],
     after: &[u8],
     max: u64,
-    gone: &[(Part, String, Vec<String>)],
-    renames: &[(String, String)],
-    moved: &[String],
+    (gone, renames, moved): TableChanges<'_>,
+    resourced: &[String],
 ) -> Result<()> {
     let (a, b) = (Zip::open(before, max)?, Zip::open(after, max)?);
     // (name, ref, sheet)
@@ -1079,7 +1092,10 @@ fn caches_match(
         }
     };
     for n in a.names.iter().filter(|n| {
-        n.to_lowercase().contains("pivotcachedefinition") && !n.to_lowercase().contains("_rels")
+        let low = n.to_lowercase();
+        low.contains("pivotcachedefinition")
+            && !low.contains("_rels")
+            && !resourced.iter().any(|r| same(r, n))
     }) {
         let Some(old) = source(&a, n)? else { continue };
         // 删透视表时没人用了的缓存去掉了（`verify/pivots.rs` 查该不该去）

@@ -4,7 +4,7 @@
 
 use super::charts::{N, dom};
 use super::pkg::{Rel, Zip};
-use super::{Contents, Workbook, req, worksheet};
+use super::{Contents, Workbook, pivot_edit, req, worksheet};
 use super::{fail, same};
 use crate::addr::{Area, parse_cell};
 use crate::error::{Error, Result};
@@ -108,7 +108,27 @@ pub(super) struct Expect {
     pub cleared: Vec<(String, Area)>,
     olds: Vec<Found>,
     gone: Vec<usize>,
+    edits: Vec<EditWant>,
     adds: Vec<AddWant>,
+}
+
+/// 照请求算出的一处改动：第几张、另写不另写一份缓存、给没给数据源。
+struct EditWant {
+    at: usize,
+    reshaped: bool,
+    split: bool,
+    source: bool,
+}
+
+impl Expect {
+    /// 就地换了数据源的缓存部件。
+    pub(super) fn resourced(&self) -> Vec<String> {
+        self.edits
+            .iter()
+            .filter(|e| e.source && !e.split)
+            .filter_map(|e| self.olds[e.at].cache.clone())
+            .collect()
+    }
 }
 
 fn clean_sheet_name(name: &str) -> String {
@@ -124,16 +144,53 @@ impl Expect {
         let olds = found(&zip)?;
         let mut gone = vec![];
         let mut cleared = vec![];
-        for d in &req.delete_pivots {
+        let locate = |pivot: &str, sheet: &str| -> Result<usize> {
             let hits: Vec<usize> = (0..olds.len())
-                .filter(|&k| same(&olds[k].name, d.pivot.trim()))
-                .filter(|&k| d.sheet.trim().is_empty() || same(&olds[k].sheet, d.sheet.trim()))
+                .filter(|&k| same(&olds[k].name, pivot.trim()))
+                .filter(|&k| sheet.trim().is_empty() || same(&olds[k].sheet, sheet.trim()))
                 .collect();
-            let [k] = hits.as_slice() else {
+            match hits.as_slice() {
+                [k] => Ok(*k),
+                _ => fail(),
+            }
+        };
+        for d in &req.delete_pivots {
+            let k = locate(&d.pivot, &d.sheet)?;
+            gone.push(k);
+            cleared.push((olds[k].sheet.to_lowercase(), olds[k].area()));
+        }
+        // 改的：还有别的透视表用着同一份缓存的，另写一份
+        let mut edits: Vec<EditWant> = vec![];
+        let mut names: Vec<String> = olds.iter().map(|o| o.name.clone()).collect();
+        for e in &req.edit_pivots {
+            // 前面几处改过的名字不算：请求一律照改之前的写
+            let k = locate(&e.pivot, &e.sheet)?;
+            if gone.contains(&k) || edits.iter().any(|x| x.at == k) {
                 return fail();
-            };
-            gone.push(*k);
-            cleared.push((olds[*k].sheet.to_lowercase(), olds[*k].area()));
+            }
+            let reshaped = pivot_edit::reshaped(e);
+            let split = reshaped
+                && (0..olds.len()).any(|j| {
+                    j != k
+                        && !gone.contains(&j)
+                        && !edits.iter().any(|x| x.at == j && x.split)
+                        && match (&olds[j].cache, &olds[k].cache) {
+                            (Some(p), Some(q)) => same(p, q),
+                            _ => false,
+                        }
+                });
+            if reshaped {
+                cleared.push((olds[k].sheet.to_lowercase(), olds[k].area()));
+            }
+            if let Some(to) = e.to.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                names[k] = to.to_string();
+            }
+            edits.push(EditWant {
+                at: k,
+                reshaped,
+                split,
+                source: e.source.as_deref().is_some_and(|s| !s.trim().is_empty()),
+            });
         }
         let mut adds: Vec<AddWant> = vec![];
         let mut new_sheets: Vec<String> = vec![];
@@ -143,8 +200,7 @@ impl Expect {
                 _ => (1..)
                     .map(|i| format!("数据透视表{i}"))
                     .find(|n| {
-                        !olds.iter().any(|o| same(&o.name, n))
-                            && !adds.iter().any(|w| same(&w.name, n))
+                        !names.iter().any(|o| same(o, n)) && !adds.iter().any(|w| same(&w.name, n))
                     })
                     .unwrap_or_default(),
             };
@@ -214,6 +270,7 @@ impl Expect {
             cleared,
             olds,
             gone,
+            edits,
             adds,
         })
     }
@@ -230,7 +287,7 @@ pub(super) struct Tab {
 }
 
 /// 格子的字，照 `excel_read` 的写法（数收掉 `.0`，日期 `2026-10-01`）。
-fn text_of(d: &Data) -> String {
+pub(super) fn text_of(d: &Data) -> String {
     match d {
         Data::String(s) => s.clone(),
         Data::Float(x) => number(*x),
@@ -254,7 +311,7 @@ fn number(x: f64) -> String {
 
 /// 日期序号（取整天）→ `2026-01-05T00:00:00`。
 /// 写得进缓存的日期（序号 0、60 没有对应的日子）。
-fn real_day(serial: f64) -> bool {
+pub(super) fn real_day(serial: f64) -> bool {
     serial >= 1.0 && serial.floor() != 60.0
 }
 
@@ -272,15 +329,15 @@ fn year_of(serial: f64) -> i64 {
 }
 
 /// 数据源：缓存里该写的 `worksheetSource`（ref, sheet, name），字段名，数据在哪。
-struct Src {
-    ws: (Option<String>, Option<String>, Option<String>),
-    sheet: String,
-    first_col: u32,
-    rows: (u32, u32),
-    fields: Vec<String>,
+pub(super) struct Src {
+    pub ws: (Option<String>, Option<String>, Option<String>),
+    pub sheet: String,
+    pub first_col: u32,
+    pub rows: (u32, u32),
+    pub fields: Vec<String>,
 }
 
-fn split_ref(text: &str) -> Option<(String, String)> {
+pub(super) fn split_ref(text: &str) -> Option<(String, String)> {
     let t = text.trim().trim_start_matches('=');
     let at = t.rfind('!')?;
     let (s, r) = (&t[..at], &t[at + 1..]);
@@ -293,7 +350,7 @@ fn split_ref(text: &str) -> Option<(String, String)> {
 }
 
 /// 定义的名称：(名字, 只在哪张表里有效, 公式)，照工作簿里写的先后。
-type Scoped = Vec<(String, Option<String>, String)>;
+pub(super) type Scoped = Vec<(String, Option<String>, String)>;
 
 /// 工作簿部件里的定义的名称（`localSheetId` 换成表名）。
 fn scoped_names(zip: &Zip<'_>) -> Result<Scoped> {
@@ -400,7 +457,7 @@ fn source(
 }
 
 /// 透视表定义里一串 `field x`。
-fn xs(root: &N, list: &str) -> Vec<i64> {
+pub(super) fn xs(root: &N, list: &str) -> Vec<i64> {
     root.get(list)
         .map(|l| {
             l.kids
@@ -412,7 +469,7 @@ fn xs(root: &N, list: &str) -> Vec<i64> {
 }
 
 /// 一个元素的 `count` 和它的子元素个数对得上（没写 `count` 也行）。
-fn counted(n: &N) -> bool {
+pub(super) fn counted(n: &N) -> bool {
     n.attr("count")
         .is_none_or(|c| c.parse::<usize>().ok() == Some(n.kids.len()))
 }
@@ -540,8 +597,11 @@ pub(super) fn check_table(
         .filter(|k| !exp.gone.contains(k))
         .map(|k| &exp.olds[k])
         .collect();
+    let edited = |part: &str| exp.edits.iter().any(|e| same(&exp.olds[e.at].part, part));
     for o in &kept {
-        if a.bytes(&o.part)? != b.bytes(&o.part)? || !now.iter().any(|n| same(&n.part, &o.part)) {
+        if (!edited(&o.part) && a.bytes(&o.part)? != b.bytes(&o.part)?)
+            || !now.iter().any(|n| same(&n.part, &o.part))
+        {
             return fail();
         }
     }
@@ -567,9 +627,14 @@ pub(super) fn check_table(
             return fail();
         }
         if let Some(c) = &o.cache {
+            let moved = |p: &str| {
+                exp.edits
+                    .iter()
+                    .any(|e| e.split && same(&exp.olds[e.at].part, p))
+            };
             let used = kept
                 .iter()
-                .any(|x| x.cache.as_deref().is_some_and(|y| same(y, c)));
+                .any(|x| !moved(&x.part) && x.cache.as_deref().is_some_and(|y| same(y, c)));
             if used != b.name(c).is_some() {
                 return fail();
             }
@@ -593,7 +658,34 @@ pub(super) fn check_table(
             return fail();
         }
     }
-    if req.add_pivots.is_empty() {
+    // 没改的透视表用着的缓存和记录，除了数据源（`verify/table.rs` 查）和打开时刷新，一字不差
+    let mut ours: Vec<String> = vec![];
+    for e in exp.edits.iter().filter(|e| e.reshaped && !e.split) {
+        if let Some(c) = &exp.olds[e.at].cache {
+            ours.push(c.clone());
+            ours.extend(a.rels(c)?.into_iter().map(|r| r.target));
+        }
+    }
+    for n in &a.names {
+        let low = n.to_lowercase();
+        let ours = ours.iter().any(|c| same(c, n));
+        if ours || !low.contains("pivotcache/") || low.contains("_rels") {
+            continue;
+        }
+        let (Some(x), Some(y)) = (a.text(n)?, b.text(n)?) else {
+            continue;
+        };
+        let loose = [
+            ("worksheetSource", "name"),
+            ("worksheetSource", "ref"),
+            ("worksheetSource", "sheet"),
+            ("pivotCacheDefinition", "refreshOnLoad"),
+        ];
+        if x != y && !same_but(&x, &y, &loose) {
+            return fail();
+        }
+    }
+    if req.add_pivots.is_empty() && req.edit_pivots.is_empty() {
         return Ok(());
     }
     let mut before_book = Workbook::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
@@ -604,23 +696,115 @@ pub(super) fn check_table(
     let date1904 = after_book.has_1904_epoch();
     let cancel = open.cancel;
     let styles = custom_formats(&b)?;
+    let mut cells = |s: &str| -> Result<Contents> {
+        if let Some(c) = memo.get(s) {
+            return Ok(c.clone());
+        }
+        let actual = sheets
+            .iter()
+            .find(|x| *x == s)
+            .or_else(|| sheets.iter().find(|x| same(x, s)))
+            .ok_or(Error::VerifyFailed)?;
+        let mut c = worksheet(&mut after_book, actual, cancel)?;
+        if date1904 {
+            to_1900(&mut c);
+        }
+        memo.insert(s.to_string(), c.clone());
+        Ok(c)
+    };
+    let def = |zip: &Zip<'_>, part: &str| -> Result<N> {
+        let xml = zip.text(part)?.ok_or(Error::VerifyFailed)?;
+        dom(&xml).ok_or(Error::VerifyFailed)
+    };
+    for (ask, want) in req.edit_pivots.iter().zip(&exp.edits) {
+        let o = &exp.olds[want.at];
+        let got = now
+            .iter()
+            .find(|n| same(&n.part, &o.part) && same(&n.sheet, &o.sheet))
+            .ok_or(Error::VerifyFailed)?;
+        let (Some(c0), Some(c1)) = (&o.cache, &got.cache) else {
+            return fail();
+        };
+        // 自己的一份缓存是新部件，别的就地改；只改名字的缓存在上面比过
+        if want.split != a.name(c1).is_none() || (!want.split && !same(c0, c1)) {
+            return fail();
+        }
+        let src = match ask.source.as_deref().filter(|_| want.source) {
+            Some(t) => Some(source(t, tabs, &sheets, &names, &mut cells)?),
+            None => None,
+        };
+        let shape = pivot_edit::check(
+            &pivot_edit::Ask {
+                ask,
+                was: (&def(&a, &o.part)?, &def(&a, c0)?),
+                now: (&def(&b, &got.part)?, &def(&b, c1)?),
+                src: src.as_ref(),
+                tabs,
+                names: &names,
+                styles: &styles,
+                split: want.split,
+            },
+            &mut cells,
+        )?;
+        if !want.reshaped {
+            continue;
+        }
+        // 记录清空了；另写的一份，数据源和原来那份现在写的一样
+        for r in b.rels(c1)?.iter().filter(|r| r.kind == "pivotCacheRecords") {
+            let n = def(&b, &r.target)?;
+            if !n.kids.is_empty() || n.attr("count") != Some("0") {
+                return fail();
+            }
+        }
+        if want.split && !want.source {
+            let ws = |n: &N| -> Option<Vec<Option<String>>> {
+                let w = n.at(&["cacheSource", "worksheetSource"])?;
+                Some(
+                    ["name", "ref", "sheet"]
+                        .iter()
+                        .map(|k| w.attr(k).map(str::to_string))
+                        .collect(),
+                )
+            };
+            if ws(&def(&b, c0)?) != ws(&def(&b, c1)?) {
+                return fail();
+            }
+        }
+        // 形状会变的：从左上往右、往下除了它自己原来那块，原来都空着
+        if shape {
+            let (body, top) = (got.location, got.area());
+            let hit = |c: u32, r: u32| {
+                (c >= body.first_col && r >= body.first_row)
+                    || (r < body.first_row
+                        && r >= top.first_row
+                        && (c == top.first_col || c == top.first_col + 1))
+            };
+            let low = o.sheet.to_lowercase();
+            let old = worksheet(&mut before_book, &o.sheet, cancel)?;
+            let blocked = old.keys().any(|(r, c)| {
+                hit(*c, *r)
+                    && !exp
+                        .cleared
+                        .iter()
+                        .any(|(s, a)| *s == low && a.contains(*c, *r))
+            });
+            let beside = now.iter().any(|n| {
+                !same(&n.part, &got.part)
+                    && same(&n.sheet, &got.sheet)
+                    && n.area().last_col >= body.first_col
+                    && n.area().last_row >= body.first_row
+            });
+            if blocked || beside {
+                return fail();
+            }
+        }
+    }
     for (ask, want) in req.add_pivots.iter().zip(&exp.adds) {
         let Some(got) = fresh
             .iter()
             .find(|n| same(&n.sheet, &want.sheet) && same(&n.name, &want.name))
         else {
             return fail();
-        };
-        let mut cells = |s: &str| -> Result<Contents> {
-            if let Some(c) = memo.get(s) {
-                return Ok(c.clone());
-            }
-            let mut c = worksheet(&mut after_book, s, cancel)?;
-            if date1904 {
-                to_1900(&mut c);
-            }
-            memo.insert(s.to_string(), c.clone());
-            Ok(c)
         };
         let src = source(&ask.source, tabs, &sheets, &names, &mut cells)?;
         // 放的地方：主体左上角；那一块原来空着（新表整张空着）
@@ -745,7 +929,7 @@ fn to_1900(cells: &mut Contents) {
 }
 
 /// 一列的数据行：(行, 值)。
-fn column(src: &Src, k: usize, data: &Contents) -> Vec<(u32, Data)> {
+pub(super) fn column(src: &Src, k: usize, data: &Contents) -> Vec<(u32, Data)> {
     let col = src.first_col + k as u32;
     (src.rows.0..=src.rows.1)
         .map(|r| {
@@ -1097,6 +1281,16 @@ fn one(
             return fail();
         }
         shown.push(name);
+        let as_text = match v.percent_of.as_deref().map(str::trim) {
+            None | Some("" | "none") => None,
+            Some("total") => Some("percentOfTotal"),
+            Some("row") => Some("percentOfRow"),
+            Some("column") => Some("percentOfCol"),
+            _ => return fail(),
+        };
+        if d.attr("showDataAs") != as_text {
+            return fail();
+        }
         let code = v
             .number_format
             .as_deref()
@@ -1104,7 +1298,8 @@ fn one(
             .filter(|c| !c.is_empty());
         let id: Option<u32> = d.attr("numFmtId").and_then(|x| x.parse().ok());
         match (code, id) {
-            (None, None) => {}
+            (None, None) if as_text.is_none() => {}
+            (None, Some(10)) if as_text.is_some() => {}
             (Some(c), Some(id)) => {
                 let got = styles
                     .get(&id)
@@ -1118,11 +1313,55 @@ fn one(
             _ => return fail(),
         }
     }
+    // 总计、排序
+    let on = |k: &str| !matches!(pt.attr(k), Some("0" | "false"));
+    let totals = match ask.grand_totals.as_deref().map(str::trim) {
+        None | Some("" | "both") => (true, true),
+        Some("right") => (true, false),
+        Some("bottom") => (false, true),
+        Some("none") => (false, false),
+        _ => return fail(),
+    };
+    if (on("rowGrandTotals"), on("colGrandTotals")) != totals {
+        return fail();
+    }
+    let mut left = ask.sort.len();
+    for (k, f) in pf.kids.iter().enumerate() {
+        let said = ask.sort.iter().find(|s| {
+            same(s.field.trim(), &names[k]) && matches!(f.attr("axis"), Some("axisRow" | "axisCol"))
+        });
+        let scope = f.get("autoSortScope").map(pivot_edit::sorted_by);
+        let ok = match said {
+            None => f.attr("sortType").is_none() && scope.is_none(),
+            Some(s) => {
+                left -= 1;
+                let way = if s.descending {
+                    "descending"
+                } else {
+                    "ascending"
+                };
+                let by = s.by.as_deref().map(str::trim).filter(|b| !b.is_empty());
+                let want = by.map(|v| {
+                    shown
+                        .iter()
+                        .position(|n| same(n, v))
+                        .or_else(|| ask.values.iter().position(|x| same(x.field.trim(), v)))
+                });
+                f.attr("sortType") == Some(way) && scope == want && want != Some(None)
+            }
+        };
+        if !ok {
+            return fail();
+        }
+    }
+    if left != 0 {
+        return fail();
+    }
     Ok(())
 }
 
 /// 筛选选中的那一项是不是请求的值（文字不分大小写；数按数比；日期比日期那一段）。
-fn item_is(item: &N, want: &str) -> bool {
+pub(super) fn item_is(item: &N, want: &str) -> bool {
     let v = item.attr("v").unwrap_or_default();
     match item.tag.as_str() {
         "s" => same(v, want),

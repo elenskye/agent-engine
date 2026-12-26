@@ -106,6 +106,15 @@ pub struct PivotInfo {
     pub columns: Vec<String>,
     pub values: Vec<String>,
     pub filters: Vec<String>,
+    /// 值字段各是哪个字段、怎么算（和 `values` 一一对应）；读不出字段的不给。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub value_fields: Vec<PivotValueInfo>,
+    /// 总计：`right` 只有右边的总计列、`bottom` 只有最下面的总计行、`none`；两样都有时不给。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grand_totals: Option<&'static str>,
+    /// 设了排序的行、列字段。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sort: Vec<PivotSortInfo>,
     /// 缓存设成 Excel 打开时刷新（`refreshOnLoad`）：格子是空的或旧的。
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub refresh_on_open: bool,
@@ -118,6 +127,27 @@ pub struct PivotInfo {
     /// 缓存定义部件。
     #[serde(skip)]
     pub(crate) cache: Option<String>,
+}
+
+/// 透视表的一个值字段。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PivotValueInfo {
+    pub name: String,
+    pub field: String,
+    /// `sum`、`count`、`average`……（文件里的写法）。
+    pub function: String,
+    /// 显示成占比：`total`、`row`、`column`；别的显示方式照文件里的写法。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent_of: Option<String>,
+}
+
+/// 行、列字段的排序；`by` 是按哪个值字段（显示名），没有是按字段自己的项。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PivotSortInfo {
+    pub field: String,
+    pub descending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// 透视表的数据源：表名加范围，或表格对象名、定义的名称；都没有的是外部数据。
@@ -164,6 +194,49 @@ impl PivotInfo {
             if !list.is_empty() {
                 parts.push(format!("{label} {}", list.join(sep)));
             }
+        }
+        // 显示名看不出是哪个字段的、显示成占比的，另说一句
+        let plain: Vec<String> = self
+            .value_fields
+            .iter()
+            .filter(|v| !v.name.contains(&v.field) || v.percent_of.is_some())
+            .map(|v| {
+                let as_text = match v.percent_of.as_deref() {
+                    None => "",
+                    Some("total") => " 占总计",
+                    Some("row") => " 占行",
+                    Some("column") => " 占列",
+                    Some(_) => " 别的显示方式",
+                };
+                format!("{} = {} {}{as_text}", v.name, v.field, v.function)
+            })
+            .collect();
+        if !plain.is_empty() {
+            parts.push(format!("其中 {}", plain.join("、")));
+        }
+        match self.grand_totals {
+            Some("right") => parts.push("只有右边的总计列".into()),
+            Some("bottom") => parts.push("只有最下面的总计行".into()),
+            Some(_) => parts.push("没有总计".into()),
+            None => {}
+        }
+        if !self.sort.is_empty() {
+            let list: Vec<String> = self
+                .sort
+                .iter()
+                .map(|s| {
+                    let way = if s.descending {
+                        "从大到小"
+                    } else {
+                        "从小到大"
+                    };
+                    match &s.by {
+                        Some(b) => format!("{} 按 {b} {way}", s.field),
+                        None => format!("{} {way}", s.field),
+                    }
+                })
+                .collect();
+            parts.push(format!("排序 {}", list.join("、")));
         }
         parts.push(if self.refresh_on_open {
             "Excel 打开时刷新，格子是空的或旧的".into()
@@ -321,6 +394,12 @@ pub(crate) struct PivotXml {
     pub cols: Vec<i64>,
     pub filters: Vec<i64>,
     pub values: Vec<String>,
+    /// 值字段：(字段号, 算法, `showDataAs`)，和 `values` 一一对应。
+    pub measures: Vec<(i64, String, Option<String>)>,
+    /// (右边的总计列, 最下面的总计行)。
+    pub totals: (bool, bool),
+    /// (字段号, 从大到小, 按第几个值字段)。
+    pub sorts: Vec<(i64, bool, Option<usize>)>,
 }
 
 /// 解析透视表定义部件；没有名字、位置的交 `None`。
@@ -334,13 +413,38 @@ pub(crate) fn parse_pivot(xml: &str) -> Option<PivotXml> {
         cols: vec![],
         filters: vec![],
         values: vec![],
+        measures: vec![],
+        totals: (true, true),
+        sorts: vec![],
     };
     let (mut name, mut area) = (None, None);
     let mut list = "";
+    // 正在读的是第几个字段；按值排序（`autoSortScope`）里点的值字段
+    let mut field = -1;
+    let mut scope = false;
     loop {
         match r.read_event().ok()? {
             Event::Start(e) | Event::Empty(e) => match e.local_name().as_ref() {
-                "pivotTableDefinition" => name = attr(&e, "name"),
+                // 只看根元素：扩展里的 `x14:pivotTableDefinition` 本地名一样，没有名字
+                "pivotTableDefinition" if name.is_none() => {
+                    name = attr(&e, "name");
+                    let on = |k: &str| !matches!(attr(&e, k).as_deref(), Some("0" | "false"));
+                    out.totals = (on("rowGrandTotals"), on("colGrandTotals"));
+                }
+                "pivotField" => {
+                    field += 1;
+                    match attr(&e, "sortType").as_deref() {
+                        Some("ascending") => out.sorts.push((field, false, None)),
+                        Some("descending") => out.sorts.push((field, true, None)),
+                        _ => {}
+                    }
+                }
+                "autoSortScope" => scope = true,
+                "x" if scope => {
+                    if let Some(s) = out.sorts.last_mut().filter(|s| s.0 == field) {
+                        s.2 = attr(&e, "v").and_then(|v| v.parse().ok());
+                    }
+                }
                 "location" => {
                     area = Area::parse(&attr(&e, "ref")?);
                     out.pages = attr(&e, "rowPageCount")
@@ -362,12 +466,20 @@ pub(crate) fn parse_pivot(xml: &str) -> Option<PivotXml> {
                         out.filters.push(x);
                     }
                 }
-                "dataField" => out.values.push(attr(&e, "name").unwrap_or_default()),
+                "dataField" => {
+                    out.values.push(attr(&e, "name").unwrap_or_default());
+                    out.measures.push((
+                        attr(&e, "fld").and_then(|v| v.parse().ok()).unwrap_or(-1),
+                        attr(&e, "subtotal").unwrap_or_else(|| "sum".into()),
+                        attr(&e, "showDataAs").filter(|s| s != "normal"),
+                    ));
+                }
                 _ => {}
             },
             Event::End(e) if matches!(e.local_name().as_ref(), "rowFields" | "colFields") => {
                 list = ""
             }
+            Event::End(e) if e.local_name().as_ref() == "autoSortScope" => scope = false,
             Event::Eof => break,
             _ => {}
         }
@@ -400,10 +512,13 @@ pub(crate) fn parse_cache(xml: &str) -> CacheXml {
     let mut r = Reader::from_str(xml);
     let mut out = CacheXml::default();
     let mut found = false;
+    let mut root = true;
     loop {
         match r.read_event() {
             Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
-                "pivotCacheDefinition" => {
+                // 只看根元素：扩展里的 `x14:pivotCacheDefinition` 本地名一样
+                "pivotCacheDefinition" if root => {
+                    root = false;
                     out.refresh = matches!(attr(&e, "refreshOnLoad").as_deref(), Some("1" | "true"))
                 }
                 "worksheetSource" if !found => {
@@ -578,7 +693,49 @@ pub(crate) fn of_sheet(
                         .filter_map(|x| cache.fields.get(x).cloned())
                         .collect()
                 };
+                let one = |x: i64| -> Option<String> { names(&[x]).pop() };
+                let value_fields: Vec<PivotValueInfo> = p
+                    .values
+                    .iter()
+                    .zip(&p.measures)
+                    .filter_map(|(name, (x, function, shown))| {
+                        Some(PivotValueInfo {
+                            name: name.clone(),
+                            field: one(*x)?,
+                            function: function.clone(),
+                            percent_of: shown.as_deref().map(|s| {
+                                match s {
+                                    "percentOfTotal" => "total",
+                                    "percentOfRow" => "row",
+                                    "percentOfCol" => "column",
+                                    other => other,
+                                }
+                                .to_string()
+                            }),
+                        })
+                    })
+                    .collect();
+                let sort = p
+                    .sorts
+                    .iter()
+                    .filter(|(x, _, _)| p.rows.contains(x) || p.cols.contains(x))
+                    .filter_map(|(x, descending, by)| {
+                        Some(PivotSortInfo {
+                            field: one(*x)?,
+                            descending: *descending,
+                            by: by.and_then(|i| p.values.get(i).cloned()),
+                        })
+                    })
+                    .collect();
                 pivots.push(PivotInfo {
+                    value_fields,
+                    grand_totals: match p.totals {
+                        (true, true) => None,
+                        (true, false) => Some("right"),
+                        (false, true) => Some("bottom"),
+                        (false, false) => Some("none"),
+                    },
+                    sort,
                     name: p.name.clone(),
                     sheet: sheet.to_string(),
                     area: p.area,

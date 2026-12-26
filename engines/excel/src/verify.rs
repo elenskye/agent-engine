@@ -22,6 +22,7 @@ mod images;
 mod links;
 mod names;
 mod notes;
+mod pivot_edit;
 mod pivots;
 mod pkg;
 mod plain;

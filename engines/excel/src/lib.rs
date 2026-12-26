@@ -83,7 +83,7 @@ pub use office::Office;
 pub use pages::{PagesAsk, Printed};
 pub use read::{Cond, Grid, GridRow, Op, Read, Rows, View};
 pub use sniff::{Format, sniff};
-pub use tables::{PivotInfo, PivotSource, TableInfo};
+pub use tables::{PivotInfo, PivotSortInfo, PivotSource, PivotValueInfo, TableInfo};
 pub use value::{Cell, OFFSET_1904, Value, date_text, number_text, parse_date};
 
 /// 引擎版本，和 `Cargo.toml` 一致。

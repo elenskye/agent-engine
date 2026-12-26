@@ -3,7 +3,7 @@
 #![cfg(feature = "samples")]
 
 mod common;
-use common::zip::{names, part, swapped};
+use common::zip::{names, part, swapped, without_parts};
 use engine_excel::edit::EditResult;
 use engine_excel::table::{TableRequest, table};
 use engine_excel::{Book, Open, samples, verify};
@@ -533,4 +533,457 @@ fn deleting_drops_the_pivot_formats() {
     );
     let open = Open::new("表.xlsx");
     assert!(verify::table(&source, &bad, &request(ask_json), &open).is_err());
+}
+
+// ---------- 改已有的 ----------
+
+/// 「台账」：流水做的透视表，自己一张表（行 地区，列 产品，值 金额 求和和计数「笔数」，筛选 日期）。
+fn made() -> Vec<u8> {
+    let (out, _) = written(
+        &samples::ledger_xlsx(),
+        json!({"add_pivots": [{"source": "流水!A1:E13", "name": "台账", "rows": ["地区"], "columns": ["产品"],
+            "values": [{"field": "金额"}, {"field": "金额", "function": "count", "name": "笔数"}],
+            "filters": [{"field": "日期"}], "new_sheet": "台账"}]}),
+    );
+    out
+}
+
+fn info(bytes: &[u8], name: &str) -> engine_excel::PivotInfo {
+    book(bytes)
+        .pivots()
+        .into_iter()
+        .find(|p| p.name == name)
+        .unwrap()
+}
+
+/// 透视表「name」的定义、缓存的全文。
+fn parts_of(bytes: &[u8], name: &str) -> (String, String) {
+    let pt = names(bytes)
+        .into_iter()
+        .filter(|n| n.starts_with("xl/pivotTables/pivotTable"))
+        .find(|n| {
+            part(bytes, n)
+                .unwrap()
+                .contains(&format!(" name=\"{name}\""))
+        })
+        .unwrap();
+    let rels = part(
+        bytes,
+        &pt.replace("pivotTables/", "pivotTables/_rels/")
+            .replace(".xml", ".xml.rels"),
+    )
+    .unwrap();
+    let cache = rels
+        .split("pivotCache/")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    (
+        part(bytes, &pt).unwrap(),
+        part(bytes, &format!("xl/pivotCache/{cache}")).unwrap(),
+    )
+}
+
+fn edit(pivot: &str, v: Value) -> Value {
+    let mut e = v;
+    e["pivot"] = json!(pivot);
+    json!({ "edit_pivots": [e] })
+}
+
+const PT: &str = "xl/pivotTables/pivotTable1.xml";
+const CACHE: &str = "xl/pivotCache/pivotCacheDefinition1.xml";
+
+#[test]
+fn editing_moves_fields_and_keeps_the_rest() {
+    // 产品的一项设了手动格式、地区的一项藏着，样式是用户挑的
+    let source = swapped(
+        &samples::pivot_xlsx(),
+        PT,
+        "</dataFields>",
+        "</dataFields><formats count=\"2\"><format dxfId=\"0\"><pivotArea field=\"0\" type=\"button\" dataOnly=\"0\" labelOnly=\"1\" outline=\"0\" axis=\"axisRow\" fieldPosition=\"0\"/></format><format dxfId=\"0\"><pivotArea collapsedLevelsAreSubtotals=\"1\"><references count=\"1\"><reference field=\"0\" count=\"1\"><x v=\"1\"/></reference></references></pivotArea></format></formats><pivotTableStyleInfo name=\"PivotStyleDark3\" showRowHeaders=\"1\"/><extLst><ext uri=\"{x}\"><y:z xmlns:y=\"urn:y\" a=\"1\"/></ext></extLst>",
+    );
+    let ask = edit(
+        "数据透视表1",
+        json!({"to": "按产品", "rows": ["地区", "产品"], "values": [{"field": "金额", "function": "count"}, {"field": "金额", "percent_of": "total", "name": "占比"}], "grand_totals": "bottom", "sort": [{"field": "地区", "by": "占比", "descending": true}]}),
+    );
+    let (out, result) = written(&source, ask.clone());
+    let p = info(&out, "按产品");
+    assert_eq!((p.rows.join(","), p.columns.len()), ("地区,产品".into(), 0));
+    assert_eq!(p.values, ["计数项:金额", "占比"]);
+    assert_eq!(p.value_fields[1].percent_of.as_deref(), Some("total"));
+    assert_eq!(p.grand_totals, Some("bottom"));
+    assert_eq!(p.sort[0].by.as_deref(), Some("占比"));
+    assert!(p.refresh_on_open);
+    assert_eq!(p.area.to_string(), "A3");
+    let pt = part(&out, PT).unwrap();
+    for kept in [
+        "name=\"PivotStyleDark3\"",
+        "<y:z xmlns:y=\"urn:y\" a=\"1\"/>",
+        "rowHeaderCaption=\"行标签\"",
+        "<formats count=\"2\">",
+    ] {
+        assert!(pt.contains(kept), "{kept}: {pt}");
+    }
+    assert!(!pt.contains("rowItems") && !pt.contains("colItems"), "{pt}");
+    assert!(
+        pt.contains("<colFields count=\"1\"><field x=\"-2\"/></colFields>"),
+        "{pt}"
+    );
+    // 上次刷新的格子清掉了，别的部件一个字节不动
+    let b = book(&out);
+    assert!(
+        b.sheet("透视")
+            .unwrap()
+            .rows
+            .iter()
+            .all(|r| r.cells.iter().all(|c| c.is_blank()))
+    );
+    for n in [
+        "xl/worksheets/sheet1.xml",
+        "xl/worksheets/sheet3.xml",
+        "xl/styles.xml",
+    ] {
+        assert_eq!(part(&source, n), part(&out, n), "{n}");
+    }
+    let records = part(&out, "xl/pivotCache/pivotCacheRecords1.xml").unwrap();
+    assert!(records.contains("count=\"0\"/>"), "{records}");
+    let line = &result.preview[0];
+    assert!(
+        line.contains("行 地区 → 地区 › 产品")
+            && line.contains("总计 行列都有 → 只有最下面的总计行"),
+        "{line}"
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("要 Excel 打开时刷新才有数"))
+    );
+
+    // 去掉的字段：设在它上面的格式跟着去掉
+    let (out, result) = written(
+        &source,
+        edit("数据透视表1", json!({"rows": ["产品"], "columns": []})),
+    );
+    let pt = part(&out, PT).unwrap();
+    assert!(!pt.contains("<formats"), "{pt}");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("有 2 处手动格式")),
+        "{:?}",
+        result.warnings
+    );
+
+    // 核对查得出写坏的
+    let open = Open::new("表.xlsx");
+    let good = written(&source, ask.clone()).0;
+    verify::table(&source, &good, &request(ask.clone()), &open).unwrap();
+    for (name, from, to) in [
+        (PT, "PivotStyleDark3", "PivotStyleDark4"),
+        (
+            PT,
+            "showDataAs=\"percentOfTotal\"",
+            "showDataAs=\"percentOfRow\"",
+        ),
+        (PT, "<formats count=\"2\">", "<formats count=\"3\">"),
+        (PT, "rowGrandTotals=\"0\"", "colGrandTotals=\"0\""),
+        (PT, "sortType=\"descending\"", "sortType=\"ascending\""),
+        (
+            PT,
+            "<field x=\"0\"/><field x=\"1\"/>",
+            "<field x=\"1\"/><field x=\"0\"/>",
+        ),
+        (PT, "ref=\"A3\"", "ref=\"A4\""),
+        (PT, "<item x=\"1\"/>", "<item x=\"0\"/>"),
+        (PT, "rowHeaderCaption=\"行标签\"", "rowHeaderCaption=\"行\""),
+        (PT, "a=\"1\"", "a=\"2\""),
+        (CACHE, "refreshOnLoad=\"1\"", "refreshOnLoad=\"0\""),
+        (CACHE, "name=\"销售\"", "name=\"别的\""),
+        (CACHE, "<s v=\"华北\"/>", "<s v=\"华南\"/>"),
+        (
+            "xl/pivotCache/pivotCacheRecords1.xml",
+            "count=\"0\"",
+            "count=\"3\"",
+        ),
+    ] {
+        let bad = swapped(&good, name, from, to);
+        assert!(
+            verify::table(&source, &bad, &request(ask.clone()), &open).is_err(),
+            "{from} → {to}"
+        );
+    }
+}
+
+#[test]
+fn editing_only_the_name_or_the_number_format() {
+    let source = samples::pivot_xlsx();
+    let (out, result) = written(&source, edit("数据透视表1", json!({"to": "地区汇总"})));
+    assert_eq!(result.preview, ["透视表「数据透视表1」改名为「地区汇总」"]);
+    let changed: Vec<String> = names(&source)
+        .into_iter()
+        .filter(|n| part(&source, n) != part(&out, n))
+        .collect();
+    assert_eq!(changed, [PT]);
+    // 只写 field：沿用原来的值字段；两张并排的也能改（形状不变）
+    let (out, _) = written(
+        &samples::ledger_xlsx(),
+        edit(
+            "按地区",
+            json!({"values": [{"field": "金额", "number_format": "#,##0.00"}]}),
+        ),
+    );
+    let (pt, _) = parts_of(&out, "按地区");
+    assert!(
+        pt.contains("name=\"求和项:金额\"") && pt.contains("numFmtId=\"4\""),
+        "{pt}"
+    );
+    let why = refused(
+        &samples::ledger_xlsx(),
+        edit("按地区", json!({"rows": ["产品"]})),
+    );
+    assert!(why.contains("往右、往下还有别的内容"), "{why}");
+}
+
+#[test]
+fn editing_the_filters_moves_the_body() {
+    let source = made();
+    // 已有一个筛选（日期），改成两个：上面没地方，主体往下推
+    let (out, _) = written(
+        &source,
+        edit(
+            "台账",
+            json!({"columns": [], "filters": [{"field": "日期"}, {"field": "产品", "value": "苹果"}]}),
+        ),
+    );
+    let p = info(&out, "台账");
+    assert_eq!(p.filters, ["日期", "产品"]);
+    let (pt, cache) = parts_of(&out, "台账");
+    assert!(pt.contains("rowPageCount=\"2\""), "{pt}");
+    assert!(pt.contains("item=\""), "{pt}");
+    assert!(cache.contains("<s v=\"苹果\"/>"), "{cache}");
+    // 改回全部；原来选的不写 value 就留着
+    let (kept, _) = written(&out, edit("台账", json!({"filters": [{"field": "产品"}]})));
+    assert!(parts_of(&kept, "台账").0.contains("item=\""));
+    let (all, _) = written(
+        &out,
+        edit("台账", json!({"filters": [{"field": "产品", "value": ""}]})),
+    );
+    assert!(!parts_of(&all, "台账").0.contains(" item=\""));
+    // 筛选全去掉
+    let (none, _) = written(&out, edit("台账", json!({"filters": []})));
+    assert!(info(&none, "台账").filters.is_empty());
+}
+
+#[test]
+fn editing_the_source_maps_fields_by_name() {
+    // 换成「订单」：金额、数量还在（位置变了），地区没有了
+    let source = made();
+    let why = refused(&source, edit("台账", json!({"source": "订单"})));
+    assert!(why.contains("字段「地区」不在数据源里了"), "{why}");
+    let (out, _) = written(
+        &source,
+        edit(
+            "台账",
+            json!({"source": "订单", "rows": ["客户"], "columns": [], "filters": []}),
+        ),
+    );
+    let p = info(&out, "台账");
+    assert_eq!(p.source.name.as_deref(), Some("订单"));
+    assert_eq!(p.rows, ["客户"]);
+    assert_eq!(p.value_fields[0].field, "金额");
+    let (pt, cache) = parts_of(&out, "台账");
+    assert!(
+        pt.contains("<pivotFields count=\"6\">") && cache.contains("<cacheFields count=\"6\">")
+    );
+}
+
+#[test]
+fn a_shared_cache_is_split() {
+    // 两张透视表共用一份缓存
+    let mut source = samples::ledger_xlsx();
+    source = swapped(
+        &source,
+        "xl/pivotTables/_rels/pivotTable2.xml.rels",
+        "pivotCacheDefinition2",
+        "pivotCacheDefinition1",
+    );
+    source = swapped(
+        &source,
+        "xl/pivotTables/pivotTable2.xml",
+        "cacheId=\"2\"",
+        "cacheId=\"1\"",
+    );
+    source = swapped(
+        &source,
+        "xl/workbook.xml",
+        "<pivotCache cacheId=\"2\" r:id=\"rId100\"/>",
+        "",
+    );
+    let rels = part(&source, "xl/_rels/workbook.xml.rels").unwrap();
+    let at = rels.find("<Relationship Id=\"rId100\"").unwrap();
+    let end = at + rels[at..].find("/>").unwrap() + 2;
+    source = swapped(&source, "xl/_rels/workbook.xml.rels", &rels[at..end], "");
+    let source = without_parts(
+        &source,
+        &[
+            "xl/pivotCache/pivotCacheDefinition2.xml",
+            "xl/pivotCache/_rels/pivotCacheDefinition2.xml.rels",
+            "xl/pivotCache/pivotCacheRecords2.xml",
+        ],
+    );
+    let ask = edit("按地区", json!({"values": [{"field": "数量"}]}));
+    let (out, result) = written(&source, ask);
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("和「按产品」共用一份数据缓存")),
+        "{:?}",
+        result.warnings
+    );
+    for n in [
+        "xl/pivotTables/pivotTable2.xml",
+        CACHE,
+        "xl/pivotCache/pivotCacheRecords1.xml",
+    ] {
+        assert_eq!(part(&source, n), part(&out, n), "{n}");
+    }
+    assert!(!info(&out, "按产品").refresh_on_open && info(&out, "按地区").refresh_on_open);
+    // 两张一起改：第一张另写，第二张就地
+    let (both, _) = written(
+        &source,
+        json!({"edit_pivots": [
+        {"pivot": "按地区", "values": [{"field": "数量"}]},
+        {"pivot": "按产品", "values": [{"field": "数量", "function": "max"}]}]}),
+    );
+    assert_eq!(
+        names(&both)
+            .iter()
+            .filter(|n| n.contains("pivotCacheDefinition") && !n.contains("_rels"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn edits_that_cannot_be_kept_right_are_refused() {
+    let source = samples::pivot_xlsx();
+    let cases = [
+        (json!({"rows": ["没有"]}), "数据源里没有字段「没有」"),
+        (json!({"rows": [], "values": []}), "至少留一样"),
+        (json!({"filters": [{"field": "地区"}]}), "现在还在 rows 里"),
+        (json!({"rows": ["地区"], "columns": ["地区"]}), "只能放一处"),
+        (json!({"grand_totals": "左边"}), "只认 both"),
+        (json!({"sort": [{"field": "产品"}]}), "要在行或列上"),
+        (
+            json!({"values": [{"field": "金额", "name": "金额"}]}),
+            "和字段「金额」同名",
+        ),
+        (json!({}), "没说改什么"),
+    ];
+    for (ask, want) in cases {
+        let why = refused(&source, edit("数据透视表1", ask));
+        assert!(why.contains(want), "{want}: {why}");
+    }
+    let olap = swapped(
+        &source,
+        CACHE,
+        "<cacheSource type=\"worksheet\">",
+        "<cacheSource type=\"external\" connectionId=\"1\">",
+    );
+    assert!(refused(&olap, edit("数据透视表1", json!({"rows": ["产品"]}))).contains("来自外部"));
+    let items = swapped(
+        &source,
+        CACHE,
+        "</cacheFields>",
+        "</cacheFields><calculatedItems count=\"1\"/>",
+    );
+    assert!(refused(&items, edit("数据透视表1", json!({"rows": ["产品"]}))).contains("有计算项"));
+    let twice = json!({"edit_pivots": [{"pivot": "数据透视表1", "to": "甲"}, {"pivot": "数据透视表1", "to": "乙"}]});
+    assert!(refused(&source, twice).contains("出现了两次"));
+}
+
+#[test]
+fn new_pivots_take_totals_sorting_and_percentages() {
+    let (out, result) = written(
+        &samples::ledger_xlsx(),
+        json!({"add_pivots": [{"source": "流水!A1:E13", "name": "占比表", "rows": ["地区"], "columns": ["产品"],
+            "values": [{"field": "金额", "percent_of": "row"}], "grand_totals": "right",
+            "sort": [{"field": "地区", "by": "金额", "descending": true}, {"field": "产品"}]}]}),
+    );
+    let p = info(&out, "占比表");
+    assert_eq!(p.grand_totals, Some("right"));
+    assert_eq!(p.sort.len(), 2);
+    assert_eq!(p.value_fields[0].percent_of.as_deref(), Some("row"));
+    let (pt, _) = parts_of(&out, "占比表");
+    assert!(
+        pt.contains("showDataAs=\"percentOfRow\"") && pt.contains("numFmtId=\"10\""),
+        "{pt}"
+    );
+    assert!(
+        result.preview[0]
+            .contains("总计只有右边的总计列；排序 地区 按 求和项:金额 从大到小、产品 从小到大"),
+        "{:?}",
+        result.preview
+    );
+    let open = Open::new("表.xlsx");
+    // 请求里没有的总计开关、排序、占比，核对不认
+    let asked = json!({"add_pivots": [{"source": "流水!A1:E13", "name": "占比表", "rows": ["地区"], "columns": ["产品"], "values": [{"field": "金额"}]}]});
+    assert!(verify::table(&samples::ledger_xlsx(), &out, &request(asked), &open).is_err());
+}
+
+/// Excel 存的透视表扩展里还有一个本地名一样的 `x14:pivotTableDefinition`（缓存也是）：名字、打开时刷新只看根元素。
+/// 真实文件里找出的：原来名字丢了，概况不列、改和删说没有、增删行列也不当它在。
+#[test]
+fn pivots_saved_by_excel_keep_their_name() {
+    let ext = |tag: &str| {
+        format!(
+            "<extLst><ext uri=\"{{X}}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:{tag} hideValuesRow=\"1\"/></ext></extLst></{tag}>"
+        )
+    };
+    let source = samples::pivot_xlsx();
+    let source = swapped(
+        &source,
+        PT,
+        "</pivotTableDefinition>",
+        &ext("pivotTableDefinition"),
+    );
+    let refresh = part(&source, CACHE)
+        .unwrap()
+        .contains("refreshOnLoad=\"1\"");
+    let source = swapped(
+        &source,
+        CACHE,
+        "</pivotCacheDefinition>",
+        &ext("pivotCacheDefinition"),
+    );
+    let p = info(&source, "数据透视表1");
+    assert_eq!(p.refresh_on_open, refresh);
+    let (out, _) = written(
+        &source,
+        json!({"edit_pivots": [{"pivot": "数据透视表1", "rows": ["产品"]}]}),
+    );
+    let p = info(&out, "数据透视表1");
+    assert_eq!(p.rows, ["产品"]);
+    assert!(p.refresh_on_open);
+    // 上面加一行：跟着挪
+    let edit = engine_excel::edit::Edit {
+        add_rows: vec![engine_excel::edit::AddRows {
+            sheet: "透视".into(),
+            after: 1,
+            rows: vec![vec!["x".into()]],
+        }],
+        ..Default::default()
+    };
+    let moved = engine_excel::edit::edit(&source, &Open::new("表.xlsx"), &edit).unwrap();
+    assert!(moved.rejected.is_empty(), "{:?}", moved.rejected);
+    assert_eq!(
+        info(&moved.bytes.unwrap(), "数据透视表1").area.to_string(),
+        "A4:B7"
+    );
 }

@@ -1316,6 +1316,44 @@ fn real_writes() {
                 json!({ "delete_pivots": [{ "sheet": p.sheet, "pivot": p.name }] }),
             ));
         }
+        // 改透视表：每张各改一遍（改名、换算法加占比、去掉一个行字段、行列对调、加总计排序）
+        for p in sheets.iter().flat_map(|x| &x.pivots).take(12) {
+            let edit = |mut v: J| {
+                v["pivot"] = json!(p.name);
+                v["sheet"] = json!(p.sheet);
+                json!({ "edit_pivots": [v] })
+            };
+            let values: Vec<J> = p
+                .value_fields
+                .iter()
+                .map(|v| json!({ "field": v.field, "name": v.name }))
+                .collect();
+            out.push((
+                "table",
+                "透视表改名".into(),
+                edit(json!({ "to": format!("{}_核对", p.name) })),
+            ));
+            if let Some(v) = p.value_fields.first() {
+                out.push(("table", "透视表换算法".into(), edit(json!({ "values": [{ "field": v.field, "function": "max", "percent_of": "total" }] }))));
+                out.push(("table", "透视表加值字段".into(), edit(json!({ "values": values.iter().cloned().chain([json!({ "field": v.field, "function": "count", "name": "核对笔数" })]).collect::<Vec<_>>() }))));
+            }
+            out.push((
+                "table",
+                "透视表去行字段".into(),
+                edit(json!({ "rows": p.rows.iter().skip(1).collect::<Vec<_>>() })),
+            ));
+            out.push((
+                "table",
+                "透视表行列对调".into(),
+                edit(json!({ "rows": p.columns, "columns": p.rows })),
+            ));
+            out.push(("table", "透视表总计排序".into(), edit(json!({ "grand_totals": "none", "sort": p.rows.iter().take(1).map(|r| json!({ "field": r, "descending": true })).collect::<Vec<_>>() }))));
+            out.push((
+                "table",
+                "透视表筛选去掉".into(),
+                edit(json!({ "filters": [] })),
+            ));
+        }
         // 有透视表数据源的表加删行（透视表跟着挪）
         if let Some(src) = sheets.iter().find(|x| !x.pivot_sources.is_empty()) {
             let r = src.header_row.unwrap_or(1) + 1;
