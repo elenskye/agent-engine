@@ -341,7 +341,11 @@ pub fn apply_cancellable(
         } else {
             (Place::default(), 0)
         };
-        match st.spot(&at, para)? {
+        let mut spot = st.spot(&at, para)?;
+        if o.caption.is_some() {
+            spot = spot.and_then(focus::Spot::check_caption);
+        }
+        match spot {
             Ok(s) => spots.push((k, s)),
             Err((kind, why)) => lost.push(refused(k, o.op.unwrap_or(OpKind::Insert), kind, why)),
         }

@@ -776,12 +776,9 @@ pub(crate) fn edits(list: &[crate::edit::Edit]) -> Resolve<'_> {
 /// 标已解决只是那一条；删批注连回复和批在的段
 pub(crate) fn comments(list: &[crate::comments::CommentOp]) -> Resolve<'_> {
     use crate::comments::OpKind;
-    each(list, |o, doc, r| {
+    each(list, |o, _, r| {
         let places = match o.op {
-            OpKind::Add => {
-                let g = group(doc, r, &place_of!(o), o.para.unwrap_or(0));
-                added(&g, o.para, o.text.as_deref())
-            }
+            OpKind::Add => added("body", o.para, o.text.as_deref()),
             OpKind::Reply => o
                 .comment
                 .map(|n| reply(r, n, o.text.as_deref().unwrap_or_default()))

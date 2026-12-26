@@ -445,7 +445,11 @@ pub(super) fn apply(doc: &Document, ops: &[RefOp], cancel: &Cancel) -> Result<Op
     let st = Stories::of(doc, &texts)?;
     let mut spots = Vec::new();
     for o in ops {
-        spots.push(spot_of(&st, o)?);
+        let mut spot = spot_of(&st, o)?;
+        if o.op == Some(OpKind::Caption) {
+            spot = spot.and_then(Spot::check_caption);
+        }
+        spots.push(spot);
     }
     let mut lost: BTreeMap<usize, Reject> = BTreeMap::new();
     let mut goals = Vec::new();
@@ -682,14 +686,6 @@ fn attempt(
         }
     }
     done.parts.sort();
-    if done.changed.iter().any(|c| {
-        c.what == OpKind::Caption.name()
-            && spots[c.op]
-                .as_ref()
-                .is_ok_and(|s| matches!(s.story, Story::Part(_)))
-    }) {
-        done.warnings.push("页眉页脚里的题注编号要 Word 来数：用 word_update 借 Word 更新（没装 Word 时在 Word 里点进页眉按 F9）".into());
-    }
     let new = Document::open(&done.bytes)?;
     prove(&new, spots, &mine, &mut done.changed).map_err(Error::VerifyFailed)?;
     Ok(done)

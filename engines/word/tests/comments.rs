@@ -604,6 +604,7 @@ fn refusals_say_why() {
         [
             (0, "para_mismatch"),
             (1, "para_mismatch"),
+            (3, "not_editable"),
             (4, "not_editable"),
             (5, "not_editable"),
             (6, "bad_range"),
@@ -614,8 +615,8 @@ fn refusals_say_why() {
         out.rejected
     );
     assert!(out.rejected[1].why.contains("没有这几个字"));
-    // 文本框里的段也能批
-    assert_eq!(out.changed.len(), 3);
+    assert!(out.rejected[2].why.contains("文本框"));
+    assert_eq!(out.changed.len(), 2);
     // 全不行报第一处的种类（工具那边）；冲突的整次不做
     let err = comments::apply(
         &doc,

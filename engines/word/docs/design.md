@@ -96,7 +96,7 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 - **一次调用的几处都按改之前的文档定位**；同一对象上互相打架的整次 `bad_range`。
 - **批量**：除批注（整批原子，§12.3）外，一处不行别的照做（`changed`、`rejected`），全不行报第一处的错误种类；段号变了给 `shifts`。
 - **新 id** 不和已有的重；新部件补关系和内容类型；没人引用的媒体部件删掉。
-- **正文以外**：按段操作的 `word_comment`、`word_table`、`word_image`、`word_ref` 用和 `word_edit` 一样的 `in`、`note` / `id`、`section`、`kind`（`place`）；已有的表格、图片、超链接一直往后数（正文、脚注、尾注、页眉页脚，同一部件只数一次），旧编号不变。段号的变化正文写 `shifts`，别处写 `container_shifts`。
+- **正文以外**：按段操作的 `word_table`、`word_image`、`word_ref` 用和 `word_edit` 一样的 `in`、`note` / `id`、`section`、`kind`（`place`）；已有的表格、图片、超链接一直往后数（正文、脚注、尾注、页眉页脚，同一部件只数一次），旧编号不变。段号的变化正文写 `shifts`，别处写 `container_shifts`。
 
 #### 几个容器一起改（`focus`）
 
@@ -106,7 +106,8 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 - **文本框**：段号照所在容器的写；兼容副本跟着正本换成同样的内容，两份本来就对不上的不改（`not_editable`）。
 - **能用的宽**：节的版心、格子、图形的宽减内边距；图形不换行、竖排、在组合里的认不出，要求写明宽。
 - **跨容器的引用**（`refs::spread`）：先在目标那边包书签，再在来源那边插域或链接；引用没做成的，为它包的书签拿掉。「上方 / 下方」、页码、页眉页脚里的 `SEQ` 引擎不算，提醒用 `word_update`。
-- **页眉页脚不收新批注、回复**（Word 不收）；那里已有的照样能标已解决、删。
+- **加批注、回复只在正文（含表格）**，其他地方 Word 另存会丢；已有批注仍可读、改状态、删。
+- **新题注只在正文和正文文本框**。脚注、尾注、页眉页脚里的 `SEQ` 在 Word 更新后报 `Error! Main Document Only.`，照旧可引用已有题注。
 - `edit`、`notes`、`math` 没走这条路：`word_edit` 本来就按部件改，`word_note`、`word_math_edit` 只在正文。
 
 ### 12.2 公式：`word_math`、`word_math_edit`（`math`）
@@ -121,7 +122,7 @@ App 交 `neutral::Doc`（JSON 写法见 `tools/schemas/neutral-doc.json`），�
 
 - **编号**「批注 N」按正文里引用的先后，正文没引用的接着往后编。
 - **部件**按 `document.xml.rels` 的关系找，关系缺的补上；要哪几个、怎么连见 `src/comments.rs` 开头。
-- **能批的**：正文、文本框、脚注、尾注（批注部件都归正文的关系管）；`quote` 可以切开插入修订、跨过删除修订，匹配只看可见的字；引文、域、内容控件、带格式修订的 run 不从中间切。
+- **能批的**：见 §12.1；`quote` 可以切开插入修订、跨过删除修订，匹配只看可见的字；引文、域、内容控件、带格式修订的 run 不从中间切。
 - **批量整批原子**在工具层：先逐项计划，任一项失败整批不写附件（Rust 直接调 `comments::apply` 仍逐条）。返回形状见 `docs/toolkit.md`「结果」。
 
 ### 12.4 表格：`word_table`（`table_edit`）

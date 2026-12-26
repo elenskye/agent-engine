@@ -1,5 +1,4 @@
-//! 正文以外的地方也能改（`docs/design.md` §12.1「几个容器一起改」）：脚注、尾注、页眉页脚、文本框里的表格、题注、
-//! 批注、引用、图片。样本是 `samples::build_places`。
+//! 正文以外的地方也能改（`docs/design.md` §12.1「几个容器一起改」）：脚注、尾注、页眉页脚、文本框里的表格、引用、图片，题注和批注的位置限制。样本是 `samples::build_places`。
 #![cfg(feature = "samples")]
 
 mod common;
@@ -191,7 +190,7 @@ fn new_tables_go_into_every_place() {
         let out = tables(
             &doc,
             json!([
-                {"op": "create", "in": "footnote", "note": 1, "para": 2, "starts_with": "第一条的", "rows": row, "caption": "脚注的表"},
+                {"op": "create", "in": "footnote", "note": 1, "para": 2, "starts_with": "第一条的", "rows": row},
                 {"op": "create", "in": "endnote", "note": 1, "para": 1, "starts_with": "", "rows": row},
                 {"op": "create", "in": "header", "section": 2, "para": 1, "starts_with": "页眉", "rows": row},
                 {"op": "create", "para": 18, "starts_with": "另一个框", "rows": row},
@@ -202,11 +201,9 @@ fn new_tables_go_into_every_place() {
         let new = Document::open(&out.bytes).unwrap();
         let w = words(&new);
         let has = |label: &str, t: &str| w.iter().any(|(l, x)| l.starts_with(label) && x == t);
-        // 脚注 1 的引用在表 1 前面：它是表 1，正文的顺延
-        assert!(has("脚注 1", "表 1 脚注的表"), "{w:?}");
-        assert!(has("第 5 段", "表 2 正文的表"));
-        assert!(w.iter().any(|(_, t)| t == "表 3 最后的表"));
-        assert!(w.iter().any(|(_, t)| t == "如表 2所示。"));
+        assert!(has("第 5 段", "表 1 正文的表"));
+        assert!(w.iter().any(|(_, t)| t == "表 2 最后的表"));
+        assert!(w.iter().any(|(_, t)| t == "如表 1所示。"));
         // 新表格的编号在新文件里对得上
         let list = engine_word::table_edit::apply(
             &new,
@@ -269,7 +266,7 @@ fn pictures_go_into_every_place() {
             &doc,
             json!([
                 {"op": "insert", "in": "header", "para": 1, "starts_with": "页眉", "src": "wide.png"},
-                {"op": "insert", "in": "footnote", "note": 2, "para": 4, "starts_with": "第二条", "src": "tall-300dpi.png", "caption": "脚注的图"},
+                {"op": "insert", "in": "footnote", "note": 2, "para": 4, "starts_with": "第二条", "src": "tall-300dpi.png"},
                 {"op": "insert", "para": 12, "starts_with": "框里最后", "src": "wide.png", "caption": "框里的图"},
                 {"op": "insert", "para": 20, "starts_with": "有修订", "src": "wide.png"},
                 {"op": "replace", "image": 1, "src": "wide.png"},
@@ -293,9 +290,8 @@ fn pictures_go_into_every_place() {
         }
         let index = |op: usize| out.changed.iter().find(|c| c.op == op).unwrap().index;
         assert_eq!([0, 1, 2, 3, 4].map(index), [4, 3, 1, 2, 5]);
-        // 脚注 2 的引用在文本框前面
-        assert_eq!(out.changed[1].caption.as_deref(), Some("图 1 脚注的图"));
-        assert_eq!(out.changed[2].caption.as_deref(), Some("图 2 框里的图"));
+        assert!(out.changed[1].caption.is_none());
+        assert_eq!(out.changed[2].caption.as_deref(), Some("图 1 框里的图"));
         // 图的关系在自己部件里
         let rels = common::part(
             &out.bytes,
@@ -340,50 +336,38 @@ fn pictures_stay_out_of_paragraphs_about_to_merge() {
 }
 
 #[test]
-fn comments_go_into_notes_and_boxes() {
+fn comments_only_in_body() {
     for (odd, doc) in both() {
         let out = talk(
             &doc,
             json!([
-                {"op": "add", "in": "footnote", "note": 2, "para": 1, "starts_with": "", "quote": "第二条", "text": "批一"},
-                {"op": "add", "in": "endnote", "note": 1, "para": 1, "starts_with": "", "quote": "尾注", "text": "批二"},
-                {"op": "add", "para": 9, "starts_with": "框里", "quote": "第一段", "text": "批三"},
-                {"op": "reply", "comment": 2, "text": "回一"},
-                {"op": "resolve", "comment": 2},
-                {"op": "add", "para": 1, "starts_with": "第一章", "text": "批四"},
-                {"op": "add", "in": "header", "para": 1, "starts_with": "页眉", "text": "不行"}
+                {"op":"add","para":9,"starts_with":"框里","text":"批三"},
+                {"op":"reply","comment":2,"text":"回一"},
+                {"op":"resolve","comment":2},
+                {"op":"add","para":6,"starts_with":"甲","text":"格子"},
+                {"op":"reply","comment":1,"text":"回复正文"}
             ]),
         );
-        assert_eq!(out.rejected.len(), 1, "{:?}", out.rejected);
-        assert_eq!(
-            (out.rejected[0].op, out.rejected[0].kind),
-            (6, "not_editable")
-        );
-        assert_eq!(out.changed.len(), 6);
-        let new = Document::open(&out.bytes).unwrap();
-        assert_eq!(words(&new), words(&doc), "正文一字不差");
-        let r = new.read(&ReadOptions::ALL).unwrap();
-        for c in &out.changed {
-            let Some(n) = c.comment else { continue };
-            let label = format!("批注 {n}");
-            let got = r.comments.iter().find(|p| p.label == label).unwrap();
-            let want = ["批一", "批二", "批三", "回一", "", "批四"][c.op];
-            assert_eq!(got.plain, want, "{}", c.label);
-            assert!(c.label.contains(&label), "{}", c.label);
+        assert_eq!(out.rejected.len(), 2, "{:?}", out.rejected);
+        for (k, r) in out.rejected.iter().enumerate() {
+            assert_eq!((r.op, r.kind), (k, "not_editable"));
+            assert!(r.why.contains("会丢"), "{}", r.why);
         }
-        let old = r.comments.iter().find(|c| c.plain == "脚注的批注").unwrap();
-        assert!(old.resolved);
-        let reply = r.comments.iter().find(|c| c.plain == "回一").unwrap();
-        assert_eq!(
-            Some(format!("批注 {}", reply.reply_to.unwrap())),
-            Some(old.label.clone())
+        assert_eq!(out.changed.len(), 3);
+        let new = Document::open(&out.bytes).unwrap();
+        assert_eq!(words(&new), words(&doc));
+        let r = new.read(&ReadOptions::ALL).unwrap();
+        assert_eq!(r.comments.len(), 4);
+        assert!(r.comments.iter().any(|c| c.plain == "格子"));
+        assert!(
+            r.comments
+                .iter()
+                .any(|c| c.plain == "回复正文" && c.reply_to.is_some())
         );
         assert!(
-            out.changed[0]
-                .label
-                .starts_with("在脚注 2 第 1 段「第二条」上"),
-            "{}",
-            out.changed[0].label
+            r.comments
+                .iter()
+                .any(|c| c.plain == "脚注的批注" && c.resolved)
         );
         // 新部件挂在正文的关系上，脚注的关系没变
         let main_rels = if odd {
@@ -401,34 +385,25 @@ fn comments_go_into_notes_and_boxes() {
             common::part(&out.bytes, foot_rels),
             common::doc_part(&doc, foot_rels)
         );
-        // 删回去：各处又和原来一样
-        let ops: Vec<Value> = r
-            .comments
-            .iter()
-            .filter(|c| c.plain.starts_with('批'))
-            .map(|c| json!({"op": "delete", "comment": c.label[7..].trim().parse::<usize>().unwrap()}))
-            .collect();
-        let back = talk(&new, json!(ops));
-        assert!(back.rejected.is_empty(), "{:?}", back.rejected);
-        assert_eq!(words(&Document::open(&back.bytes).unwrap()), words(&doc));
-        assert!(!common::part(&back.bytes, &part(odd, "word/endnotes.xml")).contains("comment"));
     }
 }
 
 #[test]
 fn one_bad_comment_stops_the_batch() {
     let bytes = build_places(false).write().unwrap();
-    let e = common::call_docx(
-        "word_comment",
-        json!({"file": "a.docx", "ops": [
-            {"op": "add", "in": "footnote", "note": 1, "para": 1, "starts_with": "", "text": "好的"},
-            {"op": "add", "in": "footnote", "note": 9, "para": 1, "starts_with": "", "text": "没有"}
-        ]}),
-        &bytes,
-    )
-    .unwrap_err();
-    assert_eq!(e.kind, "bad_range");
-    assert!(e.message.contains("整批未应用"), "{}", e.message);
+    for place in ["footnote", "endnote", "header", "footer"] {
+        let e = common::call_docx(
+            "word_comment",
+            json!({"file": "a.docx", "ops": [
+                {"op":"add","para":1,"starts_with":"第一章","text":"好的"},
+                {"op": "add", "in": place, "note": 1, "para": 1, "starts_with": "", "text": "没有"}
+            ]}),
+            &bytes,
+        )
+        .unwrap_err();
+        assert_eq!(e.kind, "not_editable");
+        assert!(e.message.contains("整批未应用"), "{}", e.message);
+    }
 }
 
 /// 「位置」→ 字
@@ -505,17 +480,15 @@ fn captions_and_links_in_notes_and_boxes() {
         let out = link_up(
             &doc,
             json!([
-                {"op": "add_caption", "table": 4, "title": "注里的表"},
                 {"op": "add_caption", "table": 2, "title": "框里的表"},
-                // 正文引用这一批在脚注里加的题注（排在正文的表 1 前面）
-                {"op": "add_cross_ref", "para": 23, "starts_with": "结尾", "to": {"caption": "表 1", "in": "footnote", "note": 2}},
+                {"op": "add_cross_ref", "para": 23, "starts_with": "结尾", "to": {"caption": "表 2"}},
                 {"op": "add_link", "in": "footnote", "note": 1, "para": 1, "starts_with": "", "quote": "脚注", "url": "https://example.org/a"},
                 {"op": "add_link", "in": "endnote", "note": 1, "para": 1, "starts_with": "", "quote": "尾注", "bookmark": "_Ref500"},
                 {"op": "edit_link", "link": 1, "url": "https://example.org/b"}
             ]),
         );
         assert!(out.rejected.is_empty(), "{:?}", out.rejected);
-        assert_eq!(out.changed[2].shown.as_deref(), Some("表 1"));
+        assert_eq!(out.changed[1].shown.as_deref(), Some("表 2"));
         let new = Document::open(&out.bytes).unwrap();
         let all = words(&new);
         let caps: Vec<&str> = all
@@ -523,18 +496,9 @@ fn captions_and_links_in_notes_and_boxes() {
             .map(|w| w.1.as_str())
             .filter(|w| w.starts_with('表'))
             .collect();
-        // 脚注 2 在正文的表前面引用，文本框里的在后面；副本照正本
-        assert_eq!(
-            caps,
-            [
-                "表 2 正文的表",
-                "表 3 框里的表",
-                "表 3 框里的表",
-                "表 1 注里的表"
-            ]
-        );
-        assert_eq!(at(&new, "第 24 段"), "如表 2所示。");
-        assert_eq!(out.container_shifts.len(), 1);
+        assert_eq!(caps, ["表 1 正文的表", "表 2 框里的表", "表 2 框里的表"]);
+        assert_eq!(at(&new, "第 24 段"), "如表 1所示。");
+        assert!(out.container_shifts.is_empty());
         let foot = common::part(
             &out.bytes,
             if odd {
@@ -560,24 +524,36 @@ fn captions_and_links_in_notes_and_boxes() {
 }
 
 #[test]
-fn a_new_caption_elsewhere_can_be_cited_at_once() {
+fn captions_need_body_or_box() {
     let doc = open(&build_places(false));
-    let out = link_up(
+    let refs = link_up(
         &doc,
         json!([
-            {"op": "add_caption", "image": 1, "title": "校徽"},
-            {"op": "add_cross_ref", "para": 23, "starts_with": "结尾", "to": {"caption": "图 1"}}
+            {"op":"add_caption","image":1,"title":"页眉图"},
+            {"op":"add_caption","table":4,"title":"脚注表"},
+            {"op":"add_caption","table":5,"title":"页眉表"}
         ]),
     );
-    assert!(out.rejected.is_empty(), "{:?}", out.rejected);
-    assert_eq!(out.changed[1].shown.as_deref(), Some("图 1"));
-    let new = Document::open(&out.bytes).unwrap();
-    assert!(
-        words(&new)
-            .iter()
-            .any(|w| w.0.contains("页眉") && w.1 == "图 1 校徽")
+    let table = tables(
+        &doc,
+        json!([{"op":"create","in":"endnote","note":1,"para":1,"starts_with":"","rows":[["甲","乙"]],"caption":"尾注表"}]),
     );
-    assert_eq!(at(&new, "第 23 段"), "结尾的一段。图 1");
+    let image = pictures(
+        &doc,
+        json!([{"op":"insert","in":"footer","para":1,"starts_with":"页脚","src":"wide.png","caption":"页脚图"}]),
+    );
+    assert_eq!(refs.rejected.len(), 3);
+    assert_eq!(table.rejected.len(), 1);
+    assert_eq!(image.rejected.len(), 1);
+    for r in refs
+        .rejected
+        .iter()
+        .chain(&table.rejected)
+        .chain(&image.rejected)
+    {
+        assert_eq!(r.kind, "not_editable");
+        assert!(r.why.contains("word_edit"));
+    }
 }
 
 #[test]
@@ -749,18 +725,13 @@ fn items_belong_to_the_op_in_that_container() {
     let out = tool(
         "word_comment",
         json!({"author": "甲", "ops": [
-            {"op": "add", "in": "footnote", "note": 2, "para": 1, "starts_with": "", "quote": "第二条", "text": "注二"},
             {"op": "add", "para": 1, "starts_with": "第一章", "text": "正文"},
             {"op": "delete", "comment": 2}
         ]}),
         &doc,
     );
     let got = items(&out);
-    for (label, op, k) in [
-        ("脚注 2 第 1 段", "add", 0),
-        ("第 1 段", "add", 1),
-        ("脚注 1 第 1 段", "delete", 2),
-    ] {
+    for (label, op, k) in [("第 1 段", "add", 0), ("脚注 1 第 1 段", "delete", 1)] {
         assert!(
             got.iter().any(|g| g.0 == op && g.1 == k && g.3 == label),
             "没有{label}：{got:?}"

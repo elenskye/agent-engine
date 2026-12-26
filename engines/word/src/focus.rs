@@ -112,6 +112,20 @@ impl Spot {
     pub(crate) fn is_main(&self) -> bool {
         self.story == Story::Main && self.boxed.is_none()
     }
+
+    /// 分组前查原容器，放进临时正文以后就分不出来了。
+    pub(crate) fn check_caption(self) -> std::result::Result<Self, Reject> {
+        if self.story != Story::Main {
+            return Err((
+                "not_editable",
+                format!(
+                    "{}里 Word 更新题注编号（SEQ 域）会报错。请用 word_edit 写普通文字，或把图表移到正文再加题注",
+                    self.label
+                ),
+            ));
+        }
+        Ok(self)
+    }
 }
 
 /// 一段在哪

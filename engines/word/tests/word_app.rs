@@ -19,6 +19,7 @@ use engine_word::edit::{self, Edit, In};
 use engine_word::read::{HeaderKind, Parts, ReadOptions, View};
 use engine_word::samples;
 
+mod common;
 mod convert;
 mod format_cases;
 mod math_cases;
@@ -3039,22 +3040,21 @@ fn place_files() -> Vec<(&'static str, Vec<u8>, usize)> {
     use serde_json::{from_value, json};
     let doc = Document::open(&samples::build_places(false).write().unwrap()).unwrap();
     let ops: Vec<CommentOp> = from_value(json!([
-        {"op": "add", "in": "footnote", "note": 2, "para": 1, "starts_with": "", "quote": "第二条", "text": "批在脚注里"},
-        {"op": "add", "in": "endnote", "note": 1, "para": 1, "starts_with": "", "quote": "尾注", "text": "批在尾注里"},
-        {"op": "add", "para": 9, "starts_with": "框里", "text": "批在文本框里"},
-        {"op": "reply", "comment": 2, "text": "回复脚注里的"}
+        {"op":"delete","comment":2},
+        {"op":"add","para":2,"starts_with":"甲段","text":"核对脚注"},
+        {"op":"add","para":6,"starts_with":"甲","text":"核对单元格"}
     ]))
     .unwrap();
     let talk = comments::apply(&doc, &ops, &Stamp::now("甲")).unwrap();
     assert!(talk.rejected.is_empty(), "{:?}", talk.rejected);
 
+    let doc = Document::open(&talk.bytes).unwrap();
     let ops: Vec<RefOp> = from_value(json!([
         {"op": "add_cross_ref", "in": "header", "para": 1, "starts_with": "页眉", "to": {"caption": "表 1"}},
         {"op": "add_cross_ref", "in": "footnote", "note": 1, "para": 2, "starts_with": "第一条的", "to": {"caption": "表 1"}},
         {"op": "add_cross_ref", "para": 9, "starts_with": "框里", "to": {"note": 2}},
-        {"op": "add_caption", "table": 4, "title": "注里的表"},
-        {"op": "add_caption", "table": 2, "title": "框里的表"},
-        {"op": "add_caption", "image": 1, "title": "页眉里的图"},
+        {"op":"add_caption","table":2,"title":"框里的表"},
+        {"op":"add_cross_ref","para":23,"starts_with":"结尾","to":{"caption":"表 2"}},
         {"op": "add_link", "in": "endnote", "note": 1, "para": 1, "starts_with": "", "quote": "尾注", "url": "https://example.org/"}
     ]))
     .unwrap();
@@ -3093,15 +3093,15 @@ fn place_files() -> Vec<(&'static str, Vec<u8>, usize)> {
     let drawn = images::apply(&doc, &ops, &media).unwrap();
     assert!(drawn.rejected.is_empty(), "{:?}", drawn.rejected);
     vec![
-        ("places-comments", talk.bytes, 6),
-        ("places-refs", cited.bytes, 2),
-        ("places-tables", tabled.bytes, 2),
-        ("places-images", drawn.bytes, 2),
+        ("places-comments", talk.bytes, 3),
+        ("places-refs", cited.bytes, 3),
+        ("places-tables", tabled.bytes, 3),
+        ("places-images", drawn.bytes, 3),
     ]
 }
 
-/// 借本机 Word 打开正文以外各处改过的文件：不弹修复，批注一条不少（脚注、尾注、文本框里的批注 Word 认不认），
-/// 导出的 PDF 在 `local/tmp/word/word-check/places/`。手动看：每一处的表、图、批注、「表 1」都在该在的地方，页眉两节都有
+/// 借本机 Word 打开正文以外各处改过的文件：不弹修复，核对正文批注数和另存后的对象、域结果，
+/// 导出的 PDF 在 `local/tmp/word/word-check/places/`。手动看：正文批注、各处的表和图、「表 1」和「表 2」都在该在的地方，页眉两节都有
 ///
 ///   cargo test -p engine-word --features samples --test word_app word_opens_edits_outside_the_body -- --ignored --nocapture
 #[test]
@@ -3138,6 +3138,10 @@ end run"#;
         let said = count(bytes).and_then(|n| {
             let pdf = through_office_slot(bytes)?;
             std::fs::write(keep.join(format!("{name}.pdf")), pdf).map_err(|e| e.to_string())?;
+            let saved = word_resaves(bytes)?;
+            std::fs::write(keep.join(format!("{name}-saved.docx")), &saved)
+                .map_err(|e| e.to_string())?;
+            check_places(name, &saved, *want);
             Ok(n)
         });
         match said {
@@ -3159,10 +3163,54 @@ end run"#;
 #[test]
 fn the_place_files_for_word_build() {
     for (name, bytes, want) in &place_files() {
-        let r = Document::open(bytes)
-            .unwrap()
-            .read(&ReadOptions::ALL)
-            .unwrap();
-        assert_eq!(r.counts.comments, *want, "{name}");
+        check_places(name, bytes, *want);
+    }
+}
+
+fn check_places(name: &str, bytes: &[u8], want: usize) {
+    let doc = Document::open(bytes).unwrap();
+    let read = doc.read(&ReadOptions::ALL).unwrap();
+    assert_eq!(read.counts.comments, want, "{name}");
+    assert!(read.comments.iter().all(|p| p.plain != "脚注的批注"));
+    for p in read.paras.iter().chain(&read.notes).chain(&read.headers) {
+        assert!(
+            !p.plain.contains("Error!") && !p.plain.contains("错误!"),
+            "{name} {}：{}",
+            p.label,
+            p.plain
+        );
+    }
+    let data = common::call_docx("word_outline", serde_json::json!({"file":"a.docx"}), bytes)
+        .unwrap()
+        .data;
+    assert_eq!(
+        data["tables"].as_array().unwrap().len(),
+        if name == "places-tables" { 11 } else { 5 },
+        "{name}"
+    );
+    assert_eq!(
+        data["images"].as_array().unwrap().len(),
+        if name == "places-images" { 6 } else { 1 },
+        "{name}"
+    );
+    let names = engine_word::fields::bookmark_names(&doc).unwrap();
+    assert!(names.iter().any(|n| n == "_Ref500"), "{names:?}");
+    let refs = data["cross_refs"].as_array().unwrap();
+    for field in refs {
+        let target = field["bookmark"].as_str().unwrap();
+        assert!(names.iter().any(|n| n == target), "{target} {names:?}");
+    }
+    assert_eq!(
+        refs.len(),
+        if name == "places-refs" { 5 } else { 1 },
+        "{refs:?}"
+    );
+    if name == "places-refs" {
+        assert!(read.paras.iter().any(|p| p.plain.contains("表 2 框里的表")));
+        assert!(
+            read.paras
+                .iter()
+                .any(|p| p.plain.contains("结尾的一段。表 2"))
+        );
     }
 }

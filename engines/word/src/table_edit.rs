@@ -2480,6 +2480,13 @@ pub fn apply(doc: &Document, ops: &[TableOp], cancel: &Cancel) -> Result<TableAp
     let mut lost = Vec::new();
     for (k, o) in ops.iter().enumerate() {
         let spot = match o {
+            TableOp::Create {
+                para,
+                caption: Some(_),
+                ..
+            } => st
+                .spot(&o.place(), *para)?
+                .and_then(focus::Spot::check_caption),
             TableOp::Create { para, .. } => st.spot(&o.place(), *para)?,
             _ => st.numbered(focus::What::Table, o.table().unwrap_or(0))?,
         };

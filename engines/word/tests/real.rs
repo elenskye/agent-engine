@@ -69,7 +69,7 @@
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_fields -- --ignored --nocapture
 //!
-//! 正文以外（`real_places`）：每份 .docx 的脚注、尾注、页眉页脚、文本框各挑几个，在里面加批注（页眉页脚不加）、
+//! 正文以外（`real_places`）：每份 .docx 的脚注、尾注、页眉页脚、文本框各挑几个，在里面核对新批注被拒绝、
 //! 插表、插图、加书签再从正文引用它；每次都过工具自己的核对，不许报 `verify_failed`、`bad_doc`，正文的字一字不差。只读。
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_places -- --ignored --nocapture
@@ -2994,14 +2994,23 @@ fn real_places() {
             };
             type Tried = engine_word::Result<(Vec<u8>, Vec<engine_word::patch::Refused>)>;
             let mut tried: Vec<(&str, Tried)> = Vec::new();
-            if !matches!(*name, "页眉" | "页脚") {
-                let ops: Vec<CommentOp> =
-                    from_value(op(json!({"op": "add", "text": "看这里"}))).unwrap();
-                tried.push((
-                    "批注",
-                    comments::apply(&doc, &ops, &Stamp::now("甲")).map(|a| (a.bytes, a.rejected)),
-                ));
+            let mut comment = CommentOp::add(
+                place["para"].as_u64().unwrap() as usize,
+                place["starts_with"].as_str().unwrap(),
+                None,
+                "看这里",
+            );
+            if let Some(container) = place.get("in") {
+                comment.place = from_value(container.clone()).unwrap();
             }
+            let talk = comments::apply(&doc, &[comment], &Stamp::now("甲")).unwrap();
+            assert!(
+                talk.bytes.is_empty()
+                    && talk.rejected.len() == 1
+                    && talk.rejected[0].kind == "not_editable",
+                "{name}"
+            );
+            *said.entry(format!("{name}批注：not_editable")).or_default() += 1;
             let ops: Vec<TableOp> = from_value(op(
                 json!({"op": "create", "rows": [["甲", "乙"]], "widths_cm": [1.5, 1.5]}),
             ))

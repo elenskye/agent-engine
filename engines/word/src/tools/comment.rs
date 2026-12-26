@@ -15,7 +15,7 @@ pub(super) fn word_comment(
     _: Option<&Quote>,
 ) -> Result<Output, ToolError> {
     use crate::comments::{self, CommentOp, Stamp};
-    const HINT: &str = "add 写 para、starts_with、text（可加 quote、occurrence；脚注、尾注里的写 in 和 note）；reply 写 comment、text；resolve 写 comment（done: false 重新打开）；delete 写 comment。列批注用 word_read。";
+    const HINT: &str = "add 写 para、starts_with、text（只批正文，可加 quote、occurrence）；reply 写 comment、text；resolve 写 comment（done: false 重新打开）；delete 写 comment。列批注用 word_read。";
     if args["ops"].is_null() {
         return Err(ToolError::new(
             "bad_args",

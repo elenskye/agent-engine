@@ -26,12 +26,12 @@ use serde::{Deserialize, Serialize};
 use crate::document::Document;
 use crate::dom::{is_ns as is_el, qname};
 use crate::edit::In;
-use crate::focus::{self, place_of};
+use crate::focus;
 use crate::outline;
 use crate::package::Package;
 use crate::patch::{self, Analyzed, Batch, Expect, Ids, Refused, Rels, Side, find_nth};
 use crate::place::Place;
-use crate::read::{Container, HeaderKind, Para, Reading};
+use crate::read::{Container, Para, Reading};
 use crate::verify;
 use crate::xml::escape_attr;
 use crate::{Error, NS_W, Result};
@@ -114,17 +114,13 @@ impl OpKind {
 #[serde(deny_unknown_fields)]
 pub struct CommentOp {
     pub op: OpKind,
-    /// add：在哪个容器（`word_edit` 的那几个，页眉页脚里 Word 不收批注）；文本框里的段照所在容器的编号
+    /// 仍解析旧请求的位置，明确拒绝，避免批到同号正文段。
     #[serde(default, rename = "in")]
     pub place: In,
     #[serde(default)]
     pub note: Option<usize>,
     #[serde(default)]
     pub id: Option<i64>,
-    #[serde(default)]
-    pub section: Option<usize>,
-    #[serde(default)]
-    pub kind: Option<HeaderKind>,
     /// add：段落编号
     #[serde(default)]
     pub para: Option<usize>,
@@ -157,8 +153,6 @@ impl CommentOp {
             place: In::Body,
             note: None,
             id: None,
-            section: None,
-            kind: None,
             para: None,
             starts_with: None,
             quote: None,
@@ -812,15 +806,24 @@ fn spot_of(
 ) -> Result<std::result::Result<focus::Spot, focus::Reject>> {
     let main = |st: &focus::Stories| st.spot(&Place::default(), 0);
     if o.op == OpKind::Add {
-        return Ok(st.spot(&place_of!(o), o.para.unwrap_or(0))?.and_then(|s| {
-            if matches!(s.story, focus::Story::Part(_)) {
-                return Err((
-                    "not_editable",
-                    format!("{}里 Word 不收批注，批在正文或脚注上", s.label),
-                ));
-            }
-            Ok(s)
-        }));
+        if !o.place.is_body() || o.note.is_some() || o.id.is_some() {
+            return Ok(Err((
+                "not_editable",
+                "Word 不支持脚注、尾注和页眉页脚里的批注，另存会丢。请批在正文的注号或相关段落上"
+                    .into(),
+            )));
+        }
+        if let Some(i) = o.para.and_then(|p| p.checked_sub(1))
+            && let Some(p) = st.reading.paras.get(i)
+            && (p.copy || p.container == Container::TextBox)
+        {
+            return Ok(Err((
+                "not_editable",
+                "Word 不支持文本框里的批注，另存会丢。请批在正文中放文本框的那一段或相邻段落上"
+                    .into(),
+            )));
+        }
+        return main(st);
     }
     let n = o.comment.unwrap_or(0);
     if o.op == OpKind::Resolve {
@@ -840,16 +843,19 @@ fn spot_of(
     let Some(first) = at.first().cloned() else {
         return main(st);
     };
-    // 几处都有的、正文部件里要删的（框里的正本、副本一起删）照正文走
-    let in_main = first.story == focus::Story::Main;
-    if at.iter().any(|s| *s != first) || (in_main && o.op == OpKind::Delete) {
-        return main(st);
-    }
-    if o.op == OpKind::Reply && matches!(first.story, focus::Story::Part(_)) {
+    if o.op == OpKind::Reply && at.iter().any(|s| !s.is_main()) {
         return Ok(Err((
             "not_editable",
-            format!("批注 {n} 在{}里，那里 Word 不收批注，回复不了", first.label),
+            format!(
+                "批注 {n} 在正文以外，Word 不支持，回复另存会丢。请在正文的注号、文本框所在段或相关段落另加批注"
+            ),
         )));
+    }
+    // 几处都有的、正文部件里要删的（框里的正本、副本一起删）照正文走
+    if at.iter().any(|s| *s != first)
+        || (first.story == focus::Story::Main && o.op == OpKind::Delete)
+    {
+        return main(st);
     }
     Ok(Ok(first))
 }
@@ -1329,7 +1335,7 @@ fn plan(
                 return Err((
                     "not_editable",
                     format!(
-                        "批注 {} 不在正文里（在脚注、页眉这类地方，或正文里没有它的引用），回复不了；请用户在 Word 里回复",
+                        "批注 {} 不在正文里（在脚注、页眉这类地方，或正文里没有它的引用），回复不了；请在正文相关段落另加批注",
                         rk.number
                     ),
                 ));
