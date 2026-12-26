@@ -341,10 +341,10 @@ pub(crate) fn guarded(
                 let _step = crate::steps::step("核对（合计）");
                 // 主命名空间带前缀的部件：核对读改写成默认命名空间的两份（`verify/plain.rs`）
                 let max = open.limits.max_part;
-                crate::verify::prefixes_gone(bytes, output, max)?;
+                crate::verify::prefixes_gone(bytes, output, max, open.cancel)?;
                 let (before, after) = (
-                    crate::verify::plain(bytes, max)?,
-                    crate::verify::plain(output, max)?,
+                    crate::verify::plain(bytes, max, open.cancel)?,
+                    crate::verify::plain(output, max, open.cancel)?,
                 );
                 verify(&before, &after)?;
             }

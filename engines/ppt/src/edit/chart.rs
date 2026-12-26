@@ -553,10 +553,11 @@ fn apply(
         )
         .map_err(|e| stop(e, true))?
     } else if let Some(data) = &data {
-        let mut made = part::set_data(
+        let mut made = part::set_data_with_subtotals(
             old_xml.as_deref().unwrap(),
             book_bytes.as_deref(),
             data,
+            look.subtotals.as_deref(),
             Some(&s.cancel),
         )
         .map_err(|e| stop(e, false))?;

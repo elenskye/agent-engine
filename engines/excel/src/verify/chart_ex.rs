@@ -98,7 +98,24 @@ pub(super) fn tree(xml: &str) -> Option<X> {
             }
         }
     }
-    if stack.is_empty() { root } else { None }
+    let root = root.filter(|_| stack.is_empty())?;
+    // 分类和数值都计入，重复引用同一份数据时每次都要算。
+    let mut left = 200_000usize;
+    for ser in series(&root) {
+        let Some(data) = data_of(&root, ser) else {
+            continue;
+        };
+        for dim in data.all("strDim").chain(data.all("numDim")) {
+            for l in dim.all("lvl") {
+                let n: usize = l.num("ptCount")?;
+                if n > 32_000 {
+                    return None;
+                }
+                left = left.checked_sub(n.max(1))?;
+            }
+        }
+    }
+    Some(root)
 }
 
 impl X {
@@ -335,6 +352,9 @@ fn ordered(x: &X) -> bool {
 /// 一级缓存：几个点、有哪几个；编号要从小到大、不出界。
 fn points(lvl: &X) -> Option<(usize, HashMap<usize, String>)> {
     let count: usize = lvl.num("ptCount")?;
+    if count > 32_000 {
+        return None;
+    }
     let mut out = HashMap::new();
     let mut last: Option<usize> = None;
     for p in lvl.all("pt") {
@@ -672,7 +692,7 @@ impl<'a> From<&'a EditChart> for Asked<'a> {
 }
 
 /// 点名的是第几个：一模一样的、不分大小写的都只认唯一一个，再认 `#几`。
-fn pick(names: &[String], want: &str) -> Result<usize> {
+pub(super) fn pick(names: &[String], want: &str) -> Result<usize> {
     let want = want.trim();
     for same in [
         &(|n: &str| n == want) as &dyn Fn(&str) -> bool,
@@ -1111,14 +1131,17 @@ fn paths(data: &X) -> Option<Vec<String>> {
     let mut levels = c.all("lvl").map(points).collect::<Option<Vec<_>>>()?;
     levels.reverse();
     let n = levels.first()?.0;
+    if levels.iter().any(|l| l.0 != n) {
+        return None;
+    }
     Some(
         (0..n)
             .map(|i| {
                 levels
                     .iter()
-                    .filter_map(|(_, p)| p.get(&i).map(String::as_str))
+                    .map(|(_, p)| p.get(&i).map_or("", String::as_str))
                     .collect::<Vec<_>>()
-                    .join(" / ")
+                    .join("\0")
             })
             .collect(),
     )
@@ -1308,8 +1331,23 @@ fn kept(before: &X, after: &X, asked: &Asked<'_>, renewed: Option<&Renewed>) -> 
         let (mut x, mut y) = (x.clone(), y.clone());
         if let Some(r) = renewed {
             let old = r.paths.clone().or_else(|| paths(dx));
-            if let (Some(old), Some(new)) = (old, paths(dy)) {
-                // 请求重写了小计的，原来的不用跟。
+
+            let new = paths(dy);
+            if old.is_none() || new.is_none() {
+                let pinned = |s: &X| {
+                    s.get("dataPt").is_some()
+                        || s.get("dataLabels").is_some_and(|d| {
+                            d.kids
+                                .iter()
+                                .any(|l| matches!(l.tag.as_str(), "dataLabel" | "dataLabelHidden"))
+                        })
+                };
+                need(
+                    asked.subtotals.is_some() || x.at(&["layoutPr", "subtotals", "idx"]).is_none(),
+                )?;
+                need(!pinned(&x) || dx.get("strDim").is_none() && dy.get("strDim").is_none())?;
+            }
+            if let (Some(old), Some(new)) = (old, new) {
                 if asked.subtotals.is_some() {
                     strip_layout(&mut x, asked);
                     strip_layout(&mut y, asked);
@@ -1382,7 +1420,12 @@ pub(crate) fn created(xml: &str, kind: &str, asked: &Asked<'_>) -> Result<()> {
 }
 
 /// 只换数据（内嵌工作簿的图）：系列按名字对，图的样子、点的设置、小计没有跑掉。
-pub(crate) fn renewed(before: &str, after: &str) -> Result<()> {
+pub(crate) fn renewed(
+    before: &str,
+    after: &str,
+    workbook: Option<&[u8]>,
+    subtotals: Option<&[u32]>,
+) -> Result<()> {
     let a = tree(before).ok_or(Error::VerifyFailed)?;
     let b = tree(after).ok_or(Error::VerifyFailed)?;
     let names = |x: &X| shown(x).iter().map(|s| name_of(s)).collect::<Vec<_>>();
@@ -1390,12 +1433,20 @@ pub(crate) fn renewed(before: &str, after: &str) -> Result<()> {
         Some("box_whisker") => same_names(&names(&a), &names(&b), false),
         _ => vec![Some(0)],
     };
-    kept(
-        &a,
-        &b,
-        &Asked::default(),
-        Some(&Renewed { from, paths: None }),
-    )
+    let paths = match (first_cats(before)?, workbook) {
+        (Some((r, rows, false)), Some(bytes)) => {
+            Some(super::chart_part::old_categories(bytes, &r, rows)?)
+        }
+        _ => None,
+    };
+    let asked = Asked {
+        subtotals,
+        ..Asked::default()
+    };
+    if subtotals.is_some() {
+        granted(&b, &asked, &names(&b))?;
+    }
+    kept(&a, &b, &asked, Some(&Renewed { from, paths }))
 }
 
 /// 名字一样的对上（重名的个数一样时照先后）；两边各剩一个的当改名。
@@ -1587,4 +1638,23 @@ pub(super) fn first_cats(xml: &str) -> Result<Option<(String, bool, bool)>> {
                 d.get("lvl").is_some(),
             ))
         }))
+}
+
+#[test]
+fn oversized_level() {
+    let root = X {
+        attrs: vec![("ptCount".into(), "200001".into())],
+        ..X::default()
+    };
+    assert!(points(&root).is_none());
+}
+
+#[test]
+fn wrong_level_order() {
+    let xml = r#"<c:data xmlns:c="http://schemas.microsoft.com/office/drawing/2014/chartex"><c:strDim type="cat">
+      <c:lvl ptCount="2"><c:pt idx="0">C</c:pt><c:pt idx="1">B / C</c:pt></c:lvl>
+      <c:lvl ptCount="2"><c:pt idx="0">A / B</c:pt><c:pt idx="1">A</c:pt></c:lvl>
+    </c:strDim></c:data>"#;
+    let a = paths(&tree(xml).unwrap()).unwrap();
+    assert_ne!(a[0], a[1]);
 }

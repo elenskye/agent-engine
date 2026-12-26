@@ -1616,13 +1616,15 @@ fn one(
         stop!("透视表「{name}」的筛选字段排成了几列，引擎不能加减：请用户在 Excel 里改");
     }
     let shape_same = row_x == old_rows
+        && data.len() == old_data.len()
         && col_x == old_cols
         && !count_changed
         && !picked
         && given.is_none()
         && e.grand_totals.is_none()
         && same_heads;
-    st.cleared.push((si, old_area));
+    let occupied: Vec<_> = p.occupied().collect();
+    st.cleared.extend(occupied.iter().map(|a| (si, *a)));
     let top_was = old_area.first_row;
     let (body, top) = if !count_changed {
         (body0, top_was)
@@ -1768,12 +1770,14 @@ fn one(
             ));
         }
     }
-    cells.push((
-        sheet.clone(),
-        old_area.first_col,
-        old_area.first_row,
-        Put::Clear(old_area.last_col, old_area.last_row),
-    ));
+    for a in occupied {
+        cells.push((
+            sheet.clone(),
+            a.first_col,
+            a.first_row,
+            Put::Clear(a.last_col, a.last_row),
+        ));
+    }
 
     let (mut before, mut done, mut parts) = differences(&was, &now);
     if let Some(s) = src.as_ref().filter(|_| given.is_some()) {

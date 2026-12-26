@@ -12,7 +12,7 @@ use serde::Serialize;
 /// 一个系列最多读这么多点（Excel 的上限），再多就不读完，[`Info::complete`] 是 `false`。
 pub(super) const MAX_POINTS: u32 = 32_000;
 /// 全部系列加起来最多读这么多点。
-const MAX_TOTAL: usize = 200_000;
+pub(super) const MAX_TOTAL: usize = 200_000;
 
 /// 一张图。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -285,7 +285,19 @@ fn extended(xml: &str) -> Result<Info, String> {
                 color: color.map(|c| c.0),
                 categories_ref: s.cats_ref.clone(),
                 values_ref: s.vals_ref.clone(),
-                categories: if complete { s.paths() } else { vec![] },
+                categories: if complete {
+                    (0..cats)
+                        .map(|at| {
+                            s.levels
+                                .iter()
+                                .filter_map(|l| l.get(at)?.as_deref())
+                                .collect::<Vec<_>>()
+                                .join(" / ")
+                        })
+                        .collect()
+                } else {
+                    vec![]
+                },
                 values: if complete { s.values.clone() } else { vec![] },
                 value_format: s.format.clone(),
                 labels: s

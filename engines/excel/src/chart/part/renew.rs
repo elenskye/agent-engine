@@ -62,10 +62,21 @@ pub fn set_data(
     data: &Data,
     cancel: Option<&Cancel>,
 ) -> Done<Part> {
+    set_data_with_subtotals(xml, workbook, data, None, cancel)
+}
+
+/// 同批另给小计时，旧小计不用再按分类追踪。
+pub fn set_data_with_subtotals(
+    xml: &str,
+    workbook: Option<&[u8]>,
+    data: &Data,
+    subtotals: Option<&[u32]>,
+    cancel: Option<&Cancel>,
+) -> Done<Part> {
     crate::cancel::check(cancel)?;
     data.check_size(xml.len(), cancel)?;
     if super::ex::read::is_ex(xml) {
-        return super::extended::set_data(xml, workbook, data, cancel);
+        return super::extended::set_data(xml, workbook, data, subtotals, cancel);
     }
     let (plain, doc) = editable(xml)?;
     let plain = rework::stable_prefixes(&plain).ok_or_else(|| bad(LABEL))?;

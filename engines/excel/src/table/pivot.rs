@@ -157,6 +157,24 @@ pub(super) struct PivotPart {
 }
 
 impl PivotPart {
+    // 两格一组的筛选字段之间、主体上面的空隙都可能写着别的内容。
+    pub(super) fn occupied(&self) -> impl Iterator<Item = Area> + '_ {
+        let top = self.area().first_row;
+        std::iter::once(self.location).chain(
+            (top..self.location.first_row.saturating_sub(1)).flat_map(move |r| {
+                (0..self.page_cols.max(1)).map(move |k| {
+                    let c = self.location.first_col + 3 * k;
+                    Area {
+                        first_col: c,
+                        last_col: c + 1,
+                        first_row: r,
+                        last_row: r,
+                    }
+                })
+            }),
+        )
+    }
+
     pub(super) fn area(&self) -> Area {
         crate::tables::pivot_area(self.location, self.pages, self.page_cols)
     }
@@ -271,13 +289,15 @@ pub(super) fn plan_deletes(
             it.before(area.to_string()),
             format!("删了透视表「{name}」，清掉了「{sheet}」{area}"),
         );
-        cells.push((
-            sheet.clone(),
-            area.first_col,
-            area.first_row,
-            Put::Clear(area.last_col, area.last_row),
-        ));
-        st.cleared.push((si, area));
+        for a in st.pivots[k].occupied() {
+            cells.push((
+                sheet.clone(),
+                a.first_col,
+                a.first_row,
+                Put::Clear(a.last_col, a.last_row),
+            ));
+            st.cleared.push((si, a));
+        }
         for u in getpivotdata_users(st, &sheet)? {
             report.warn(
                 "delete_pivots",
@@ -1109,7 +1129,7 @@ pub(super) fn in_the_way(
         hits.push(format!("表格对象「{}」", g.name));
     }
     for (k, p) in st.pivots.iter().enumerate() {
-        if p.sheet == si && !gone.contains(&k) && Some(k) != skip && meets(p.area()) {
+        if p.sheet == si && !gone.contains(&k) && Some(k) != skip && p.occupied().any(meets) {
             hits.push(format!("透视表「{}」", p.name));
         }
     }
@@ -1937,7 +1957,7 @@ pub(super) fn write(
         cleared
             .entry(st.pivots[k].sheet)
             .or_default()
-            .push(st.pivots[k].area());
+            .extend(st.pivots[k].occupied());
     }
     for (si, areas) in &cleared {
         let part = st.sheets[*si].part.clone().ok_or_else(damaged)?;

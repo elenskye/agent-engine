@@ -1,7 +1,6 @@
 //! 读一份 ChartEx：图型、系列、维度、标题、图例、坐标轴、分箱、小计、箱线图的画法。
 //! Excel 写的 `cx:f` 是隐藏名称（`_xlchart.v1.0`）、没有缓存，由调用方给 `resolve` 换成真的引用；原写法不动。
 use super::super::{Binning, Bound, BoxLook};
-use super::paths;
 use crate::chart::rework::{LABEL, Plain, bad};
 use crate::chart::style::{self, Paint};
 use crate::xml::patch::{El, parse};
@@ -64,12 +63,6 @@ pub(crate) struct Series {
     pub color: Option<Paint>,
     pub labels: Option<Labels>,
     pub boxes: Option<BoxLook>,
-}
-
-impl Series {
-    pub fn paths(&self) -> Vec<String> {
-        paths(&self.levels)
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -160,23 +153,32 @@ fn kind_of(sers: &[&El]) -> Option<&'static str> {
     })
 }
 
-/// 一级缓存里的每个点。`limit` 以外的不读。
-fn level(lvl: &El, xml: &str) -> Vec<Option<String>> {
-    let pts: Vec<(usize, String)> = lvl
-        .kids("pt")
-        .filter_map(|p| Some((p.attr("idx")?.trim().parse().ok()?, p.text(xml))))
-        .collect();
-    let said = lvl.attr("ptCount").and_then(|n| n.trim().parse().ok());
-    let n = said
-        .unwrap_or_else(|| pts.iter().map(|(i, _)| i + 1).max().unwrap_or(0))
-        .min(super::super::info::MAX_POINTS as usize);
-    let mut out = vec![None; n];
-    for (i, t) in pts {
-        if let Some(slot) = out.get_mut(i) {
-            *slot = Some(t);
-        }
+/// 按实际展开量扣除整张图的剩余点数。
+fn level(lvl: &El, xml: &str, budget: &mut usize) -> Plain<Vec<Option<String>>> {
+    let idx = |point: &El| point.attr("idx")?.trim().parse::<usize>().ok();
+    let said = lvl
+        .attr("ptCount")
+        .map(|n| n.trim().parse::<usize>())
+        .transpose()
+        .map_err(|_| bad(LABEL))?;
+    let n = said.unwrap_or_else(|| {
+        lvl.kids("pt")
+            .filter_map(idx)
+            .max()
+            .map_or(0, |i| i.saturating_add(1))
+    });
+    if n > super::super::info::MAX_POINTS as usize || n.max(1) > *budget {
+        return Err("图表缓存点数超限".into());
     }
-    out
+    *budget -= n.max(1);
+    let mut out = vec![None; n];
+    for p in lvl.kids("pt") {
+        let slot = idx(p)
+            .and_then(|i| out.get_mut(i))
+            .ok_or_else(|| bad(LABEL))?;
+        *slot = Some(p.text(xml));
+    }
+    Ok(out)
 }
 
 /// 标题的字：`rich` 的几段连起来，不然是 `txData` 里的。
@@ -324,6 +326,7 @@ pub(crate) fn doc(xml: &str, resolve: Resolve<'_>) -> Plain<Doc> {
             resolve(&t).unwrap_or(t)
         })
     };
+    let mut budget = super::super::info::MAX_TOTAL;
     let mut wild = false;
     for (at, s) in sers.iter().enumerate() {
         if s.attr("layoutId") == Some("paretoLine") {
@@ -338,9 +341,27 @@ pub(crate) fn doc(xml: &str, resolve: Resolve<'_>) -> Plain<Doc> {
         wild |= val.is_none();
         let name = s.path(&["tx", "txData"]);
         let lvl = val.and_then(|v| v.child("lvl"));
-        let mut levels: Vec<_> =
-            cat.map_or(vec![], |c| c.kids("lvl").map(|l| level(l, xml)).collect());
+        let mut levels: Vec<Vec<Option<String>>> = vec![];
+        if let Some(c) = cat {
+            for l in c.kids("lvl") {
+                let points = level(l, xml, &mut budget)?;
+                if levels
+                    .first()
+                    .is_some_and(|first| first.len() != points.len())
+                {
+                    return Err(bad(LABEL));
+                }
+                levels.push(points);
+            }
+        }
         levels.reverse();
+        let mut values = vec![];
+        if let Some(l) = lvl {
+            values = level(l, xml, &mut budget)?
+                .into_iter()
+                .map(|v| v?.trim().parse().ok())
+                .collect();
+        }
         out.series.push(Series {
             at,
             name: name
@@ -353,12 +374,7 @@ pub(crate) fn doc(xml: &str, resolve: Resolve<'_>) -> Plain<Doc> {
                 .and_then(|c| c.child("f")?.attr("dir"))
                 .is_some_and(|d| d == "row"),
             levels,
-            values: lvl.map_or(vec![], |l| {
-                level(l, xml)
-                    .iter()
-                    .map(|v| v.as_deref()?.trim().parse().ok())
-                    .collect()
-            }),
+            values,
             cached: lvl.is_some(),
             format: lvl.and_then(|l| l.attr("formatCode")).map(String::from),
             color: style::own_color(s, "column"),

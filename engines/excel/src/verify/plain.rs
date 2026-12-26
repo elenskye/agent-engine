@@ -85,34 +85,50 @@ fn rewrite(xml: &str) -> Option<String> {
     String::from_utf8(w.into_inner()).ok()
 }
 
-/// 部件开头到根元素的开始标签为止的字（找不到就是整份能认的字）：大表不用整份解压。
-fn opening(mut f: impl Read, max: u64) -> Result<String> {
-    let mut out: Vec<u8> = vec![];
-    let mut chunk = [0u8; 4096];
-    loop {
-        let n = f.read(&mut chunk).map_err(|_| Error::VerifyFailed)?;
-        out.extend_from_slice(&chunk[..n]);
-        if out.len() as u64 > max {
-            return Err(Error::TooLarge {
-                limit_mb: max / (1024 * 1024),
-            });
-        }
-        let good = std::str::from_utf8(&out)
-            .unwrap_or_else(|e| std::str::from_utf8(&out[..e.valid_up_to()]).unwrap_or_default());
-        if n == 0 || rooted(good) {
-            return Ok(good.to_string());
+/// 流式读到根标签，长注释里也按块查取消。
+fn opening(f: impl Read, max: u64, cancel: Option<&crate::Cancel>) -> Result<bool> {
+    struct Scan<'a, R> {
+        inner: R,
+        read: u64,
+        max: u64,
+        cancel: Option<&'a crate::Cancel>,
+    }
+    impl<R: Read> Read for Scan<'_, R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.cancel.is_some_and(crate::Cancel::is_cancelled) {
+                return Err(std::io::Error::other("取消"));
+            }
+            let n = self.inner.read(buf)?;
+            self.read += n as u64;
+            if self.read > self.max {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            Ok(n)
         }
     }
-}
-
-/// 读到根元素的开始标签了。
-fn rooted(xml: &str) -> bool {
-    let mut r = NsReader::from_str(xml);
+    let chunks = Scan {
+        inner: f,
+        read: 0,
+        max,
+        cancel,
+    };
+    let mut r = NsReader::from_reader(std::io::BufReader::new(chunks));
+    let mut buf = vec![];
     loop {
-        match r.read_event() {
-            Ok(Event::Start(_) | Event::Empty(_)) => return true,
-            Ok(Event::Eof) | Err(_) => return false,
-            _ => {}
+        match r.read_resolved_event_into(&mut buf) {
+            Ok((ns, Event::Start(e) | Event::Empty(e))) => {
+                return Ok(e.name().prefix().is_some()
+                    && matches!(ns, ResolveResult::Bound(Namespace(n)) if n == MAIN));
+            }
+            Ok((_, Event::Eof)) => return Ok(false),
+            Err(_) => {
+                crate::cancel::check(cancel)?;
+                if r.get_ref().get_ref().read > max {
+                    return Err(Error::too_large(max));
+                }
+                return Ok(false);
+            }
+            _ => buf.clear(),
         }
     }
 }
@@ -138,7 +154,11 @@ fn whole(f: impl Read, max: u64) -> Result<Vec<u8>> {
 /// 核对读的那份：没有带前缀的主命名空间部件、共享字符串和样式也在 calamine 找的地方（工作簿目录下的
 /// `sharedStrings.xml`、`styles.xml`）就原样交回；不然把带前缀的部件改写、在 calamine 找的地方放一份共享字符串和
 /// 样式（原来的留着），别的照原压缩字节复制，重新打包。
-pub(crate) fn plain(bytes: &[u8], max: u64) -> Result<Cow<'_, [u8]>> {
+pub(crate) fn plain<'a>(
+    bytes: &'a [u8],
+    max: u64,
+    cancel: Option<&crate::Cancel>,
+) -> Result<Cow<'a, [u8]>> {
     let pkg = super::pkg::Zip::open(bytes, max)?;
     let wb = pkg.workbook()?;
     let xl = wb.rsplit_once('/').map_or("", |(d, _)| d);
@@ -168,7 +188,7 @@ pub(crate) fn plain(bytes: &[u8], max: u64) -> Result<Cow<'_, [u8]>> {
     let mut changed: Vec<(usize, String)> = vec![];
     for i in 0..zip.len() {
         let f = zip.by_index(i).map_err(|_| Error::VerifyFailed)?;
-        if !is_xml(&f.name().unwrap_or_default()) || !prefixed_root(&opening(f, max)?) {
+        if !is_xml(&f.name().unwrap_or_default()) || !opening(f, max, cancel)? {
             continue;
         }
         let f = zip.by_index(i).map_err(|_| Error::VerifyFailed)?;
@@ -215,13 +235,18 @@ pub(crate) fn plain(bytes: &[u8], max: u64) -> Result<Cow<'_, [u8]>> {
 }
 
 /// 写入器改写过的部件（和原文件比字节不一样、或新加的 `.xml`）里，根上不该再有带前缀的主命名空间元素。
-pub(crate) fn prefixes_gone(before: &[u8], after: &[u8], max: u64) -> Result<()> {
+pub(crate) fn prefixes_gone(
+    before: &[u8],
+    after: &[u8],
+    max: u64,
+    cancel: Option<&crate::Cancel>,
+) -> Result<()> {
     let mut old = zip::ZipArchive::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
     let mut new = zip::ZipArchive::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
     for i in 0..new.len() {
         let f = new.by_index(i).map_err(|_| Error::VerifyFailed)?;
         let name = f.name().unwrap_or_default().to_string();
-        if !is_xml(&name) || !prefixed_root(&opening(f, max)?) {
+        if !is_xml(&name) || !opening(f, max, cancel)? {
             continue;
         }
         let now = whole(new.by_index(i).map_err(|_| Error::VerifyFailed)?, max)?;
@@ -257,5 +282,24 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn stops_at_root() {
+        let xml = format!("<!--{}--><root/>{}", "x".repeat(65536), " ".repeat(12000));
+
+        let mut data = xml.as_bytes();
+        assert!(!opening(&mut data, 100000, None).unwrap());
+        assert!(!data.is_empty());
+        let cancel = crate::Cancel::new();
+        cancel.cancel();
+        assert!(matches!(
+            opening(xml.as_bytes(), 100000, Some(&cancel)),
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            opening(xml.as_bytes(), 1000, None),
+            Err(Error::TooLarge { .. })
+        ));
     }
 }

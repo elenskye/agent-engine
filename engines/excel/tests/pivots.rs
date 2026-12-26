@@ -904,6 +904,15 @@ fn a_shared_cache_is_split() {
         assert_eq!(part(&source, n), part(&out, n), "{n}");
     }
     assert!(!info(&out, "按产品").refresh_on_open && info(&out, "按地区").refresh_on_open);
+    let ask = json!({"edit_pivots":[{"pivot":"按地区","values":[{"field":"数量"}]},{"pivot":"按产品","source":"流水!A1:E10"}]});
+    let (different, _) = written(&source, ask.clone());
+    let copy = names(&different)
+        .into_iter()
+        .find(|n| n.contains("pivotCacheDefinition") && !n.contains("_rels") && n != CACHE)
+        .unwrap();
+    let xml = part(&different, &copy).unwrap();
+    let bad = common::zip::with_part(&different, &copy, &xml.replace("A1:E13", "A1:E10"));
+    assert!(verify::table(&source, &bad, &request(ask), &Open::new("表.xlsx")).is_err());
     // 两张一起改：第一张另写，第二张就地
     let (both, _) = written(
         &source,
@@ -1036,4 +1045,71 @@ fn pivots_saved_by_excel_keep_their_name() {
         info(&moved.bytes.unwrap(), "数据透视表1").area.to_string(),
         "A4:B7"
     );
+}
+
+#[test]
+fn filter_neighbor() {
+    let original = made();
+    let sheet = "xl/worksheets/sheet5.xml";
+    let original = swapped(
+        &original,
+        "xl/pivotTables/pivotTable3.xml",
+        r#"ref="A3""#,
+        r#"ref="A3:F8""#,
+    );
+    let xml = part(&original, sheet).unwrap();
+    let source = common::zip::with_part(
+        &original,
+        sheet,
+        &xml.replace(
+            "</sheetData>",
+            r#"<row r="1"><c r="F1"><f>3+4</f><v>7</v></c></row></sheetData>"#,
+        ),
+    );
+    let ask = edit(
+        "台账",
+        json!({"values":[{"field":"金额"},{"field":"金额","function":"count","name":"笔数"}]}),
+    );
+    let (out, _) = written(&source, ask.clone());
+    assert!(part(&out, sheet).unwrap().contains("3+4"));
+    let bad = swapped(&out, sheet, "3+4", "3+5");
+    assert!(verify::table(&source, &bad, &request(ask), &Open::new("表.xlsx")).is_err());
+}
+
+#[test]
+fn third_measure() {
+    let original = made();
+    let sheet = "xl/worksheets/sheet5.xml";
+    let original = swapped(
+        &original,
+        "xl/pivotTables/pivotTable3.xml",
+        r#"ref="A3""#,
+        r#"ref="A3:F8""#,
+    );
+    let xml = part(&original, sheet).unwrap();
+    let source = common::zip::with_part(
+        &original,
+        sheet,
+        &xml.replace(
+            "</sheetData>",
+            r#"<row r="30"><c r="Z30"><v>7</v></c></row></sheetData>"#,
+        ),
+    );
+    let ask = edit(
+        "台账",
+        json!({"values":[{"field":"金额"},{"field":"金额","function":"count","name":"笔数"},{"field":"数量"}]}),
+    );
+    let why = refused(&source, ask.clone());
+    assert!(why.contains("Z30"), "{why}");
+    let (clean, _) = written(&original, ask.clone());
+    let xml = part(&clean, sheet).unwrap();
+    let bad = common::zip::with_part(
+        &clean,
+        sheet,
+        &xml.replace(
+            "</sheetData>",
+            r#"<row r="30"><c r="Z30"><v>7</v></c></row></sheetData>"#,
+        ),
+    );
+    assert!(verify::table(&source, &bad, &request(ask), &Open::new("表.xlsx")).is_err());
 }

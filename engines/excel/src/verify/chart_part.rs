@@ -446,6 +446,51 @@ fn parts(
     .unwrap_or_else(|_| Err("内嵌工作簿读不出来".into()))
 }
 
+/// 换数据前，分类没有缓存时按原引用独立读内嵌表。
+pub(crate) fn old_categories(bytes: &[u8], reference: &str, rows: bool) -> Result<Vec<String>> {
+    let (name, area) = target(reference).ok_or(Error::VerifyFailed)?;
+    let width = area
+        .last_col
+        .checked_sub(area.first_col)
+        .ok_or(Error::VerifyFailed)?;
+    let height = area
+        .last_row
+        .checked_sub(area.first_row)
+        .ok_or(Error::VerifyFailed)?;
+    if (u64::from(width) + 1) * (u64::from(height) + 1) > 200_000 {
+        return Err(Error::VerifyFailed);
+    }
+    let (width, height) = (width + 1, height + 1);
+    let mut book = cells_of(Some(bytes))
+        .map_err(|_| Error::VerifyFailed)?
+        .ok_or(Error::VerifyFailed)?;
+    let sheet = book.sheet(&name).map_err(|_| Error::VerifyFailed)?;
+    let (levels, count) = if rows {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let mut paths = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let mut labels = vec![];
+        for k in 0..levels {
+            let at = if rows {
+                (area.first_row + k, area.first_col + i)
+            } else {
+                (area.first_row + i, area.first_col + k)
+            };
+            labels.push(
+                sheet
+                    .contents
+                    .get(&at)
+                    .map_or(String::new(), |v| v.0.to_string()),
+            );
+        }
+        paths.push(labels.join("\0"));
+    }
+    Ok(paths)
+}
+
 fn cells_of(workbook: Option<&[u8]>) -> std::result::Result<Option<Cells<'_>>, String> {
     workbook
         .map(|bytes| {

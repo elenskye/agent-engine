@@ -341,3 +341,55 @@ fn native_round2() {
         }
     }
 }
+
+#[test]
+fn replace_subtotals() {
+    let mut a = add("waterfall");
+    a["chart"]["subtotals"] = json!([3]);
+    let bytes = run(&engine_ppt::samples::report(), json!([a]))
+        .unwrap()
+        .bytes;
+    let doc = Document::open(bytes.clone(), &Open::default()).unwrap();
+    let (e, _) = graph(&doc, 4);
+    let mut rows = data("waterfall");
+    rows[3][0] = json!("合计");
+    run(&bytes,json!([
+        {"action":"set_data","page":4,"id":e.id.to_string(),"expect":e.name,"chart":{"data":rows}},
+        {"action":"edit","page":4,"id":e.id.to_string(),"expect":e.name,"chart":{"subtotals":[3]}}
+    ])).unwrap();
+}
+
+#[test]
+fn uncached_subtotal() {
+    use std::io::Write;
+    let mut a = add("waterfall");
+    a["chart"]["subtotals"] = json!([3]);
+    let bytes = run(&engine_ppt::samples::report(), json!([a]))
+        .unwrap()
+        .bytes;
+    let mut parts = unpack(&bytes);
+    let key = "ppt/charts/chartEx1.xml";
+    let mut xml = String::from_utf8(parts[key].clone()).unwrap();
+    xml.replace_range(
+        xml.find("<cx:lvl").unwrap()..xml.find("</cx:strDim>").unwrap(),
+        "",
+    );
+    parts.insert(key.into(), xml.into_bytes());
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, b) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&b).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let doc = Document::open(bytes.clone(), &Open::default()).unwrap();
+    let (e, _) = graph(&doc, 4);
+    let mut rows = data("waterfall");
+    rows.as_array_mut().unwrap().swap(2, 3);
+    let out=run(&bytes,json!([{"action":"set_data","page":4,"id":e.id.to_string(),"expect":e.name,"chart":{"data":rows}}])).unwrap();
+    assert!(
+        String::from_utf8(unpack(&out.bytes)[key].clone())
+            .unwrap()
+            .contains("<cx:idx val=\"1\"/>")
+    );
+}

@@ -642,6 +642,7 @@ pub fn table(
         max,
         (&gone, &renames, &moved),
         &pivots.resourced(),
+        &pivots.copies(&super::pivots::found(&Zip::open(after, max)?)?)?,
     )?;
     // calamine 读不到的公式：条件格式、数据验证、扩展里的 xm:f、图表、汇总行公式
     let loose: Vec<String> = req
@@ -1069,6 +1070,7 @@ fn caches_match(
     max: u64,
     (gone, renames, moved): TableChanges<'_>,
     resourced: &[String],
+    copies: &[(String, String)],
 ) -> Result<()> {
     let (a, b) = (Zip::open(before, max)?, Zip::open(after, max)?);
     // (name, ref, sheet)
@@ -1091,15 +1093,28 @@ fn caches_match(
             }
         }
     };
-    for n in a.names.iter().filter(|n| {
-        let low = n.to_lowercase();
-        low.contains("pivotcachedefinition")
-            && !low.contains("_rels")
-            && !resourced.iter().any(|r| same(r, n))
-    }) {
-        let Some(old) = source(&a, n)? else { continue };
-        // 删透视表时没人用了的缓存去掉了（`verify/pivots.rs` 查该不该去）
-        let Some(got) = source(&b, n)? else { continue };
+    // 拆出的副本也从原文件推导。原缓存可能已被同批另一张透视表换了源。
+    let kept = a
+        .names
+        .iter()
+        .filter(|n| {
+            let low = n.to_lowercase();
+            low.contains("pivotcachedefinition")
+                && !low.contains("_rels")
+                && !resourced.iter().any(|r| same(r, n))
+                && b.name(n).is_some()
+        })
+        .map(|n| (n, n));
+    for (n, target) in kept.chain(copies.iter().map(|(n, t)| (n, t))) {
+        let old = source(&a, n)?;
+        let got = source(&b, target)?;
+        let Some(old) = old else {
+            if got.is_some() {
+                return fail();
+            }
+            continue;
+        };
+        let got = got.ok_or(Error::VerifyFailed)?;
         let mut want = old.clone();
         if let Some(name) = &old.0 {
             if let Some((p, sheet, _)) = gone.iter().find(|(p, _, _)| same(&p.name, name)) {
@@ -1117,7 +1132,7 @@ fn caches_match(
         if want != got {
             return fail();
         }
-        let refreshed = b.text(n)?.is_some_and(|x| {
+        let refreshed = b.text(target)?.is_some_and(|x| {
             x.contains("refreshOnLoad=\"1\"") || x.contains("refreshOnLoad=\"true\"")
         });
         if let Some(name) = &old.0

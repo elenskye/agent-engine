@@ -66,16 +66,16 @@ impl Feed {
     }
 }
 
-/// 几级分类（上级在前）连成每个点的路径，空的那级不写。
+/// 几级分类（上级在前）连成每个点的路径，匹配时保留空级，用 XML 文字里不会出现的 NUL 分隔。
 pub(crate) fn paths(levels: &[Vec<Option<String>>]) -> Vec<String> {
     let n = levels.iter().map(Vec::len).max().unwrap_or(0);
     (0..n)
         .map(|i| {
             levels
                 .iter()
-                .filter_map(|l| l.get(i)?.as_deref())
+                .map(|l| l.get(i).and_then(Option::as_deref).unwrap_or_default())
                 .collect::<Vec<_>>()
-                .join(" / ")
+                .join("\0")
         })
         .collect()
 }
@@ -461,4 +461,15 @@ fn binning_ok(b: &Binning) -> Vec<String> {
 /// 一个数在 XML 里的写法。
 pub(crate) fn num(x: f64) -> String {
     if x == 0.0 { "0".into() } else { x.to_string() }
+}
+
+#[test]
+fn distinct_paths() {
+    let keys = paths(&[
+        vec![Some("A / B".into()), Some("A".into())],
+        vec![Some("C".into()), Some("B / C".into())],
+    ]);
+    assert_ne!(keys[0], keys[1]);
+    let moved = super::renew::follow(&keys, &[keys[1].clone(), keys[0].clone()]);
+    assert_eq!(moved, [Some(1), Some(0)]);
 }

@@ -1415,11 +1415,40 @@ fn write(
     for c in changes {
         let on = &plan.all[c.sheet];
         let p = &on.items[c.chart];
-        if p.doc.ex == c.ex.is_some() {
+        let version_change = c.ex.as_ref().is_some_and(|kind| {
+            p.doc
+                .ext
+                .as_ref()
+                .is_some_and(|old| (kind == "funnel") != (old.kind == "funnel"))
+        });
+        if p.doc.ex == c.ex.is_some() && !version_change {
             b.modified.insert(p.part.clone(), c.xml.clone());
             continue;
         }
         let d = on.drawing.as_ref().ok_or_else(damaged)?;
+        if version_change {
+            let host = drawing::host(d, p.obj, &p.path).ok_or_else(damaged)?;
+            let choice = host.child("Choice").ok_or_else(damaged)?;
+            let (prefix, uri) = if c.ex.as_deref() == Some("funnel") {
+                (
+                    "cx2",
+                    "http://schemas.microsoft.com/office/drawing/2015/10/21/chartex",
+                )
+            } else {
+                (
+                    "cx1",
+                    "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex",
+                )
+            };
+            let tag = choice.tag(&d.xml);
+            let tag2 = crate::xml::with_attr(tag, "Requires", Some(prefix));
+            let key = format!("xmlns:{prefix}");
+            let tag2 = crate::xml::with_attr(&tag2, &key, Some(uri));
+            b.patches(d)
+                .put(choice.start, choice.start + tag.len(), tag2);
+            b.modified.insert(p.part.clone(), c.xml.clone());
+            continue;
+        }
         let t = spots
             .entry(c.sheet)
             .or_insert_with(|| b.target(pkg, Some(d)));
@@ -1518,6 +1547,37 @@ fn write(
         let path = pkg.workbook_path()?;
         let xml = pkg.read(&path)?.ok_or_else(damaged)?;
         let root = crate::xml::patch::parse(&xml).ok_or_else(damaged)?;
+        let removed: std::collections::HashSet<_> = deletes
+            .iter()
+            .map(|&(i, j)| plan.all[i].items[j].part.as_str())
+            .collect();
+        for name in &pkg.names {
+            if removed.contains(name.as_str()) {
+                continue;
+            }
+            check(cancel)?;
+            if gone.is_empty() {
+                break;
+            }
+            let low = name.to_lowercase();
+            if low == path.to_lowercase() || !low.ends_with(".xml") && !low.ends_with(".vml") {
+                continue;
+            }
+            let Some(text) = pkg.read(name)? else {
+                continue;
+            };
+            let content = b.modified.get(name).unwrap_or(&text);
+            let decoded = quick_xml::escape::unescape(content)
+                .map_err(|_| damaged())?
+                .to_lowercase();
+            gone.retain(|n| !decoded.contains(n.as_str()));
+        }
+        if let Some(list) = root.child("definedNames") {
+            for entry in list.kids("definedName") {
+                let formula = entry.text(&xml).to_lowercase();
+                gone.retain(|n| !formula.contains(n.as_str()));
+            }
+        }
         let mut patches = crate::xml::patch::Patches::default();
         if let Some(names) = root.child("definedNames") {
             for n in names.kids("definedName") {

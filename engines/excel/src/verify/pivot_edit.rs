@@ -535,7 +535,8 @@ pub(super) fn check(x: &Ask<'_>, cells: &mut dyn FnMut(&str) -> Result<Contents>
 
     // 位置
     let axes_same = a.rows == b.rows && a.cols == b.cols;
-    let shape = !axes_same
+    let shape = a.data.len() != b.data.len()
+        || !axes_same
         || a.pages.len() != b.pages.len()
         || x.src.is_some()
         || ask

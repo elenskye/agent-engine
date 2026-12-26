@@ -41,7 +41,7 @@ impl Grid {
     }
 
     /// 第 `line` 条（先是分类，再是系列）、第 `pos` 个（0 是名字，点从 1 起）是哪一格：(列, 行)。
-    fn at(&self, line: u32, pos: u32) -> (u32, u32) {
+    pub(super) fn at(&self, line: u32, pos: u32) -> (u32, u32) {
         if self.by_rows {
             (self.cat + pos, self.head + line)
         } else {

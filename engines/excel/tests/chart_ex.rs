@@ -465,6 +465,20 @@ fn verifier_catches_broken_output() {
         ("sunburst", EX, "type=\"size\"", "type=\"val\""),
         ("sunburst", EX, "苹果", "香蕉"),
         (
+            "funnel",
+            "xl/drawings/drawing1.xml",
+            "Requires=\"cx2\"",
+            "Requires=\"cx1\"",
+        ),
+        (
+            "waterfall",
+            "xl/drawings/drawing1.xml",
+            "2015/9/8/chartex",
+            "2015/10/21/chartex",
+        ),
+        ("waterfall", EX, "<cx:v>金额</cx:v>", "<cx:v>错误</cx:v>"),
+        ("waterfall", EX, "<cx:f>'数 据'!$B$1</cx:f>", ""),
+        (
             "histogram",
             EX,
             "<cx:binning intervalClosed=\"r\"/>",
@@ -937,4 +951,101 @@ fn native_round2() {
         assert_eq!(charts(&b)[0].series[0].values, c.series[0].values);
         save("remove", &b);
     }
+}
+
+#[test]
+fn shared_name_survives() {
+    let source = swap(
+        &native(),
+        "xl/worksheets/sheet1.xml",
+        "</sheetData>",
+        "<row r=\"25\"><c r=\"A25\"><f>SUM(_xlchart.v1.0)</f></c></row></sheetData>",
+    );
+    let gone = json!({"delete":[{"sheet":"数 据","chart":1}]});
+    let (out, _) = done(&source, gone.clone());
+    let wb = part(&out, "xl/workbook.xml");
+    let start = wb.find("<definedName ").unwrap();
+    let end = wb.find("</definedName>").unwrap() + "</definedName>".len();
+    let bad = with_part(&out, "xl/workbook.xml", &wb.replace(&wb[start..end], ""));
+    assert!(verify::charts(&source, &bad, &req(gone.clone()), &open()).is_err());
+    assert!(wb.contains("_xlchart.v1.0"));
+    let other = swap(
+        &native(),
+        "xl/workbook.xml",
+        "</definedNames>",
+        r#"<definedName name="Total">SUM(_XLCHART.V1.2)</definedName></definedNames>"#,
+    );
+    let (out, _) = done(&other, gone);
+    assert!(part(&out, "xl/workbook.xml").contains("_xlchart.v1.2"));
+}
+
+#[test]
+fn requires_matches_kind() {
+    let (one, _) = done(&book(), add("funnel"));
+    let out = tool(
+        &one,
+        json!([{"action":"replace","sheet":"数 据","id":1,"chart":{"type":"waterfall","data":"A1:B6"}}]),
+    );
+    let drawing = "xl/drawings/drawing1.xml";
+    let xml = part(&out, drawing);
+    assert!(xml.contains("Requires=\"cx1\""));
+    let back = tool(
+        &out,
+        json!([{"action":"replace","sheet":"数 据","id":1,"chart":{"type":"funnel","data":"A1:B6"}}]),
+    );
+    assert!(part(&back, drawing).contains("Requires=\"cx2\""));
+}
+
+#[test]
+fn level_budget() {
+    let (one, _) = done(&book(), add("waterfall"));
+    let mut xml = part(&one, EX);
+    let start = xml.find("<cx:lvl").unwrap();
+    let end = xml.find("</cx:strDim>").unwrap();
+    xml.replace_range(start..end, &"<cx:lvl ptCount=\"32000\"/>".repeat(7));
+    assert!(engine_excel::chart::part::read(&xml).is_err());
+}
+
+#[test]
+fn folded_boxes() {
+    let (one, _) = done(
+        &book(),
+        json!({"add":[{"sheet":"数 据","type":"box_whisker","data":"J1:L6","series":[{"index":1,"color":"accent3"}]}]}),
+    );
+    let one = swap(&one, EX, "甲", "EAST");
+    let one = swap(&one, EX, "乙", "WEST");
+    let one = swap(&one, "xl/worksheets/sheet1.xml", "甲", "west");
+    let one = swap(&one, "xl/worksheets/sheet1.xml", "乙", "east");
+    let two = tool(
+        &one,
+        json!([{"action":"set_data","sheet":"数 据","id":1,"chart":{"data":"J1:L6"}}]),
+    );
+    let xml = part(&two, EX);
+    let first = xml.find("<cx:series ").unwrap();
+    let second = xml[first..].find("</cx:series>").unwrap() + first;
+    assert!(!xml[first..second].contains("accent3") && xml[second..].contains("accent3"));
+}
+
+#[test]
+fn missing_categories() {
+    use engine_excel::chart::part::{Data, set_data};
+    let (one, _) = done(
+        &book(),
+        json!({"add":[{"sheet":"数 据","type":"waterfall","data":"A1:B6","subtotals":[2]}]}),
+    );
+    let mut xml = part(&one, EX);
+    xml.replace_range(
+        xml.find("<cx:lvl").unwrap()..xml.find("</cx:strDim>").unwrap(),
+        "",
+    );
+    let data = Data::parse(
+        &[
+            vec!["类".into(), "值".into()],
+            vec!["甲".into(), "1".into()],
+            vec!["乙".into(), "2".into()],
+        ],
+        "waterfall",
+    )
+    .unwrap();
+    assert!(set_data(&xml, None, &data, None).is_err());
 }

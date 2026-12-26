@@ -22,7 +22,7 @@ mod sheet;
 pub use data::Data;
 pub use ex::{EX_KINDS, extended_style, is_extended};
 pub use info::{AxisInfo, Info, LabelInfo, SeriesInfo, read};
-pub use renew::set_data;
+pub use renew::{set_data, set_data_with_subtotals};
 
 pub use super::{Binning, Bound, BoxLook};
 

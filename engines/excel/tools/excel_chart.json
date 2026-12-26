@@ -254,7 +254,7 @@
                     "type": "integer"
                   },
                   "description": "瀑布图第几个点是小计",
-                  "details": "从 1 数；[] 清掉。"
+                  "details": "从 1 数；[] 清掉。换数据时按分类跟随；找不到原分类就同时重给。"
                 },
                 "binning": {
                   "type": "object",

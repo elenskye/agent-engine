@@ -12,20 +12,36 @@ pub(crate) fn several(kind: &str) -> bool {
 }
 
 /// 新的每个系列照原来的第几个，和要说明的。
-pub(crate) fn pairs(doc: &Doc, names: &[String]) -> (Vec<Option<usize>>, Vec<String>) {
+pub(crate) fn pairs(
+    doc: &Doc,
+    names: &[String],
+    ignore_case: bool,
+) -> (Vec<Option<usize>>, Vec<String>) {
     if !several(&doc.kind) {
         return (vec![Some(0)], vec![]);
     }
-    let old: Vec<String> = doc.series.iter().map(|s| s.name.clone()).collect();
-    let p = pair(&old, names);
+    let key = |s: &str| {
+        if ignore_case {
+            s.trim().to_lowercase()
+        } else {
+            s.trim().to_owned()
+        }
+    };
+    let old: Vec<_> = doc.series.iter().map(|s| key(&s.name)).collect();
+    let new: Vec<_> = names.iter().map(|s| key(s)).collect();
+    let p = pair(&old, &new);
     let mut notes = vec![];
     if let Some((a, b)) = p.renamed {
         notes.push(format!(
             "系列「{}」当作改名成「{}」，沿用它的颜色和格式",
-            old[a], names[b]
+            doc.series[a].name, names[b]
         ));
     } else if !p.lost.is_empty() {
-        let gone: Vec<String> = p.lost.iter().map(|i| format!("「{}」", old[*i])).collect();
+        let gone: Vec<String> = p
+            .lost
+            .iter()
+            .map(|i| format!("「{}」", doc.series[*i].name))
+            .collect();
         notes.push(format!("去掉了系列{}", gone.join("")));
     }
     (p.from, notes)
@@ -203,6 +219,20 @@ pub(crate) fn refed(
     }
 
     let paths = feed.paths();
+    if old.is_empty() || paths.is_empty() {
+        let anchored = olds.iter().any(|(s, _)| {
+            s.child("dataPt").is_some()
+                || s.child("dataLabels").is_some_and(|l| {
+                    l.child("dataLabel").is_some() || l.child("dataLabelHidden").is_some()
+                })
+        });
+        if !doc.subtotals.is_empty() && !clear
+            || anchored
+                && (!old.is_empty() || !paths.is_empty() || doc.series[0].cats_ref.is_some())
+        {
+            return Err("分类对不上小计或单个点的设置，请重新指定小计或用 replace 整张重做".into());
+        }
+    }
     let moved = follow(old, &paths);
     let to = |i: u32| moved.get(i as usize).copied().flatten();
     let to: Option<&dyn Fn(u32) -> Option<u32>> =

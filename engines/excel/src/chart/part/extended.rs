@@ -188,11 +188,12 @@ pub(super) fn set_data(
     xml: &str,
     workbook: Option<&[u8]>,
     data: &Data,
+    subtotals: Option<&[u32]>,
     cancel: Option<&Cancel>,
 ) -> Done<Part> {
     let doc = editable(xml)?;
     data.fits(&doc.kind)?;
-    let (from, mut notes) = renew::pairs(&doc, &data.names);
+    let (from, mut notes) = renew::pairs(&doc, &data.names, false);
     let external = crate::xml::patch::parse(xml)
         .is_some_and(|r| r.path(&["chartData", "externalData"]).is_some());
     if workbook.is_none() && external {
@@ -221,8 +222,45 @@ pub(super) fn set_data(
         ..place.as_ref().map_or_else(Grid::fresh, |p| p.grid.clone())
     };
     let feed = data.feed(&grid);
-    let old = doc.series.first().map_or(vec![], read::Series::paths);
-    let out = renew::refed(xml, &doc, &old, &feed, &from, false, &mut notes)?;
+    let first = &doc.series[0];
+    let mut old = ex::paths(&first.levels);
+    if old.is_empty()
+        && let (Some(bytes), Some(p)) = (workbook, &place)
+        && p.grid.levels > 0
+    {
+        let grid = &p.grid;
+        if grid.levels as usize * p.points > super::info::MAX_TOTAL {
+            return Err("工作簿分类点数超限".to_string().into());
+        }
+        let mut open = crate::Open::new("图表.xlsx");
+        open.cancel = cancel;
+        let sheet = crate::Book::open(bytes, &open)?.sheet(&grid.sheet)?;
+        let mut levels = vec![];
+        for line in 0..grid.levels {
+            let mut level = vec![];
+            for pos in 1..=p.points as u32 {
+                crate::cancel::check(cancel)?;
+                let (c, r) = grid.at(line, pos);
+                level.push(
+                    sheet
+                        .cell(c, r)
+                        .map(|cell| cell.display())
+                        .filter(|t| !t.is_empty()),
+                );
+            }
+            levels.push(level);
+        }
+        old = ex::paths(&levels);
+    }
+    let reset = subtotals.is_some();
+    let mut out = renew::refed(xml, &doc, &old, &feed, &from, reset, &mut notes)?;
+    if let Some(all) = subtotals {
+        if doc.kind != "waterfall" || all.iter().any(|n| *n == 0 || *n as usize > data.points()) {
+            return Err("小计只用于瀑布图，位置要在新数据里".to_string().into());
+        }
+        let indexes: Vec<_> = all.iter().map(|n| n - 1).collect();
+        out = look::subtotals(&out, first.at, &indexes)?;
+    }
     let book = match (workbook, &place) {
         (Some(bytes), Some(p)) => sheet::rewrite(bytes, p, data, None, &from, cancel)?,
         _ => {
@@ -235,7 +273,7 @@ pub(super) fn set_data(
     };
     let out = look::restore_ink(&out)?;
     checked(Some(xml), &out, Some(&book), cancel)?;
-    verify::chart_ex::renewed(xml, &out)?;
+    verify::chart_ex::renewed(xml, &out, workbook, subtotals)?;
     Ok(Part {
         xml: out,
         workbook: Some(book),

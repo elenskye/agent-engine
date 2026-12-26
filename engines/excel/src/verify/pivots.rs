@@ -33,6 +33,23 @@ pub(super) struct Found {
 }
 
 impl Found {
+    fn occupied(&self) -> Vec<Area> {
+        let mut areas = vec![self.location];
+        for row in 0..self.pages.min(self.location.first_row.saturating_sub(2)) {
+            let r = self.location.first_row - 2 - row;
+            for k in 0..self.page_cols.max(1) {
+                let c = self.location.first_col + k * 3;
+                areas.push(Area {
+                    first_row: r,
+                    last_row: r,
+                    first_col: c,
+                    last_col: c + 1,
+                });
+            }
+        }
+        areas
+    }
+
     /// 占的地方：`location` 加上面的筛选那几行（中间空一行），几列筛选时往右到最后一个值。
     pub(super) fn area(&self) -> Area {
         let mut a = self.location;
@@ -121,7 +138,26 @@ struct EditWant {
 }
 
 impl Expect {
-    /// 就地换了数据源的缓存部件。
+    /// 拆出但没换源的缓存（原件、副本）。
+    pub(super) fn copies(&self, after: &[Found]) -> Result<Vec<(String, String)>> {
+        self.edits
+            .iter()
+            .filter(|e| e.split && !e.source)
+            .map(|e| {
+                let old = &self.olds[e.at];
+                let new = after
+                    .iter()
+                    .find(|n| same(&n.part, &old.part))
+                    .ok_or(Error::VerifyFailed)?;
+                Ok((
+                    old.cache.clone().ok_or(Error::VerifyFailed)?,
+                    new.cache.clone().ok_or(Error::VerifyFailed)?,
+                ))
+            })
+            .collect()
+    }
+
+    /// 原地换源的缓存部件。
     pub(super) fn resourced(&self) -> Vec<String> {
         self.edits
             .iter()
@@ -157,7 +193,12 @@ impl Expect {
         for d in &req.delete_pivots {
             let k = locate(&d.pivot, &d.sheet)?;
             gone.push(k);
-            cleared.push((olds[k].sheet.to_lowercase(), olds[k].area()));
+            cleared.extend(
+                olds[k]
+                    .occupied()
+                    .into_iter()
+                    .map(|area| (olds[k].sheet.to_lowercase(), area)),
+            );
         }
         // 改的：还有别的透视表用着同一份缓存的，另写一份
         let mut edits: Vec<EditWant> = vec![];
@@ -180,7 +221,12 @@ impl Expect {
                         }
                 });
             if reshaped {
-                cleared.push((olds[k].sheet.to_lowercase(), olds[k].area()));
+                cleared.extend(
+                    olds[k]
+                        .occupied()
+                        .into_iter()
+                        .map(|area| (olds[k].sheet.to_lowercase(), area)),
+                );
             }
             if let Some(to) = e.to.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 names[k] = to.to_string();
@@ -622,7 +668,9 @@ pub(super) fn check_table(
         if let Some(xml) = match part {
             Some(p) => b.text(&p)?,
             None => None,
-        } && pivot_formats(&xml).iter().any(|a| meets(*a, o.area()))
+        } && pivot_formats(&xml)
+            .iter()
+            .any(|a| o.occupied().iter().any(|b| meets(*a, *b)))
         {
             return fail();
         }
@@ -753,20 +801,6 @@ pub(super) fn check_table(
         for r in b.rels(c1)?.iter().filter(|r| r.kind == "pivotCacheRecords") {
             let n = def(&b, &r.target)?;
             if !n.kids.is_empty() || n.attr("count") != Some("0") {
-                return fail();
-            }
-        }
-        if want.split && !want.source {
-            let ws = |n: &N| -> Option<Vec<Option<String>>> {
-                let w = n.at(&["cacheSource", "worksheetSource"])?;
-                Some(
-                    ["name", "ref", "sheet"]
-                        .iter()
-                        .map(|k| w.attr(k).map(str::to_string))
-                        .collect(),
-                )
-            };
-            if ws(&def(&b, c0)?) != ws(&def(&b, c1)?) {
                 return fail();
             }
         }
