@@ -33,8 +33,17 @@ pub(crate) fn check(input: &[u8], output: &[u8]) -> Result<()> {
         let mut nodes = b.descendants().filter(|n| n.is_element() || n.is_text());
         for old in a.descendants().filter(|n| n.is_element() || n.is_text()) {
             let n = nodes.next().ok_or_else(fail)?;
-            if let Some(uri) = old.tag_name().namespace()
-                && uri.starts_with("http://purl.oclc.org/ooxml/")
+            if let Some(want) = shape_home(old) {
+                if n.tag_name().namespace() != Some(want) {
+                    return Err(fail());
+                }
+            } else if let Some(uri) = old.tag_name().namespace()
+                && !uri.starts_with("http://purl.oclc.org/ooxml/")
+            {
+                if n.tag_name().namespace() != Some(uri) {
+                    return Err(fail());
+                }
+            } else if let Some(uri) = old.tag_name().namespace()
                 && !n.tag_name().namespace().is_some_and(|ns| {
                     ns.starts_with("http://schemas.openxmlformats.org/")
                         && ns.rsplit('/').next() == uri.rsplit('/').next()
@@ -235,6 +244,35 @@ pub(crate) fn check(input: &[u8], output: &[u8]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// 写在 `wp:` 里的形状、组合、画布，转完该在哪个命名空间；别的元素返回 `None`
+fn shape_home(n: roxmltree::Node) -> Option<&'static str> {
+    const PLACED: &str = "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing";
+    let tag = n.tag_name();
+    let up = n.parent_element();
+    if tag.name() == "txbxContent"
+        && tag.namespace() == Some("http://schemas.microsoft.com/office/word/2006/wordml")
+        && up.is_some_and(|p| p.has_tag_name((PLACED, "txbx")))
+    {
+        return Some("http://schemas.openxmlformats.org/wordprocessingml/2006/main");
+    }
+    if tag.namespace() != Some(PLACED) {
+        return None;
+    }
+    match tag.name() {
+        "wsp" | "cNvSpPr" | "cNvCnPr" | "spPr" | "style" | "txbx" | "linkedTxbx" | "bodyPr" => {
+            Some("http://schemas.microsoft.com/office/word/2010/wordprocessingShape")
+        }
+        "wgp" | "grpSp" | "cNvGrpSpPr" | "grpSpPr" | "graphicFrame" | "cNvFrPr" | "xfrm" => {
+            Some("http://schemas.microsoft.com/office/word/2010/wordprocessingGroup")
+        }
+        "wpc" | "bg" | "whole" => {
+            Some("http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas")
+        }
+        "cNvPr" | "extLst" => up.and_then(shape_home),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

@@ -280,6 +280,13 @@ fn sections(ends: &[usize]) -> Vec<Section> {
 /// 记号和它顶着的原地址
 type Links = Vec<(String, String)>;
 
+/// 地址里的记号：Word 会把远程模板的 `file:///` 写成 `file:////`，前面的斜杠不比
+fn mark_of(url: &str) -> &str {
+    url.strip_prefix("file:")
+        .unwrap_or(url)
+        .trim_start_matches('/')
+}
+
 /// 借 Word 另存前去掉的外链改指各不相同的记号，另存后按记号还原：Word 存盘会给关系重编号，照编号对不上。
 fn mark_links(original: &Package, copy: &[u8]) -> Result<(Vec<u8>, Links)> {
     let mut quiet = Package::read(copy)?;
@@ -361,7 +368,10 @@ pub(crate) fn convert_strict(bytes: &[u8], word: &dyn Word, cancel: &Cancel) -> 
             let Some(target) = rel.attribute_node("Target") else {
                 continue;
             };
-            if let Some(k) = links.iter().position(|(m, _)| target.value() == m) {
+            if let Some(k) = links
+                .iter()
+                .position(|(m, _)| mark_of(target.value()) == mark_of(m))
+            {
                 found[k] = true;
                 let url = crate::xml::escape_attr(&links[k].1).replace('\'', "&apos;");
                 edits.push((target.range_value(), url));
@@ -387,7 +397,7 @@ pub(crate) fn convert_strict(bytes: &[u8], word: &dyn Word, cancel: &Cancel) -> 
         || links.iter().any(|(_, url)| !targets.contains(url))
         || targets
             .iter()
-            .any(|t| t.starts_with(engine_core::office::NOWHERE))
+            .any(|t| mark_of(t).starts_with(mark_of(engine_core::office::NOWHERE)))
     {
         return Err(Error::VerifyFailed("Word 另存后外链对不上".into()));
     }
@@ -658,7 +668,14 @@ mod strict_tests {
                 let rels = "word/_rels/document.xml.rels";
                 let x = pkg.get_str(rels)?;
                 assert!(!x.contains("example.org"));
-                let x = x.replace("rId1\"", "rId9\"").replace("rId2\"", "rId1\"");
+                let x = x
+                    .replace("rId1\"", "rId9\"")
+                    .replace("rId2\"", "rId1\"")
+                    // 真 Word 会给远程模板多写一条斜杠
+                    .replace(
+                        "file:///engine-removed-link-1",
+                        "file:////engine-removed-link-1",
+                    );
                 pkg.set(rels, x.into_bytes());
                 Ok(Saved {
                     base: Some(pkg.write()?),
@@ -689,5 +706,102 @@ mod strict_tests {
         assert!(got.contains(&image("rId9", "https://example.org/a.png?x=1&amp;y=2")));
         assert!(got.contains(&image("rId1", "https://example.org/b.png")));
         assert_eq!(doc.text().unwrap().trim(), "正文");
+    }
+
+    /// 真 Word 另存以后外链图片、远程模板都还在（站主本机的 Strict 副本，只读）：
+    ///   ENGINE_WORD_REAL=<放真实副本的目录> cargo test -p engine-word --features samples --lib strict_links_survive_word -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn strict_links_survive_word() {
+        const REL: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+        let (a, b, t) = (
+            "https://example.org/a.png?x=1&y=2",
+            "https://example.org/b.png",
+            "https://example.org/base.dotx",
+        );
+        let root = std::env::var("ENGINE_WORD_REAL").unwrap();
+        let mut done = 0;
+        for file in std::fs::read_dir(format!("{root}/strict")).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|e| e != "docx") {
+                continue;
+            }
+            let mut pkg = Package::read(&std::fs::read(path).unwrap()).unwrap();
+            let doc = "word/document.xml";
+            let rels = "word/_rels/document.xml.rels";
+            let picture = |id: &str, n: usize| {
+                format!(
+                    r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing"><wp:extent cx="360000" cy="360000"/><wp:docPr id="{n}" name="p{n}"/><a:graphic xmlns:a="http://purl.oclc.org/ooxml/drawingml/main"><a:graphicData uri="http://purl.oclc.org/ooxml/drawingml/picture"><pic:pic xmlns:pic="http://purl.oclc.org/ooxml/drawingml/picture"><pic:nvPicPr><pic:cNvPr id="{n}" name="p{n}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="{REL}" r:link="{id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="360000" cy="360000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+                )
+            };
+            let xml = pkg.get_str(doc).unwrap();
+            let at = xml.find("<w:body>").unwrap() + "<w:body>".len();
+            let xml = format!(
+                "{}{}{}{}",
+                &xml[..at],
+                picture("rIdA9", 90001),
+                picture("rIdB9", 90002),
+                &xml[at..]
+            );
+            pkg.set(doc, xml.into_bytes());
+            let link = |id: &str, kind: &str, url: &str| {
+                format!(
+                    r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{}" TargetMode="External"/>"#,
+                    crate::xml::escape_attr(url)
+                )
+            };
+            let xml = pkg.get_str(rels).unwrap().replace(
+                "</Relationships>",
+                &(link("rIdA9", "image", a) + &link("rIdB9", "image", b) + "</Relationships>"),
+            );
+            pkg.set(rels, xml.into_bytes());
+            let xml = pkg.get_str("word/settings.xml").unwrap();
+            let at = ["proofState", "mirrorMargins", "zoom", "settings"]
+                .iter()
+                .find_map(|k| {
+                    let i = xml.find(&format!("<w:{k}"))?;
+                    Some(i + xml[i..].find('>')? + 1)
+                })
+                .unwrap();
+            let xml = format!(
+                r#"{}<w:attachedTemplate xmlns:r="{REL}" r:id="rIdT9"/>{}"#,
+                &xml[..at],
+                &xml[at..]
+            );
+            pkg.set("word/settings.xml", xml.into_bytes());
+            pkg.set(
+                "word/_rels/settings.xml.rels",
+                format!(
+                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{}</Relationships>"#,
+                    link("rIdT9", "attachedTemplate", t)
+                )
+                .into_bytes(),
+            );
+            let bytes = pkg.write().unwrap();
+            let out = convert_strict(&bytes, &LocalWord, &Cancel::new());
+            let out = match out {
+                Ok(out) => out,
+                Err(e) => panic!("第 {} 份：{e} {:?}", done + 1, e.detail()),
+            };
+            let all: Vec<_> = out
+                .package()
+                .names()
+                .iter()
+                .filter(|n| n.ends_with(".rels"))
+                .flat_map(|n| crate::package::relationships(out.package(), n))
+                .collect();
+            for (url, kind) in [(a, "/image"), (b, "/image"), (t, "/attachedTemplate")] {
+                assert!(
+                    all.iter().any(|r| r.2 == url && r.1.ends_with(kind)),
+                    "{url}"
+                );
+            }
+            assert!(!out.package().is_strict());
+            let want = Document::open(&bytes).unwrap().text().unwrap();
+            assert_eq!(want, out.text().unwrap());
+            done += 1;
+        }
+        assert!(done > 0);
+        println!("{done} 份");
     }
 }

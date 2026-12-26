@@ -231,6 +231,69 @@ fn strict_drawings_and_text_direction_are_converted() {
     }
 }
 
+/// 真 Word 存 Strict 的写法：形状、组合并在 `wp:` 里，框里的字是 `wne:txbxContent`。
+#[test]
+fn strict_text_boxes_are_read_and_converted() {
+    let shape = |id: u32, text: &str| {
+        format!(
+            r#"<wp:wsp><wp:cNvPr id="{id}" name="框"/><wp:cNvSpPr txBox="1"/><wp:spPr><a:prstGeom prst="rect"/></wp:spPr><wp:txbx><wne:txbxContent><w:p><w:pPr><w:spacing w:before="6pt"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p></wne:txbxContent></wp:txbx><wp:bodyPr/></wp:wsp>"#
+        )
+    };
+    let drawing = |id: u32, kind: &str, inner: &str| {
+        format!(
+            r#"<w:drawing><wp:inline><wp:extent cx="1in" cy="1in"/><wp:docPr id="{id}" name="图"/><a:graphic xmlns:a="http://purl.oclc.org/ooxml/drawingml/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessing{kind}">{inner}</a:graphicData></a:graphic></wp:inline></w:drawing>"#
+        )
+    };
+    let group = format!(
+        r#"<wp:wgp><wp:cNvGrpSpPr/><wp:grpSpPr/><wp:grpSp><wp:cNvPr id="8" name="组"/><wp:cNvGrpSpPr/><wp:grpSpPr/>{}</wp:grpSp></wp:wgp>"#,
+        shape(9, "组合里的字")
+    );
+    let strict = format!(
+        r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:wp="http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing" xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml"><w:body><w:p><w:r>{}{}</w:r></w:p><w:p><w:r><w:t>正文</w:t></w:r></w:p></w:body></w:document>"#,
+        drawing(1, "Shape", &shape(5, "框里的字")),
+        drawing(2, "Group", &group)
+    );
+    let bytes = zip_of(&[
+        ("[Content_Types].xml", MIN_CT.as_bytes()),
+        ("_rels/.rels", MIN_RELS.as_bytes()),
+        ("word/document.xml", strict.as_bytes()),
+    ]);
+    let args = serde_json::json!({"file": "strict.docx", "query": "里的字"});
+    let found = common::call_docx("word_find", args, &bytes).unwrap();
+    assert_eq!(found.data["total"], 2, "{}", found.text);
+    let args = serde_json::json!({"file": "strict.docx", "edits": [
+        {"para": 4, "starts_with": "正文", "text": "新正文"},
+    ]});
+    let out = common::call_docx("word_edit", args, &bytes).unwrap();
+    let engine_core::call::AttachmentContent::Bytes(edited) = &out.attachments[0].content else {
+        panic!("要字节")
+    };
+    let doc = Document::open(edited).unwrap();
+    let xml = doc.package().get_str("word/document.xml").unwrap();
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    const M: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessing";
+    let count = |ns: &str, name: &str| {
+        tree.descendants()
+            .filter(|n| n.has_tag_name((ns, name)))
+            .count()
+    };
+    let (shape, group) = (format!("{M}Shape"), format!("{M}Group"));
+    assert_eq!(count(&shape, "wsp"), 2);
+    assert_eq!(count(&shape, "cNvPr"), 2);
+    assert_eq!(count(&shape, "bodyPr"), 2);
+    assert_eq!(count(&group, "wgp"), 1);
+    assert_eq!(count(&group, "grpSp"), 1);
+    assert_eq!(count(&group, "cNvPr"), 1);
+    assert_eq!(count(engine_word::NS_W, "txbxContent"), 2);
+    assert_eq!(xml.matches(r#"w:before="120""#).count(), 2);
+    let text = doc.text().unwrap();
+    assert!(
+        text.contains("新正文") && text.contains("组合里的字"),
+        "{} {text}",
+        out.text
+    );
+}
+
 #[test]
 fn strict_open_xml_reads_and_returns_transitional_edits() {
     use engine_core::call::AttachmentContent;

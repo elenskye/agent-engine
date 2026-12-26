@@ -2663,6 +2663,10 @@ fn real_update_transplant() {
         let Ok(base) = Document::open(&bytes) else {
             continue;
         };
+        // Strict 文件整份转成常规写法，不逐部件比（见 `tests/open.rs`）
+        if rel.starts_with("strict/") {
+            continue;
+        }
         docs += 1;
         let t = std::time::Instant::now();
         // 自己当 Word 的：逐字节一样

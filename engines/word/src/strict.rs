@@ -10,8 +10,10 @@ pub(crate) enum Space {
     Drawing,
     /// 图表：百分数就是整数
     Chart,
-    /// 图在正文里的位置这类，只有长度
+    /// `wp:`：图在正文里的位置；Word 把形状、组合、画布的元素也写在这里（见 [`Shape`]）
     Placed,
+    /// 图片这类，只有长度
+    Other,
 }
 impl Space {
     /// `tail` 是网址去掉 `http://purl.oclc.org/ooxml/` 剩下的。
@@ -20,9 +22,42 @@ impl Space {
             "wordprocessingml/main" => Self::Word,
             "drawingml/main" => Self::Drawing,
             "drawingml/chart" => Self::Chart,
-            t if t.starts_with("drawingml/") => Self::Placed,
+            "drawingml/wordprocessingDrawing" => Self::Placed,
+            t if t.starts_with("drawingml/") => Self::Other,
             _ => return None,
         })
+    }
+}
+/// 常规写法里形状、组合、画布各有自己的命名空间。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    Canvas,
+    Group,
+    Single,
+}
+impl Shape {
+    /// `up` 是外一层的；开头那几个元素换一种，其余跟着外一层。
+    pub fn of(el: &El, up: Option<Self>) -> Option<Self> {
+        match el.local() {
+            "wpc" => Some(Self::Canvas),
+            "wgp" | "grpSp" | "graphicFrame" => Some(Self::Group),
+            "wsp" => Some(Self::Single),
+            _ => up,
+        }
+    }
+    /// 换成这一种的前缀，在元素上声明一次
+    pub fn rename(self, el: &mut El) {
+        let (prefix, tail) = match self {
+            Self::Canvas => ("wpc", "Canvas"),
+            Self::Group => ("wpg", "Group"),
+            Self::Single => ("wps", "Shape"),
+        };
+        el.name = format!("{prefix}:{}", el.local());
+        el.set_attr(
+            &format!("xmlns:{prefix}"),
+            &format!("http://schemas.microsoft.com/office/word/2010/wordprocessing{tail}"),
+        );
+        el.rebuild_start();
     }
 }
 pub(crate) fn convert(el: &mut El, space: Space, sides: bool) -> std::result::Result<bool, String> {
