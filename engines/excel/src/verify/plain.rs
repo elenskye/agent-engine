@@ -85,25 +85,54 @@ fn rewrite(xml: &str) -> Option<String> {
     String::from_utf8(w.into_inner()).ok()
 }
 
-/// 包里的 XML 部件：(名字, 解压后的字节)；上限照 `max`。
-fn parts(bytes: &[u8], max: u64) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| Error::VerifyFailed)?;
-    let mut out = vec![];
-    for i in 0..zip.len() {
-        let f = zip.by_index(i).map_err(|_| Error::VerifyFailed)?;
-        let name = f.name().unwrap_or_default().to_string();
-        let mut b = vec![];
-        f.take(max.saturating_add(1))
-            .read_to_end(&mut b)
-            .map_err(|_| Error::VerifyFailed)?;
-        if b.len() as u64 > max {
+/// 部件开头到根元素的开始标签为止的字（找不到就是整份能认的字）：大表不用整份解压。
+fn opening(mut f: impl Read, max: u64) -> Result<String> {
+    let mut out: Vec<u8> = vec![];
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = f.read(&mut chunk).map_err(|_| Error::VerifyFailed)?;
+        out.extend_from_slice(&chunk[..n]);
+        if out.len() as u64 > max {
             return Err(Error::TooLarge {
                 limit_mb: max / (1024 * 1024),
             });
         }
-        out.push((name, b));
+        let good = std::str::from_utf8(&out)
+            .unwrap_or_else(|e| std::str::from_utf8(&out[..e.valid_up_to()]).unwrap_or_default());
+        if n == 0 || rooted(good) {
+            return Ok(good.to_string());
+        }
     }
-    Ok(out)
+}
+
+/// 读到根元素的开始标签了。
+fn rooted(xml: &str) -> bool {
+    let mut r = NsReader::from_str(xml);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(_) | Event::Empty(_)) => return true,
+            Ok(Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+    }
+}
+
+fn is_xml(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".xml")
+}
+
+/// 整个部件；上限照 `max`。
+fn whole(f: impl Read, max: u64) -> Result<Vec<u8>> {
+    let mut b = vec![];
+    f.take(max.saturating_add(1))
+        .read_to_end(&mut b)
+        .map_err(|_| Error::VerifyFailed)?;
+    if b.len() as u64 > max {
+        return Err(Error::TooLarge {
+            limit_mb: max / (1024 * 1024),
+        });
+    }
+    Ok(b)
 }
 
 /// 核对读的那份：没有带前缀的主命名空间部件、共享字符串和样式也在 calamine 找的地方（工作簿目录下的
@@ -137,14 +166,13 @@ pub(crate) fn plain(bytes: &[u8], max: u64) -> Result<Cow<'_, [u8]>> {
     }
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| Error::VerifyFailed)?;
     let mut changed: Vec<(usize, String)> = vec![];
-    for (i, (name, b)) in parts(bytes, max)?.into_iter().enumerate() {
-        if !name.to_ascii_lowercase().ends_with(".xml") {
+    for i in 0..zip.len() {
+        let f = zip.by_index(i).map_err(|_| Error::VerifyFailed)?;
+        if !is_xml(&f.name().unwrap_or_default()) || !prefixed_root(&opening(f, max)?) {
             continue;
         }
-        let Ok(text) = String::from_utf8(b) else {
-            continue;
-        };
-        if prefixed_root(&text)
+        let f = zip.by_index(i).map_err(|_| Error::VerifyFailed)?;
+        if let Ok(text) = String::from_utf8(whole(f, max)?)
             && let Some(new) = rewrite(&text)
         {
             changed.push((i, new));
@@ -188,17 +216,21 @@ pub(crate) fn plain(bytes: &[u8], max: u64) -> Result<Cow<'_, [u8]>> {
 
 /// 写入器改写过的部件（和原文件比字节不一样、或新加的 `.xml`）里，根上不该再有带前缀的主命名空间元素。
 pub(crate) fn prefixes_gone(before: &[u8], after: &[u8], max: u64) -> Result<()> {
-    let old = parts(before, max)?;
-    for (name, b) in parts(after, max)? {
-        if !name.to_ascii_lowercase().ends_with(".xml") {
+    let mut old = zip::ZipArchive::new(Cursor::new(before)).map_err(|_| Error::VerifyFailed)?;
+    let mut new = zip::ZipArchive::new(Cursor::new(after)).map_err(|_| Error::VerifyFailed)?;
+    for i in 0..new.len() {
+        let f = new.by_index(i).map_err(|_| Error::VerifyFailed)?;
+        let name = f.name().unwrap_or_default().to_string();
+        if !is_xml(&name) || !prefixed_root(&opening(f, max)?) {
             continue;
         }
-        if old.iter().any(|(n, ob)| *n == name && *ob == b) {
-            continue;
-        }
-        if let Ok(text) = std::str::from_utf8(&b)
-            && prefixed_root(text)
-        {
+        let now = whole(new.by_index(i).map_err(|_| Error::VerifyFailed)?, max)?;
+        let same = match old.by_name(&name) {
+            Ok(f) => whole(f, max)? == now,
+            Err(_) => false,
+        };
+        // 不是 UTF-8 的认不出根元素，照旧放过（别处的核对会拦）
+        if !same && std::str::from_utf8(&now).is_ok() {
             return Err(Error::VerifyFailed);
         }
     }

@@ -267,6 +267,40 @@ pub(crate) fn check_size(bytes: &[u8], open: &Open<'_>) -> Result<()> {
     Ok(())
 }
 
+/// 表 XML 解压后超过它，只改几格时就只读、只核对用得着的行（`docs/decisions.md`「大表」）；小表整张读也就几十毫秒。
+const BIG_SHEET: usize = 2 * 1024 * 1024;
+
+#[cfg(feature = "samples")]
+thread_local! {
+    static BIG: std::cell::Cell<usize> = const { std::cell::Cell::new(BIG_SHEET) };
+}
+
+/// 换一个门槛跑 `f`（测试对拍用）：0 是每张表都只读用得着的行，`usize::MAX` 是都整张读。
+#[cfg(feature = "samples")]
+pub fn with_big_sheet<T>(bytes: usize, f: impl FnOnce() -> T) -> T {
+    let old = BIG.with(|c| c.replace(bytes));
+    let out = f();
+    BIG.with(|c| c.set(old));
+    out
+}
+
+pub(crate) fn big_sheet() -> usize {
+    #[cfg(feature = "samples")]
+    return BIG.with(std::cell::Cell::get);
+    #[cfg(not(feature = "samples"))]
+    BIG_SHEET
+}
+
+/// 只改格子的一批（没有查找替换、填充、排序、备注、超链接、增删行列）。
+pub(crate) fn only_cells(request: &Edit) -> bool {
+    let rest = Edit {
+        changes: vec![],
+        check_only: false,
+        ..request.clone()
+    };
+    !request.changes.is_empty() && rest == Edit::default()
+}
+
 /// 改文件的工具共用的外壳（取消、空请求由各入口先查）：原文件大小 → 认格式 → CSV 交给 `csv` →
 /// .xlsx、.xlsm 先按 ZIP 头里写的大小挡一道部件（真解压时还按实际字节数卡）→ `write` → 新文件大小 →
 /// `verify` 独立核对 → 只预览时去掉字节。别的格式只读。

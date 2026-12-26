@@ -335,6 +335,12 @@ impl<'a> Package<'a> {
         self.lower.get(&name.to_lowercase()).cloned()
     }
 
+    /// 部件解压后多大（ZIP 头里写的）；没有这个部件是 0。
+    pub(crate) fn size(&self, name: &str) -> u64 {
+        let name = self.actual(name).unwrap_or_default();
+        self.zip.borrow_mut().by_name(&name).map_or(0, |f| f.size())
+    }
+
     pub(crate) fn has(&self, name: &str) -> bool {
         self.actual(name).is_some()
     }

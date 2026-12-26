@@ -17,6 +17,7 @@ mod chart_part;
 mod charts;
 mod columns;
 mod copy;
+mod cut;
 pub(crate) mod format;
 mod images;
 mod links;
@@ -946,6 +947,13 @@ pub fn compare(
     request: &crate::edit::Edit,
     open: &crate::Open<'_>,
 ) -> Result<()> {
+    // 大表只改几格：没点名、逐字节一样的行先一起拿掉（`cut.rs`）。
+    let step = crate::steps::step("核对：没动的行");
+    let less = cut::reduced(before, after, request, open.limits.max_part)?;
+    drop(step);
+    let (before, after) = less
+        .as_ref()
+        .map_or((before, after), |(a, b)| (a.as_slice(), b.as_slice()));
     let step = crate::steps::step("核对：改写的部件读得通");
     pkg::rewritten_parts_sound(before, after, open.limits.max_part)?;
     drop(step);

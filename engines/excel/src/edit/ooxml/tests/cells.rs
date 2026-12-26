@@ -264,7 +264,7 @@ fn a_part_is_limited_by_what_it_unpacks_to() {
     assert!(matches!(result, Err(Error::Damaged { .. })), "{result:?}");
     // 调用方的上限比部件小：报太大，不说坏了
     let honest = book_of(&[("S", &numbered(300))], &[], "");
-    let result = Workbook::read(&honest, 2000, None);
+    let result = Workbook::read(&honest, 2000, None, None);
     assert!(
         matches!(result, Err(Error::TooLarge { .. })),
         "{:?}",

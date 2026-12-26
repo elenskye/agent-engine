@@ -9,6 +9,7 @@ mod cells;
 mod charts;
 mod columns;
 mod create;
+mod cut;
 mod fresh;
 mod legacy;
 mod links;
@@ -32,6 +33,7 @@ mod write;
 use charts::*;
 use columns::*;
 use create::*;
+use cut::*;
 use legacy::*;
 use links::*;
 use model::*;
@@ -88,7 +90,8 @@ pub(crate) fn edit(bytes: &[u8], request: &Edit, open: &Open<'_>) -> crate::Resu
         cancel.check()?;
     }
     let step = crate::steps::step("写：读整份模型");
-    let workbook = Workbook::read(bytes, open.limits.max_part, cancel);
+    let only = crate::edit::only_cells(request).then_some(request);
+    let workbook = Workbook::read(bytes, open.limits.max_part, only, cancel);
     drop(step);
     if let Some(cancel) = cancel {
         cancel.check()?;
@@ -840,7 +843,7 @@ pub(crate) fn put_cells(
     if cells.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut book = Workbook::read(data, max_part, cancel)?;
+    let mut book = Workbook::read(data, max_part, None, cancel)?;
     let has_styles = book.has_styles;
     for (sheet, col, row, put) in cells {
         let i = book

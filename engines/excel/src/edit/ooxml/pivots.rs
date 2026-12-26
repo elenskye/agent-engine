@@ -74,7 +74,7 @@ impl CacheAt {
     }
 
     /// 数据源在哪张表的哪一块（表加范围、认得出的名称）。
-    fn place(&self) -> Option<(usize, Area)> {
+    pub(super) fn place(&self) -> Option<(usize, Area)> {
         match &self.source {
             Source::Range { sheet, area }
             | Source::Name {

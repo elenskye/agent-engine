@@ -259,6 +259,8 @@ impl<'a> Zip<'a> {
 pub(super) struct Kept {
     /// 小写的表名。
     sheets: HashSet<String>,
+    /// 共享字符串、样式和日期系统：原有的都没变。
+    stable: bool,
 }
 
 impl Kept {
@@ -306,7 +308,10 @@ impl Kept {
         if !(shared("sharedStrings")? && shared("styles")?)
             || date1904(old, &wb_old)? != date1904(new, &wb_new)?
         {
-            return Ok(Kept { sheets });
+            return Ok(Kept {
+                sheets,
+                stable: false,
+            });
         }
         let now = new.sheets()?;
         for (name, rel) in old.sheets()? {
@@ -318,7 +323,15 @@ impl Kept {
                 sheets.insert(name.to_lowercase());
             }
         }
-        Ok(Kept { sheets })
+        Ok(Kept {
+            sheets,
+            stable: true,
+        })
+    }
+
+    /// 一样的字节在新旧两份里读出来一定一样（共享字符串、样式、日期系统没变或只往后加）。
+    pub(super) fn stable(&self) -> bool {
+        self.stable
     }
 
     /// 这张表（表名不分大小写）新旧读出来一定一样。

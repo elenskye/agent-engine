@@ -66,6 +66,8 @@ pub(super) struct Sheet {
     pub(super) notes: Vec<(u32, u32)>,
     pub(super) note_parts: NoteParts,
     pub(super) changed: bool,
+    /// 大表只改几格时没解析的行（`cut.rs`）；整张都在 `rows` 里的是 `None`。
+    pub(super) cut: Option<Cut>,
 }
 
 pub(super) fn parse_sheet(
@@ -199,6 +201,7 @@ pub(super) fn parse_sheet(
         notes: vec![],
         note_parts: NoteParts::default(),
         changed: false,
+        cut: None,
     })
 }
 

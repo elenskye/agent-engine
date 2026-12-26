@@ -572,10 +572,10 @@ impl Sheet {
 
     pub(super) fn xml(&self) -> String {
         let p = &self.pfx;
+        let kept = self.cut.as_ref().map_or(0, Cut::len);
         let mut out =
-            String::with_capacity(self.head.len() + self.tail.len() + self.rows.len() * 64);
+            String::with_capacity(self.head.len() + self.tail.len() + self.rows.len() * 64 + kept);
         let (mut first, mut last_col, mut last_row, mut first_row) = (MAX_COL, 0, 0, 0);
-        let mut body = String::new();
         for r in &self.rows {
             if !r.cells.is_empty() {
                 first_row = if first_row == 0 { r.r } else { first_row };
@@ -583,10 +583,22 @@ impl Sheet {
                 first = first.min(r.cells[0].col);
                 last_col = last_col.max(r.cells[r.cells.len() - 1].col);
             }
+        }
+        if let Some((c1, r1, c2, r2)) = self.cut.as_ref().and_then(Cut::used) {
+            first_row = if first_row == 0 {
+                r1
+            } else {
+                first_row.min(r1)
+            };
+            last_row = last_row.max(r2);
+            first = first.min(c1);
+            last_col = last_col.max(c2);
+        }
+        let write = |r: &Row, body: &mut String| {
             body.push_str(&format!("<{p}row r=\"{}\"{}", r.r, r.attrs));
             if r.cells.is_empty() {
                 body.push_str("/>");
-                continue;
+                return;
             }
             body.push('>');
             for c in &r.cells {
@@ -596,7 +608,7 @@ impl Sheet {
                 }
             }
             body.push_str(&format!("</{p}row>"));
-        }
+        };
         // 已使用范围。
         let head = if first_row > 0 {
             with_dimension(
@@ -611,7 +623,10 @@ impl Sheet {
             self.head.clone()
         };
         out.push_str(&head);
-        out.push_str(&body);
+        match &self.cut {
+            Some(cut) => cut.write(&self.rows, &mut out, &write),
+            None => self.rows.iter().for_each(|r| write(r, &mut out)),
+        }
         out.push_str(&self.tail);
         out
     }

@@ -34,7 +34,7 @@ pub(crate) fn write_block(
     cancel: Option<&Cancel>,
     block: Block<'_>,
 ) -> crate::Result<Result<Written, String>> {
-    let mut book = Workbook::read(data, max_part, cancel)?;
+    let mut book = Workbook::read(data, max_part, None, cancel)?;
     let i = match book.sheet_index(block.sheet) {
         Ok(i) => i,
         Err(why) => return Ok(Err(why)),

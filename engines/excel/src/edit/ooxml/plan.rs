@@ -160,14 +160,43 @@ pub(super) fn texts_of(xml: &str, local: &str) -> Result<Vec<String>, String> {
     Ok(nodes.iter().map(|n| n.text(xml)).collect())
 }
 
+/// 只改格子的一批：每张表要改的格 (列, 行)。改到表格对象的表头（改列名，整份的公式要跟着改）时交 `None`，都整张读。
+fn cells_by_sheet(
+    request: &Edit,
+    refs: &[(String, String)],
+    tables: &[Table],
+) -> Option<Vec<Vec<(u32, u32)>>> {
+    let mut out = vec![vec![]; refs.len()];
+    for c in &request.changes {
+        let want = c.sheet.trim();
+        let i = match want.is_empty() {
+            true => (refs.len() == 1).then_some(0),
+            false => crate::book::pick_sheet(refs.iter().map(|r| r.0.as_str()), want),
+        };
+        // 表名、位置认不出的，规划时拒绝
+        let (Some(i), Some((col, row))) = (i, parse_addr(&c.cell)) else {
+            continue;
+        };
+        if tables
+            .iter()
+            .any(|t| t.sheet == i && t.now.header > 0 && row == t.now.area.first_row)
+        {
+            return None;
+        }
+        out[i].push((col, row));
+    }
+    Some(out)
+}
+
 impl Workbook {
-    /// 打开要改的工作簿。每个部件按真解压的字节卡 `max_part`。
+    /// 打开要改的工作簿。每个部件按真解压的字节卡 `max_part`。`only` 是只改格子的请求：大表只读用得着的行（`cut.rs`）。
     pub(super) fn read(
         data: &[u8],
         max_part: u64,
+        only: Option<&Edit>,
         cancel: Option<&Cancel>,
     ) -> crate::Result<Workbook> {
-        Workbook::load(data, max_part, cancel).map_err(|fail| match fail {
+        Workbook::load(data, max_part, only, cancel).map_err(|fail| match fail {
             Fail::Engine(e) => e,
             Fail::Reject(_) if cancel.is_some_and(Cancel::is_cancelled) => Error::Cancelled,
             Fail::Reject(_) => Error::Damaged { part: "工作簿" },
@@ -176,10 +205,15 @@ impl Workbook {
 
     #[cfg(test)]
     pub(super) fn open(data: &[u8], cancel: Option<&Cancel>) -> crate::Result<Workbook> {
-        Workbook::read(data, Limits::default().max_part, cancel)
+        Workbook::read(data, Limits::default().max_part, None, cancel)
     }
 
-    pub(super) fn load(data: &[u8], max: u64, cancel: Option<&Cancel>) -> Result<Workbook, Fail> {
+    pub(super) fn load(
+        data: &[u8],
+        max: u64,
+        only: Option<&Edit>,
+        cancel: Option<&Cancel>,
+    ) -> Result<Workbook, Fail> {
         let pkg = Package::open(data, max)?;
         let paths = Paths::find(&pkg)?;
         let part = |name: &str| pkg.read(name);
@@ -221,17 +255,40 @@ impl Workbook {
         if !closed || refs.is_empty() {
             return Err(bad().into());
         }
-        let (mut sheets, mut tables) = (vec![], vec![]);
-        for (name, target) in refs {
-            check_cancel(cancel)?;
-            let xml = part(&target)?.ok_or_else(bad)?;
-            let rels = part(&crate::pkg::rels_of(&target))?;
-            let mut sheet = parse_sheet(name, target.clone(), &xml, rels.as_deref(), cancel)?;
-            inspect_notes(&pkg, rels.as_deref(), &mut sheet)?;
-            match read_tables(&part, sheets.len(), &target, rels.as_deref()) {
-                Ok(found) => tables.extend(found),
+        let mut tables: Vec<Table> = vec![];
+        // 每张表的关系部件，和表格对象读不读得懂
+        let mut around = vec![];
+        for (i, (_, target)) in refs.iter().enumerate() {
+            let rels = part(&crate::pkg::rels_of(target))?;
+            let odd = match read_tables(&part, i, target, rels.as_deref()) {
+                Ok(found) => {
+                    tables.extend(found);
+                    false
+                }
                 Err(Fail::Engine(e)) => return Err(e.into()),
-                Err(Fail::Reject(_)) => sheet.fixed.push("表格对象"),
+                Err(Fail::Reject(_)) => true,
+            };
+            around.push((rels, odd));
+        }
+        let mut wanted = only.and_then(|e| cells_by_sheet(e, &refs, &tables));
+        let mut sheets = vec![];
+        for (i, ((name, target), (rels, odd))) in refs.into_iter().zip(&around).enumerate() {
+            check_cancel(cancel)?;
+            let cells = wanted.as_mut().map(|w| std::mem::take(&mut w[i]));
+            let big = pkg.size(&target) >= crate::edit::big_sheet() as u64;
+            if big && cells.as_ref().is_some_and(Vec::is_empty) {
+                sheets.push(unread(name, target));
+                continue;
+            }
+            let xml = part(&target)?.ok_or_else(bad)?;
+            let rels = rels.as_deref();
+            let mut sheet = match cells {
+                Some(cells) => parse_some(name, target, xml, rels, &cells, cancel)?,
+                None => parse_sheet(name, target, &xml, rels, cancel)?,
+            };
+            inspect_notes(&pkg, rels, &mut sheet)?;
+            if *odd {
+                sheet.fixed.push("表格对象");
             }
             sheets.push(sheet);
         }
@@ -270,6 +327,18 @@ impl Workbook {
             chart_formulas.extend(texts_of(&part(&name)?.unwrap_or_default(), "f")?);
         }
         let pivots = read_pivots(&pkg, &workbook, &sheets, &tables, cancel)?;
+        if wanted.is_some() {
+            // 透视表数据源的表头那一行，写出时要比改没改
+            for (i, area) in pivots.caches.iter().filter_map(|c| c.place()) {
+                if sheets[i].head.is_empty() {
+                    let (name, target) = (sheets[i].name.clone(), sheets[i].part.clone());
+                    let xml = part(&target)?.ok_or_else(bad)?;
+                    let rels = around[i].0.as_deref();
+                    sheets[i] = parse_some(name, target, xml, rels, &[], cancel)?;
+                }
+                sheets[i].take_row(area.first_row)?;
+            }
+        }
         let mut book = Workbook {
             tables,
             sheets,
