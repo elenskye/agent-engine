@@ -1256,3 +1256,75 @@ fn delimiter_reference() {
     });
     assert!(broken.is_err());
 }
+
+#[test]
+fn a3_pending_delete() {
+    let d = open(&samples::build_math());
+    let mut a = MathOp::display(1, "italic", "u", Some("(1)"));
+    a.number_mode = Some("seq".into());
+    let mut b = MathOp::display(1, "italic", "v", Some("auto"));
+    b.number_mode = Some("seq".into());
+    let (d, _, _) = after(&edit::apply(&d, &[a, b]).unwrap());
+    let xml = main_xml(&d);
+    let pos = xml.find("<m:t>2</m:t>").unwrap();
+    let left = xml[..pos].rfind("<m:r>").unwrap();
+    let right = pos + xml[pos..].find("</m:r>").unwrap() + 6;
+    let mut pkg = d.into_package();
+    pkg.set(
+        "word/document.xml",
+        format!(
+            "{}<w:ins w:id=\"8\">{}</w:ins>{}",
+            &xml[..left],
+            &xml[left..right],
+            &xml[right..]
+        )
+        .into_bytes(),
+    );
+    assert!(matches!(
+        edit::apply(&open(&pkg), &[MathOp::delete(1, "u")]),
+        Err(Error::BadRange(_))
+    ));
+}
+
+#[test]
+fn a3_stale_reference() {
+    let d = open(&samples::build_math());
+    let mut a = MathOp::display(1, "italic", "u", Some("(1)"));
+    a.number_mode = Some("seq".into());
+    let (d, _, _) = after(&edit::apply(&d, &[a]).unwrap());
+    let xml = main_xml(&d).replacen("<m:t>1</m:t>", "<m:t>2</m:t>", 1);
+    let mut pkg = d.into_package();
+    pkg.set("word/document.xml", xml.into_bytes());
+    let d = open(&pkg);
+    assert_eq!(math::list(&d).unwrap()[0].number.as_deref(), Some("(2)"));
+    let ops: Vec<engine_word::refs::RefOp> = serde_json::from_value(
+        serde_json::json!([{"op":"add_cross_ref","para":1,"starts_with":"italic","to":{"math":1}}]),
+    )
+    .unwrap();
+    let out = engine_word::refs::apply(&d, &ops, &engine_core::Cancel::new()).unwrap();
+    assert!(main_xml(&Document::open(&out.bytes).unwrap()).contains("<m:t>(1)</m:t>"));
+}
+
+#[test]
+fn a3_unrelated_series() {
+    let d = open(&samples::build_math());
+    let mut a = MathOp::display(1, "italic", "u", Some("(1)"));
+    a.number_mode = Some("seq".into());
+    let (d, _, _) = after(&edit::apply(&d, &[a]).unwrap());
+    let xml = main_xml(&d);
+    let at = xml.find("SEQ Equation").unwrap();
+    let end = at + xml[at..].find("</w:p>").unwrap();
+    let mut pkg = d.into_package();
+    pkg.set(
+        "word/document.xml",
+        format!(
+            r#"{}<w:fldSimple w:instr=" SEQ Other "><w:r><w:t>1</w:t></w:r></w:fldSimple>{}"#,
+            &xml[..end],
+            &xml[end..]
+        )
+        .into_bytes(),
+    );
+    let d = open(&pkg);
+    assert!(edit::apply(&d, &[MathOp::renumber(1, "u", "(4)")]).is_err());
+    after(&edit::apply(&d, &[MathOp::replace(2, "x", "z")]).unwrap());
+}

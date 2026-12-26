@@ -474,7 +474,7 @@ pub fn check(ops: &[RefOp]) -> std::result::Result<(), String> {
                 if to.math == Some(0) {
                     return Err(format!("{at}的 to.math 从 1 算起"));
                 }
-                if to.note.is_some() && o.show == Some(Show::Text) {
+                if to.note.is_some() && !to.placed() && o.show == Some(Show::Text) {
                     return Err(format!(
                         "{at}：脚注只能引用编号（label_number、number）、页码或上方下方"
                     ));

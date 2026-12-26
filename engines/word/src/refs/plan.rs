@@ -1503,11 +1503,15 @@ impl<'a> Cx<'a> {
             x.has_tag_name((crate::NS_M, "oMath"))
                 && crate::math::tag_of(&crate::math::latex_of(*x).0).as_deref() == Some(number)
         });
-        let shown = if show == Show::Number {
-            number.trim_matches(['(', '（', ')', '）'])
-        } else {
+        let inner = if show == Show::Number {
             number
+                .strip_prefix('(')
+                .and_then(|s| s.strip_suffix(')'))
+                .or_else(|| number.strip_prefix('（').and_then(|s| s.strip_suffix('）')))
+        } else {
+            None
         };
+        let shown = inner.unwrap_or(number);
         let Some(node) = node else {
             let q = self.ps[f.number_para.unwrap_or(f.para) - 1];
             if q.descendants()
@@ -1554,68 +1558,86 @@ impl<'a> Cx<'a> {
             })
             .and_then(|x| x.parent())
             .ok_or_else(|| na("先用 word_math_edit 的 number_mode:seq 把字编号转成域"))?;
-        let mut runs: Vec<_> = hash
+        let runs: Vec<_> = hash
             .next_siblings()
             .skip(1)
             .filter(|x| x.is_element() && matches!(x.tag_name().name(), "r" | "d"))
             .collect();
-        let mut split = None;
-        if show == Show::Number && runs.len() == 1 && runs[0].tag_name().name() == "d" {
-            let inner = runs[0]
+        let mut first = runs.first().ok_or_else(|| na("找不到编号"))?.range().start;
+        let mut end = runs.last().ok_or_else(|| na("找不到编号"))?.range().end;
+        let mut start_split = ("", "");
+        let mut end_split = ("", "");
+        if inner.is_some() && runs.len() == 1 && runs[0].tag_name().name() == "d" {
+            let e = runs[0]
                 .children()
                 .find(|c| c.has_tag_name((crate::NS_M, "e")))
                 .ok_or_else(|| na("括号里没有编号"))?;
-            runs = inner.children().filter(|x| x.is_element()).collect();
-        } else if show == Show::Number && runs.len() == 1 {
-            let run = runs[0];
-            let t = run
-                .children()
-                .find(|x| x.has_tag_name((crate::NS_M, "t")) && x.text() == Some(number))
-                .ok_or_else(|| na("编号无法单独包书签"))?;
-            let start = patch::start_tag_end(self.src, t);
-            let close = run
-                .descendants()
-                .find(|x| x.has_tag_name((crate::NS_M, "t")))
-                .and_then(|t| t.first_child())
-                .ok_or_else(|| na("编号内容为空"))?
+            first = patch::start_tag_end(self.src, e);
+            end = e
+                .last_child()
+                .ok_or_else(|| na("括号里没有编号"))?
                 .range()
                 .end;
-            if &self.src[start..close] != number {
-                return Err(na("编号含转义字符"));
+        } else if inner.is_some() {
+            // 只在边界落在 run 内时拆开，复制 run 的格式，域代码和中间各段原样留下。
+            for left in [true, false] {
+                let mut texts = runs.iter().flat_map(|r| r.children()).filter(|x| {
+                    (x.has_tag_name((crate::NS_M, "t")) || is(x, "t"))
+                        && x.text().is_some_and(|s| !s.is_empty())
+                });
+                let t = if left {
+                    texts.next()
+                } else {
+                    texts.next_back()
+                }
+                .ok_or_else(|| na("找不到编号括号"))?;
+                let run = t.parent().ok_or_else(|| na("找不到编号"))?;
+                if run
+                    .children()
+                    .filter(|x| x.is_element() && !x.tag_name().name().ends_with("Pr"))
+                    .count()
+                    != 1
+                {
+                    return Err(na("编号范围不明"));
+                }
+                let text = t.first_child().ok_or_else(|| na("编号内容为空"))?.range();
+                let raw = &self.src[text.clone()];
+                let (at, split, bracket) = if left {
+                    (&mut first, &mut start_split, number.chars().next())
+                } else {
+                    (&mut end, &mut end_split, number.chars().next_back())
+                };
+                let bracket = bracket.ok_or_else(|| na("编号为空"))?;
+                if raw.len() == bracket.len_utf8() && raw.starts_with(bracket) {
+                    *at = if left {
+                        run.range().end
+                    } else {
+                        run.range().start
+                    };
+                } else {
+                    *at = if left {
+                        raw.strip_prefix(bracket).map(|s| text.end - s.len())
+                    } else {
+                        raw.strip_suffix(bracket).map(|s| text.start + s.len())
+                    }
+                    .ok_or_else(|| na("编号括号范围不明"))?;
+                    let r = run.range();
+                    let prefix = &self.src[r.start..text.start];
+                    let suffix = &self.src[text.end..r.end];
+                    *split = (suffix, prefix);
+                }
             }
-            split = Some((start, close));
-        } else if show == Show::Number {
-            if runs.len() < 3 {
-                return Err(na("编号范围无法确定"));
-            }
-            runs.pop();
-            runs.remove(0);
         }
-        let first = runs.first().ok_or_else(|| na("找不到编号"))?.range().start;
-        let end = runs.last().ok_or_else(|| na("找不到编号"))?.range().end;
-        let key = split.unwrap_or((first, end));
+        let key = (first, end);
         let name = if let Some(name) = self.math_marks.get(&key) {
             name.clone()
         } else {
             let name = self.new_name();
             let bid = self.ids.bookmark();
             let (a, b) = self.mark_xml(bid, &name);
-            if let Some((start, close)) = split {
-                let prefix = &self.src[first..start];
-                let suffix = &self.src[close..end];
-                let first_char = number.find(shown).ok_or_else(|| na("编号范围不明"))?;
-                let last = first_char + shown.len();
-                plan.pieces.push(Piece::plain(
-                    (start, close),
-                    format!(
-                        "{}{suffix}{a}{prefix}{shown}{suffix}{b}{prefix}{}",
-                        &number[..first_char],
-                        &number[last..]
-                    ),
-                ));
-            } else {
-                plan.pieces.push(Piece::plain((first, first), a));
-                plan.pieces.push(Piece::plain((end, end), b));
+            for (at, (before, after), mark) in [(first, start_split, a), (end, end_split, b)] {
+                plan.pieces
+                    .push(Piece::plain((at, at), format!("{before}{mark}{after}")));
             }
             plan.counts.push(("书签", 1));
             plan.ids.push("书签");
@@ -1813,7 +1835,8 @@ impl<'a> Cx<'a> {
             };
             (name, code, prefill, look, format!("{} {n}", kind.name()))
         };
-        let math = to.math.is_some() && matches!(look, Look::MarkText);
+        let formula = to.math.filter(|_| matches!(look, Look::MarkText));
+        let math = formula.is_some();
         let xml = fields::field_with_cache(&self.w, a.rpr_at(at), &code, &prefill, math);
         if math {
             plan.counts.push(("公式", 1));
@@ -1830,8 +1853,8 @@ impl<'a> Cx<'a> {
             para,
             code: code.clone(),
             target: name.clone(),
-            look: if math {
-                Look::Formula(prefill.clone())
+            look: if let Some(index) = formula {
+                Look::Formula(index, show)
             } else {
                 look
             },

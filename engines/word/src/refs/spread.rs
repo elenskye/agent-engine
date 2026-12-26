@@ -580,7 +580,10 @@ fn attempt(
             },
         )?;
         for d in &out.changed {
-            let note = ops[d.op].to.as_ref().is_some_and(|t| t.note.is_some());
+            let note = ops[d.op]
+                .to
+                .as_ref()
+                .is_some_and(|t| t.note.is_some() && !t.placed());
             let text = d.text.clone().unwrap_or_default();
             let target = match &goals[d.op] {
                 Goal::Wrap(_, None, _) => match ops[d.op].to.as_ref().and_then(|t| t.math) {
@@ -690,7 +693,7 @@ fn attempt(
     }
     done.parts.sort();
     let new = Document::open(&done.bytes)?;
-    prove(&new, spots, &mine, &mut done.changed).map_err(Error::VerifyFailed)?;
+    prove(&new, spots, ops, &mut done.changed).map_err(Error::VerifyFailed)?;
     Ok(done)
 }
 
@@ -727,6 +730,7 @@ fn prove(
     changed: &mut [RefDone],
 ) -> std::result::Result<(), String> {
     let err = |e: Error| e.to_string();
+    let mut formulas = None;
     let texts = Texts::of(new);
     let st = Stories::of(new, &texts).map_err(err)?;
     let walks = st.walks().map_err(err)?;
@@ -780,13 +784,18 @@ fn prove(
                     return Err(format!("{at}的交叉引用或它指着的书签「{name}」不在"));
                 };
                 let words: Vec<&str> = code.split(' ').collect();
-                if ops[c.op].to.as_ref().is_some_and(|t| t.math.is_some())
-                    && words.first() == Some(&"REF")
-                    && !words.contains(&"\\P")
-                    && ops[c.op].show.unwrap_or_default() != super::Show::AboveBelow
-                    && c.text.as_deref().is_some_and(|expected| m.text != expected)
-                {
-                    return Err(format!("{at}的公式书签没有包住所选编号"));
+                if let Some(index) = ops[c.op].to.as_ref().and_then(|t| t.math) {
+                    if formulas.is_none() {
+                        formulas = Some(crate::math::list(new).map_err(err)?);
+                    }
+                    if !check::formula_matches(
+                        formulas.as_deref().unwrap_or_default(),
+                        index,
+                        ops[c.op].show.unwrap_or_default(),
+                        m,
+                    ) {
+                        return Err(format!("{at}的公式书签没有包住所选编号"));
+                    }
                 }
                 let want = match words.first() {
                     Some(&"REF") if !words.iter().any(|x| ["\\N", "\\P"].contains(x)) => {
@@ -818,4 +827,44 @@ fn prove(
         c.finish();
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "samples"))]
+#[test]
+fn a3_short_bookmark_and_matching_cache() {
+    use crate::math::edit::{self, MathOp};
+    let doc = Document::open(&crate::samples::build_places(false).write().unwrap()).unwrap();
+    let op = MathOp::display(1, "第一章", "x", Some("(12)"));
+    let doc = Document::open(&edit::apply(&doc, &[op]).unwrap().bytes).unwrap();
+    let ops: Vec<RefOp> = serde_json::from_value(serde_json::json!([{
+        "op":"add_cross_ref", "in":"header", "para":1, "starts_with":"页眉",
+        "to":{"math":1}, "show":"number"
+    }]))
+    .unwrap();
+    let mut out = super::apply(&doc, &ops, &Cancel::new()).unwrap();
+    let mut pkg = Document::open(&out.bytes).unwrap().into_package();
+    let xml = pkg.get_str("word/document.xml").unwrap();
+    let at = xml.find(">12</m:t>").unwrap();
+    let begin = xml[..at].rfind("<w:bookmarkStart").unwrap();
+    // 把第一位移到书签外，缓存也跟着少一位，编号本身没动。
+    let xml = format!(
+        "{}<m:r><m:t>1</m:t></m:r>{}",
+        &xml[..begin],
+        xml[begin..].replacen(">12</m:t>", ">2</m:t>", 1)
+    );
+    pkg.set("word/document.xml", xml.into_bytes());
+    let header = pkg
+        .get_str("word/header1.xml")
+        .unwrap()
+        .replace(">12<", ">2<");
+    pkg.set("word/header1.xml", header.into_bytes());
+    let bad = Document::open(&pkg.write().unwrap()).unwrap();
+    let texts = Texts::of(&bad);
+    let stories = Stories::of(&bad, &texts).unwrap();
+    let spots = [spot_of(&stories, &ops[0]).unwrap()];
+    assert!(
+        prove(&bad, &spots, &ops, &mut out.changed)
+            .unwrap_err()
+            .contains("公式书签")
+    );
 }

@@ -343,7 +343,10 @@ pub(crate) fn tag_of(latex: &str) -> Option<String> {
                 if depth == 0 {
                     let inner = &latex[at..at + i];
                     return Some(if star {
-                        inner.to_string()
+                        // 全角括号和数字分属正文、数学 run 时，LaTeX 保留字体，编号只取显示文字。
+                        inner
+                            .replace(r"\text{（}", "（")
+                            .replace(r"\text{）}", "）")
                     } else {
                         format!("({inner})")
                     });

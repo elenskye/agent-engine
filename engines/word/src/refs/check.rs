@@ -24,7 +24,7 @@ use crate::{NS_R, NS_W};
 pub(crate) enum Expect {
     /// 等于书签里的字
     MarkText,
-    Formula(String),
+    Formula(usize, super::Show),
     /// 照段落先后的上方、下方
     Direction,
     /// 自己数的脚注、尾注号
@@ -383,6 +383,32 @@ pub(super) fn count_seq(
         .collect())
 }
 
+/// 从重算后的原生编号读整号，独立核对书签和引用，不能拿旧域缓存作准。
+pub(super) fn formula_matches(
+    formulas: &[crate::math::Formula],
+    index: usize,
+    show: super::Show,
+    mark: &walk::WMark,
+) -> bool {
+    let Some(f) = formulas.get(index.saturating_sub(1)) else {
+        return false;
+    };
+    f.number_para == Some(mark.para)
+        && mark.end_para == Some(mark.para)
+        && f.bookmarks.contains(&mark.name)
+        && f.number.as_deref().is_some_and(|n| {
+            let expected = if show == super::Show::Number {
+                n.strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(')'))
+                    .or_else(|| n.strip_prefix('（').and_then(|s| s.strip_suffix('）')))
+                    .unwrap_or(n)
+            } else {
+                n
+            };
+            mark.text == expected
+        })
+}
+
 pub(crate) fn verify(
     doc: &Document,
     bytes: &[u8],
@@ -390,6 +416,7 @@ pub(crate) fn verify(
     wants: &[(usize, Want)],
     allowed: &BTreeSet<String>,
 ) -> std::result::Result<Found, String> {
+    let mut formulas = None;
     let old_pkg = doc.package();
     let new_pkg = read(bytes).map_err(|e| format!("新文件打不开：{e}"))?;
     let main = doc.main_part();
@@ -605,8 +632,16 @@ pub(crate) fn verify(
                     return Err(format!("{at}的交叉引用指着的书签「{target}」不在"));
                 };
                 let ok = match look {
-                    Expect::Formula(expected) => {
-                        m.text == *expected && hits.iter().all(|h| h.result == *expected)
+                    Expect::Formula(index, show) => {
+                        if formulas.is_none() {
+                            formulas = Some(
+                                Document::open(bytes)
+                                    .and_then(|d| crate::math::list(&d))
+                                    .map_err(|e| e.to_string())?,
+                            );
+                        }
+                        formula_matches(formulas.as_deref().unwrap_or_default(), *index, *show, m)
+                            && hits.iter().all(|h| h.result == m.text)
                     }
                     Expect::MarkText => hits.iter().all(|h| h.result == m.text),
                     Expect::Direction => {

@@ -778,3 +778,53 @@ fn header_math_ref() {
         assert!(header.contains(" REF ") && header.contains("(3)"));
     }
 }
+
+#[test]
+fn a3_note_caption() {
+    let mut pkg = build_places(false);
+    let xml = pkg.get_str("word/footnotes.xml").unwrap().replace("第一条的第二段。",r#"表 </w:t></w:r><w:fldSimple w:instr=" SEQ 表 \r 2 "><w:r><w:t>2</w:t></w:r></w:fldSimple><w:r><w:t> 样本"#);
+    pkg.set("word/footnotes.xml", xml.into_bytes());
+    let out = link_up(
+        &open(&pkg),
+        json!([{"op":"add_cross_ref","para":1,"starts_with":"第一章","to":{"caption":"表 2","in":"footnote","note":1}}]),
+    );
+    assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+    let xml = common::part(&out.bytes, "word/document.xml");
+    assert!(xml.contains(" REF ") && xml.contains("表 2") && !xml.contains("NOTEREF"));
+}
+
+#[test]
+fn a3_header_number() {
+    let doc = open(&build_places(false));
+    let op = engine_word::math::edit::MathOp::display(1, "第一章", "x", Some("(12)"));
+    let out = engine_word::math::edit::apply(&doc, &[op]).unwrap();
+    let mut pkg = Document::open(&out.bytes).unwrap().into_package();
+    let xml = pkg.get_str("word/document.xml").unwrap().to_string();
+    let start = xml.find("<m:d>").unwrap();
+    let end = xml[start..].find("</m:d>").unwrap() + start + 6;
+    for chunks in [
+        &["(1", "2", ")"][..],
+        &["（", "1", "2）"],
+        &["1", "2"],
+        &["(12", ")"],
+        &["(", "12)"],
+    ] {
+        let runs: String = chunks
+            .iter()
+            .map(|s| format!("<m:r><m:t>{s}</m:t></m:r>"))
+            .collect();
+        pkg.set(
+            "word/document.xml",
+            format!("{}{}{}", &xml[..start], runs, &xml[end..]).into_bytes(),
+        );
+        let result = link_up(
+            &open(&pkg),
+            json!([{"op":"add_cross_ref","in":"header","para":1,"starts_with":"页眉","to":{"math":1},"show":"number"}]),
+        );
+        assert!(result.rejected.is_empty(), "{:?}", result.rejected);
+        assert!(
+            common::part(&result.bytes, "word/header1.xml").contains(">12<"),
+            "{chunks:?}"
+        );
+    }
+}
