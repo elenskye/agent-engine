@@ -67,12 +67,10 @@ pub(super) fn new_xlsx(
     if sheets.is_empty() || sheets.iter().all(|s| s.rows.is_empty()) {
         return Err("没有内容".into());
     }
-    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
+    let mut w = engine_core::opc::Writer::new();
     let mut put = |name: &str, text: &str| -> Result<(), String> {
-        w.start_file(name, opts).map_err(|e| e.to_string())?;
-        w.write_all(text.as_bytes()).map_err(|e| e.to_string())
+        w.put(name, text.as_bytes(), None)
+            .map_err(|e| e.to_string())
     };
     let overrides: String = (1..=sheets.len()).map(|i| format!(r#"<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#)).collect();
     put(
@@ -214,7 +212,7 @@ pub(super) fn new_xlsx(
             ),
         )?;
     }
-    let made = w.finish().map_err(|e| e.to_string())?.into_inner();
+    let made = w.finish().map_err(|e| e.to_string())?;
     if made.len() as u64 > limits.max_file {
         return Err(Error::too_large(limits.max_file).into());
     }

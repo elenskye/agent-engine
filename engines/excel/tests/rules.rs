@@ -176,7 +176,7 @@ fn verify_reads_requests_its_own_way() {
     assert!(bad.is_empty(), "核对借了写入器读请求的函数：{bad:#?}");
 }
 
-/// 包那一层：写入器共用 `crate::pkg`，核对用自己的 `verify/pkg.rs`，换算路径各走各的。
+/// 包那一层：写入器共用 `crate::pkg` 和它底下的 `engine_core::opc`，核对用自己的 `verify/pkg.rs`，换算路径各走各的。
 #[test]
 fn verify_reads_packages_its_own_way() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -186,9 +186,8 @@ fn verify_reads_packages_its_own_way() {
         .iter()
         .filter(|f| {
             let code = code(&std::fs::read_to_string(f).unwrap());
-            crate_paths(&code)
-                .iter()
-                .any(|p| p.starts_with("crate::pkg"))
+            let own = |p: &String| p.starts_with("crate::pkg");
+            crate_paths(&code).iter().any(own) || code.contains("opc")
         })
         .map(|f| f.display().to_string())
         .collect();

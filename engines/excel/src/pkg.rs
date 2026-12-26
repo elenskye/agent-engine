@@ -1,67 +1,19 @@
-//! OOXML 包（读的 `xlsx.rs` 和各写入器共用）：部件路径和关系的换算、按真解压的字节卡上限；写入器用的
+//! OOXML 包（读的 `xlsx.rs` 和各写入器共用）：部件路径和关系的换算（底层在 `engine_core::opc`）；写入器用的
 //! `Package`（读部件、关系、关系图、工作簿里的表）和 `repack`（改的重写、没改的按原压缩字节复制）。
 //! 核对（`verify/`）不用这里，自己在 `verify/pkg.rs` 另写一份，两边换算错了不会一起错。
 
 use crate::xml::attr;
 use crate::xml::patch::{El, parse};
 use crate::{Cancel, Error, Result};
+use engine_core::opc::{self, Writer};
+pub(crate) use engine_core::opc::{dir_of, rels_of};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read, Write};
-
-// ---------- 卡上限 ----------
-
-/// 解压出来的部件超过上限（放在 io 错误里带出来）。
-#[derive(Debug)]
-struct PartTooLarge;
-
-impl std::fmt::Display for PartTooLarge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "part too large")
-    }
-}
-
-impl std::error::Error for PartTooLarge {}
-
-/// 解压时数着字节，超过上限就报错（防压缩炸弹：声明的大小可能是假的）。
-pub(crate) struct Limited<R> {
-    pub(crate) inner: R,
-    pub(crate) left: u64,
-}
-
-impl<R: Read> Read for Limited<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        if n as u64 > self.left {
-            return Err(std::io::Error::other(PartTooLarge));
-        }
-        self.left -= n as u64;
-        Ok(n)
-    }
-}
-
-pub(crate) fn is_too_large(e: &std::io::Error) -> bool {
-    e.get_ref().is_some_and(|x| x.is::<PartTooLarge>())
-}
+use std::io::{Cursor, Read};
 
 // ---------- 路径 ----------
-
-/// 部件所在的目录（带结尾的 `/`）。
-pub(crate) fn dir_of(part: &str) -> &str {
-    part.rfind('/').map_or("", |i| &part[..=i])
-}
-
-/// 部件的关系文件。根的关系（`""`）是 `_rels/.rels`。
-pub(crate) fn rels_of(part: &str) -> String {
-    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
-    if dir.is_empty() {
-        format!("_rels/{file}.rels")
-    } else {
-        format!("{dir}/_rels/{file}.rels")
-    }
-}
 
 /// 关系文件 → 它是谁的关系；不是关系文件交 `None`。
 pub(crate) fn owner_of(rels: &str) -> Option<String> {
@@ -74,38 +26,18 @@ pub(crate) fn owner_of(rels: &str) -> Option<String> {
     Some(format!("{dir}/{file}"))
 }
 
-/// 关系里的 Target → 包里的路径（相对 `base` 目录，带结尾的 `/`；`/` 开头的从根算；`..` 往上）。
+/// 关系里的 Target → 包里的路径（相对 `base` 目录，带结尾的 `/`）；多余的 `..` 停在包根。
 pub(crate) fn resolve(base: &str, target: &str) -> String {
-    let joined = match target.strip_prefix('/') {
-        Some(abs) => abs.to_string(),
-        None => format!("{base}{target}"),
-    };
-    let mut parts: Vec<&str> = vec![];
-    for p in joined.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    parts.join("/")
+    opc::resolve(base, target, opc::AboveRoot::Clamp).unwrap_or_default()
 }
 
 /// 从 `from` 所在目录到 `to` 的相对写法（`to` 不在同一棵目录下时写成 `/` 开头的绝对路径，Excel 都认）。
 pub(crate) fn relative(from: &str, to: &str) -> String {
-    let base: Vec<&str> = dir_of(from).split('/').filter(|s| !s.is_empty()).collect();
-    let target: Vec<&str> = to.split('/').collect();
-    let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
-    if common == 0 && !base.is_empty() {
+    let (dir, to_dir) = (dir_of(from), dir_of(to));
+    if !dir.is_empty() && dir.split('/').next() != to_dir.split('/').next() {
         return format!("/{to}");
     }
-    format!(
-        "{}{}",
-        "../".repeat(base.len() - common),
-        target[common..].join("/")
-    )
+    opc::relative(from, to)
 }
 
 // ---------- 关系 ----------
@@ -267,6 +199,23 @@ pub(crate) fn damaged() -> Error {
     Error::Damaged { part: "工作簿" }
 }
 
+/// 打开部件出的错 → 本引擎的：超过上限 `max` 的是 `TooLarge`，别的都是这一部分坏了。
+pub(crate) fn part_error(e: opc::Error, part: &'static str, max: u64) -> Error {
+    match e {
+        opc::Error::TooLarge => Error::too_large(max),
+        _ => Error::Damaged { part },
+    }
+}
+
+/// 同 [`part_error`]，边解压边读时出的错。
+pub(crate) fn io_error(e: std::io::Error, part: &'static str, max: u64) -> Error {
+    if opc::too_large(&e) {
+        Error::too_large(max)
+    } else {
+        Error::Damaged { part }
+    }
+}
+
 /// 写入器要的文字：主命名空间带前缀的部件改写成默认命名空间；认不出的写法（默认命名空间另有所指）报不支持。
 fn for_write(text: String) -> Result<String> {
     match crate::xmlns::unprefix(&text) {
@@ -351,21 +300,10 @@ impl<'a> Package<'a> {
             return Ok(None);
         };
         let mut zip = self.zip.borrow_mut();
-        let f = zip.by_name(&name).map_err(|_| damaged())?;
-        if f.size() > self.max {
-            return Err(Error::too_large(self.max));
-        }
-        let mut r = Limited {
-            inner: f,
-            left: self.max,
-        };
-        let map = |e: std::io::Error| {
-            if is_too_large(&e) {
-                Error::too_large(self.max)
-            } else {
-                damaged()
-            }
-        };
+        let index = zip.index_for_name(&name).ok_or_else(damaged)?;
+        let mut r = opc::reader(&mut zip, index, self.max)
+            .map_err(|e| part_error(e, "工作簿", self.max))?;
+        let map = |e| io_error(e, "工作簿", self.max);
         let mut out = Vec::new();
         match stop {
             None => {
@@ -590,14 +528,8 @@ pub(crate) struct Repack {
 /// 第 2 档 0.13 秒，压出来和 Excel 自己存的一样大；第 1 档再快一点，但大三成）。
 const FAST_OVER: usize = 20 * 1024 * 1024;
 
-fn options(len: usize) -> zip::write::SimpleFileOptions {
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    if len > FAST_OVER {
-        opts.compression_level(Some(2))
-    } else {
-        opts
-    }
+fn level(len: usize) -> Option<i64> {
+    (len > FAST_OVER).then_some(2)
 }
 
 /// 写出新包：删的跳过，改的重写，别的按原压缩字节复制，新部件在最后。
@@ -615,12 +547,10 @@ pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Resul
         .map(|(k, v)| (k.to_lowercase(), v))
         .collect();
     let removed: HashSet<String> = job.removed.iter().map(|k| k.to_lowercase()).collect();
-    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut w = Writer::new();
     let failed = |_| Error::Damaged { part: "新文件" };
-    let put = |w: &mut zip::ZipWriter<Cursor<Vec<u8>>>, name: String, bytes: &[u8]| {
-        w.start_file(name, options(bytes.len())).map_err(failed)?;
-        w.write_all(bytes)
-            .map_err(|_| Error::Damaged { part: "新文件" })
+    let put = |w: &mut Writer, name: &str, bytes: &[u8]| {
+        w.put(name, bytes, level(bytes.len())).map_err(failed)
     };
     for i in 0..zip.len() {
         check()?;
@@ -643,32 +573,28 @@ pub(crate) fn repack(data: &[u8], job: Repack, cancel: Option<&Cancel>) -> Resul
                 }
                 drop(part);
                 let bytes = engine_core::office::relationship_bytes(text, &bom);
-                put(&mut w, name, &bytes)?;
+                put(&mut w, &name, &bytes)?;
             }
-            Some(text) => put(&mut w, name, text.as_bytes())?,
+            Some(text) => put(&mut w, &name, text.as_bytes())?,
             None => {
                 let f = zip.by_index_raw(i).map_err(|_| damaged())?;
-                w.raw_copy_file(f).map_err(failed)?;
+                w.copy(f).map_err(failed)?;
             }
         }
     }
     for (name, part) in job.created {
         check()?;
         match part {
-            NewPart::Text(text) => put(&mut w, name, text.as_bytes())?,
-            NewPart::Bytes(data) => {
-                w.start_file(name, options(data.len())).map_err(failed)?;
-                w.write_all(&data)
-                    .map_err(|_| Error::Damaged { part: "新文件" })?;
-            }
+            NewPart::Text(text) => put(&mut w, &name, text.as_bytes())?,
+            NewPart::Bytes(data) => put(&mut w, &name, &data)?,
             NewPart::Raw(src) => {
                 let index = zip.index_for_name(&src).ok_or_else(damaged)?;
                 let f = zip.by_index_raw(index).map_err(|_| damaged())?;
-                w.raw_copy_file_rename(f, name).map_err(failed)?;
+                w.copy_as(f, &name).map_err(failed)?;
             }
         }
     }
-    Ok(w.finish().map_err(failed)?.into_inner())
+    w.finish().map_err(failed)
 }
 
 #[cfg(test)]
@@ -714,7 +640,7 @@ mod tests {
         );
     }
 
-    /// 迁到 `engine_core::opc` 之前的行为：多余的 `..` 停在包根。
+    /// 和迁到 `engine_core::opc` 之前一样：多余的 `..` 停在包根。
     #[test]
     fn odd_targets() {
         for (base, target, want) in [
@@ -748,6 +674,7 @@ mod tests {
     /// 原包不规矩但读得了：目录条目、数据描述符、额外字段、Stored 和 Deflated 混着、类型清单不在最前。
     #[test]
     fn repacked_bytes_stay_the_same() {
+        use std::io::Write;
         use zip::write::{FullFileOptions, SimpleFileOptions};
         let time = zip::DateTime::from_date_and_time(2024, 5, 6, 7, 8, 10).unwrap();
         let utf16: Vec<u8> = "\u{feff}<r/>"

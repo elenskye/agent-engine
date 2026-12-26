@@ -11,9 +11,10 @@ use crate::cancel::Cancel;
 use crate::error::{Error, Result};
 use crate::flow::{Flow, Scanned};
 use crate::formula::{no_prefix, translate};
-use crate::pkg::{Limited, Rel, dir_of, is_too_large, parse_rels, rels_of};
+use crate::pkg::{Rel, dir_of, io_error, parse_rels, part_error, rels_of};
 use crate::value::{Cell, NumKind, OFFSET_1904, Value, builtin_kind, code_kind, iso_serial};
 use crate::xml::{attr, ooxml_unescape, unescape_text};
+use engine_core::opc;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use std::collections::HashMap;
@@ -64,7 +65,7 @@ pub(crate) struct XSheet {
 /// quick-xml 的错误 → 本引擎的：解压超过上限的是 `TooLarge`，别的都是这一部分坏了。
 fn xml_error(e: quick_xml::Error, part: &'static str, max_part: u64) -> Error {
     match &e {
-        quick_xml::Error::Io(io) if is_too_large(io) => Error::too_large(max_part),
+        quick_xml::Error::Io(io) if opc::too_large(io) => Error::too_large(max_part),
         _ => Error::Damaged { part },
     }
 }
@@ -84,7 +85,7 @@ fn actual(zip: &Zip, lower: &HashMap<String, String>, name: &str) -> Option<Stri
     }
     lower
         .get(&name.to_lowercase())
-        .or_else(|| lower.get(&percent_decoded(name).to_lowercase()))
+        .or_else(|| lower.get(&opc::decoded_name(name)?.to_lowercase()))
         .cloned()
 }
 
@@ -100,35 +101,16 @@ fn with_part<T>(
     let Some(actual) = actual(zip, lower, name) else {
         return Ok(None);
     };
-    let too_large = || Error::too_large(max_part);
     let mut zip = zip.clone();
-    let file = zip.by_name(&actual).map_err(|_| Error::Damaged { part })?;
-    if file.size() > max_part {
-        return Err(too_large());
-    }
-    let mut br = BufReader::with_capacity(
-        64 * 1024,
-        Limited {
-            inner: file,
-            left: max_part,
-        },
-    );
-    let head = br.fill_buf().map_err(|e| {
-        if is_too_large(&e) {
-            too_large()
-        } else {
-            Error::Damaged { part }
-        }
-    })?;
+    let index = zip.index_for_name(&actual);
+    let index = index.ok_or(Error::Damaged { part })?;
+    let file = opc::reader(&mut zip, index, max_part).map_err(|e| part_error(e, part, max_part))?;
+    let mut br = BufReader::with_capacity(64 * 1024, file);
+    let head = br.fill_buf().map_err(|e| io_error(e, part, max_part))?;
     if head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]) {
         let mut all = vec![];
-        br.read_to_end(&mut all).map_err(|e| {
-            if is_too_large(&e) {
-                too_large()
-            } else {
-                Error::Damaged { part }
-            }
-        })?;
+        br.read_to_end(&mut all)
+            .map_err(|e| io_error(e, part, max_part))?;
         let mut c = Cursor::new(xml_text(all).into_bytes());
         return f(&mut c).map(Some);
     }
@@ -148,13 +130,8 @@ fn part_text(
 ) -> Result<Option<String>> {
     with_part(zip, lower, max_part, name, part, |r| {
         let mut bytes = vec![];
-        r.read_to_end(&mut bytes).map_err(|e| {
-            if is_too_large(&e) {
-                Error::too_large(max_part)
-            } else {
-                Error::Damaged { part }
-            }
-        })?;
+        r.read_to_end(&mut bytes)
+            .map_err(|e| io_error(e, part, max_part))?;
         Ok(String::from_utf8(bytes)
             .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
     })
@@ -169,27 +146,6 @@ fn xml_text(bytes: Vec<u8>) -> String {
             .into_owned();
     }
     String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-}
-
-fn percent_decoded(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && b[i + 1].is_ascii_hexdigit()
-            && b[i + 2].is_ascii_hexdigit()
-        {
-            let hex = |x: u8| (x as char).to_digit(16).unwrap_or(0) as u8;
-            out.push(hex(b[i + 1]) * 16 + hex(b[i + 2]));
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// 一段字符串 XML 里 `<t>` 的字（富文本各段拼起来，注音 `rPh` 不算）。
@@ -781,14 +737,6 @@ fn parse_sheet(
     })
 }
 
-fn io_error(e: std::io::Error, part: &'static str, max_part: u64) -> Error {
-    if is_too_large(&e) {
-        Error::too_large(max_part)
-    } else {
-        Error::Damaged { part }
-    }
-}
-
 /// 跳到 `</sheetData>`（或 `</x:sheetData>`）后面，交回找到了没有。格子里的字都是转义过的，不会有原样的 `</`；
 /// Excel 也不写 CDATA。
 fn skip_rows(src: &mut dyn BufRead) -> std::io::Result<bool> {
@@ -1278,11 +1226,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn escapes_and_paths() {
-        assert_eq!(
-            percent_decoded("worksheets/sheet%201.xml"),
-            "worksheets/sheet 1.xml"
-        );
+    fn end_tags() {
         assert!(
             is_end_tag(b"<row/></")
                 && is_end_tag(b"</x:")

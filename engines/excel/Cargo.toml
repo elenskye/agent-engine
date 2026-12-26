@@ -15,7 +15,7 @@ samples = []
 [dependencies]
 calamine = "^0.38.0"
 encoding_rs = "^0.8.44"
-engine-core = { path = "../../core", features = ["encoding"] }
+engine-core = { path = "../../core", features = ["encoding", "opc"] }
 # 插图前处理（转格式、转正、SVG 清洗）和认图片格式：`excel_image`
 engine-image = { path = "../image", features = ["codecs", "svg"] }
 memchr = "^2.8.3"
