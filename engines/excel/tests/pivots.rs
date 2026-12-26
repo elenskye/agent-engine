@@ -535,6 +535,56 @@ fn deleting_drops_the_pivot_formats() {
     assert!(verify::table(&source, &bad, &request(ask_json), &open).is_err());
 }
 
+/// 扩展里跟着透视表的条件格式（`x14:conditionalFormatting pivot="1"`，范围在 `xm:sqref`）也去掉：别的规则、别的扩展
+/// 照旧，去空的 `ext`、`extLst` 不留；核对查得出留着的。
+#[test]
+fn deleting_drops_the_extended_pivot_formats() {
+    const SHEET: &str = "xl/worksheets/sheet2.xml";
+    let rule = |pivot: &str, at: &str, id: u32| {
+        format!(
+            "<x14:conditionalFormatting xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\"{pivot}><x14:cfRule type=\"iconSet\" priority=\"{id}\" id=\"{{00000000-0000-0000-0000-00000000000{id}}}\"><x14:iconSet iconSet=\"3Triangles\"><x14:cfvo type=\"percent\"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type=\"percent\"><xm:f>33</xm:f></x14:cfvo><x14:cfvo type=\"percent\"><xm:f>67</xm:f></x14:cfvo></x14:iconSet></x14:cfRule><xm:sqref>{at}</xm:sqref></x14:conditionalFormatting>"
+        )
+    };
+    let ext = |rules: &str| {
+        format!(
+            "<ext xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" uri=\"{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}\"><x14:conditionalFormattings>{rules}</x14:conditionalFormattings></ext>"
+        )
+    };
+    let ours = rule(" pivot=\"1\"", "B4:B5", 5);
+    let mine = rule("", "D1", 6);
+    let far = rule(" pivot=\"1\"", "Z90:Z91", 7);
+    let other = "<ext uri=\"{00000000-1111-2222-3333-444444444444}\"><x/></ext>";
+    let base = samples::pivot_xlsx();
+    let with = |list: &str| swapped(&base, SHEET, "</worksheet>", &format!("{list}</worksheet>"));
+    let ask = json!({"delete_pivots": [{"pivot": "数据透视表1"}]});
+    let open = Open::new("表.xlsx");
+    for (before, left) in [
+        (format!("<extLst>{}</extLst>", ext(&ours)), String::new()),
+        (
+            format!("<extLst>{}{other}</extLst>", ext(&ours)),
+            format!("<extLst>{other}</extLst>"),
+        ),
+        (
+            format!("<extLst>{}</extLst>", ext(&format!("{ours}{mine}{far}"))),
+            format!("<extLst>{}</extLst>", ext(&format!("{mine}{far}"))),
+        ),
+    ] {
+        let source = with(&before);
+        let (out, _) = written(&source, ask.clone());
+        let sheet = part(&out, SHEET).unwrap();
+        assert!(sheet.ends_with(&format!("{left}</worksheet>")), "{sheet}");
+        assert_eq!(sheet.contains("<extLst>"), !left.is_empty());
+        // 写入器要是留着，核对不过
+        let bad = swapped(
+            &out,
+            SHEET,
+            &format!("{left}</worksheet>"),
+            &format!("{before}</worksheet>"),
+        );
+        assert!(verify::table(&source, &bad, &request(ask.clone()), &open).is_err());
+    }
+}
+
 // ---------- 改已有的 ----------
 
 /// 「台账」：流水做的透视表，自己一张表（行 地区，列 产品，值 金额 求和和计数「笔数」，筛选 日期）。

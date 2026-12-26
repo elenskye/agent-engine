@@ -731,6 +731,7 @@ fn edit_book(
         .into_iter()
         .chain(ref_warnings(&workbook, &ops))
         .chain(note_warnings(&workbook, &ops))
+        .chain(field_warnings(&workbook, &ops))
         .chain(span_warnings(&workbook, &ops, workbook_xml.as_deref()))
     {
         report.warn_all(w);

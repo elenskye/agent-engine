@@ -478,6 +478,14 @@ impl Tables {
         self.cells(&now, plan, want, books, read, cancel)
     }
 
+    /// `sheet`（小写）的第 `row` 行是不是表格对象的表头；不在表格对象里交 `None`。
+    pub(super) fn is_header(&self, sheet: &str, row: u32) -> Option<bool> {
+        self.0
+            .iter()
+            .find(|(s, t)| s == sheet && (t.area.1..=t.area.3).contains(&row))
+            .map(|(_, t)| t.header > 0 && t.area.1 == row)
+    }
+
     /// 每张表上表格对象的表头行、汇总行（小写的表名 → 行号）：`cells` 要比的格子都在这几行上。
     pub(super) fn edge_rows(&self) -> HashMap<String, HashSet<u32>> {
         let mut out: HashMap<String, HashSet<u32>> = HashMap::new();

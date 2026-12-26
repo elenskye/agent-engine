@@ -343,3 +343,44 @@ fn unreadable_vml_without_notes_shows_in_the_outline_as_the_edit_refuses() {
         );
     }
 }
+
+/// 表单控件：改的一侧和概况说同一个原因；VML 只差一个没闭合的标签也认得出控件；没有 `legacyDrawing` 指着的不算。
+#[test]
+fn form_controls_get_the_same_reason_on_both_sides() {
+    const VML: &str = "xl/drawings/vmlDrawing1.vml";
+    let shape = |kind: &str, junk: &str| {
+        format!(
+            "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><v:shape>{junk}<x:ClientData ObjectType=\"{kind}\"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape></xml>"
+        )
+    };
+    let base = samples::markers_xlsx();
+    let open = Open::new("markers.xlsx");
+    let add = serde_json::from_value::<engine_excel::edit::Edit>(json!({
+        "add_rows": [{ "sheet": "有批注", "after": 1, "rows": [["新"]] }]
+    }))
+    .unwrap();
+    for (vml, why) in [
+        (shape("Checkbox", ""), Fixed::FormControl),
+        (shape("Checkbox", "<br>"), Fixed::FormControl),
+        (shape("Note", "<br>"), Fixed::OddNotes),
+        ("<xml".to_string(), Fixed::OddNotes),
+    ] {
+        let bad = with_parts(&base, &[(VML, &vml)]);
+        let fixed = Book::open(&bad, &open)
+            .unwrap()
+            .sheet("有批注")
+            .unwrap()
+            .fixed;
+        let vml_reasons: Vec<&Fixed> = fixed
+            .iter()
+            .filter(|f| matches!(f, Fixed::FormControl | Fixed::OddNotes))
+            .collect();
+        assert_eq!(vml_reasons, [&why], "{vml}");
+        let refused = engine_excel::edit::edit(&bad, &open, &add).unwrap();
+        assert!(refused.bytes.is_none());
+        let text = refused.rejected.join("\n");
+        for one in [Fixed::FormControl, Fixed::OddNotes] {
+            assert_eq!(text.contains(one.label()), one == why, "{text}");
+        }
+    }
+}

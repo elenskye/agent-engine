@@ -847,29 +847,33 @@ pub(super) fn check_table(
     Ok(())
 }
 
-/// 表上（`worksheet` 的直属元素）跟着透视表的条件格式（`<conditionalFormatting pivot="1">`）的范围。
+/// 表上跟着透视表的条件格式的范围：`worksheet` 直属的 `<conditionalFormatting pivot="1" sqref="…">`，和扩展里
+/// `pivot="1"` 的（范围写在里面的 `xm:sqref`）。
 fn pivot_formats(xml: &str) -> Vec<Area> {
     use quick_xml::events::Event;
     let mut out = vec![];
     let mut r = quick_xml::Reader::from_str(xml);
-    let mut depth = 0usize;
-    let mut take = |e: &quick_xml::events::BytesStart, depth: usize| {
-        if depth == 1
-            && e.local_name().as_ref() == "conditionalFormatting"
-            && matches!(crate::xml::attr(e, "pivot").as_deref(), Some("1" | "true"))
-        {
-            let sq = crate::xml::attr(e, "sqref").unwrap_or_default();
-            out.extend(sq.split_whitespace().filter_map(range));
-        }
-    };
+    // 正在读的条件格式跟着透视表；正在读它的 `sqref`
+    let (mut ours, mut inside) = (false, false);
     loop {
         match r.read_event() {
-            Ok(Event::Start(e)) => {
-                take(&e, depth);
-                depth += 1;
+            Ok(Event::Start(e) | Event::Empty(e))
+                if e.local_name().as_ref() == "conditionalFormatting" =>
+            {
+                ours = matches!(crate::xml::attr(&e, "pivot").as_deref(), Some("1" | "true"));
+                let sq = crate::xml::attr(&e, "sqref").unwrap_or_default();
+                if ours {
+                    out.extend(sq.split_whitespace().filter_map(range));
+                }
             }
-            Ok(Event::Empty(e)) => take(&e, depth),
-            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::Start(e)) => inside = ours && e.local_name().as_ref() == "sqref",
+            Ok(Event::Text(t)) if inside => {
+                out.extend(t.split_whitespace().filter_map(range));
+            }
+            Ok(Event::End(e)) => {
+                inside = false;
+                ours &= e.local_name().as_ref() != "conditionalFormatting";
+            }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }

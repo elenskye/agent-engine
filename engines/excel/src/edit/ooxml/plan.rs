@@ -387,6 +387,75 @@ impl Workbook {
         }
     }
 
+    /// 要加行的表各自的表头行（表格对象的除外），照 `book::guess_header` 猜，和概况说的一样；下面一行没有内容的不算。
+    /// 要在共享字符串拿走之前算。
+    pub(super) fn guessed_headers(&self, ops: &[Op]) -> HashMap<usize, u32> {
+        let mut out = HashMap::new();
+        for op in ops {
+            let Op::AddRows { sheet, .. } = op else {
+                continue;
+            };
+            let Ok(i) = self.sheet_index(sheet) else {
+                continue;
+            };
+            let looks = |r: &Row| self.looks(r);
+            let rows = &self.sheets[i].rows;
+            let filled = |r: &crate::book::Row| r.cells.iter().any(|c| !c.is_blank());
+            let head: Vec<crate::book::Row> = rows
+                .iter()
+                .map(looks)
+                .filter(filled)
+                .take(crate::book::HEADER_LOOK)
+                .collect();
+            if let Some(h) = crate::book::guess_header(&head)
+                && rows.iter().any(|r| r.r == h + 1 && filled(&looks(r)))
+            {
+                out.insert(i, h);
+            }
+        }
+        out
+    }
+
+    /// 猜表头用的一行：只分得出公式、文字、别的值、空的。
+    fn looks(&self, r: &Row) -> crate::book::Row {
+        let cells = r
+            .cells
+            .iter()
+            .map(|c| {
+                let text = self.value_text(c);
+                crate::Cell {
+                    col: c.col,
+                    value: match c.t.as_deref() {
+                        _ if text.is_empty() => crate::Value::Empty,
+                        Some("s" | "inlineStr" | "str") => crate::Value::Text(text),
+                        _ => crate::Value::Number(0.0),
+                    },
+                    formula: c.f.as_ref().map(|f| f.text.clone()),
+                    stale: false,
+                }
+            })
+            .collect();
+        crate::book::Row {
+            row: r.r,
+            hidden: false,
+            cells,
+        }
+    }
+
+    /// 第 `after` 行后加的行照哪一行的样式：平常就是 `after`；它是表头（表格对象的，或猜的 `guessed`）时照下面那行，
+    /// 不把表头的粗体、底色抄进数据。
+    pub(super) fn styled_like(&self, i: usize, after: u32, guessed: Option<u32>) -> u32 {
+        let in_table = self.tables_on(i).find(|t| {
+            let a = t.now.area;
+            (a.first_row..=a.last_row).contains(&after)
+        });
+        let header = match in_table {
+            Some(t) => t.now.header > 0 && after == t.now.area.first_row,
+            None => guessed == Some(after),
+        };
+        if header { after + 1 } else { after }
+    }
+
     pub(super) fn sheet_names(&self) -> String {
         self.sheets
             .iter()

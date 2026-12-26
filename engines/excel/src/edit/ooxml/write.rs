@@ -205,6 +205,7 @@ pub(super) fn apply_edits(
     let mut workbook = pkg.read(&paths.workbook)?.ok_or_else(bad)?;
     let workbook_before = workbook.clone();
     let (date1904, has_styles) = (book.date1904, book.has_styles);
+    let headers = book.guessed_headers(ops);
     let strings = std::mem::take(&mut book.strings);
     let mut parts = Parts::new(&pkg);
     // 先按原行号修改格子（改格子、查找替换、超链接的显示字），再填充、排序。
@@ -310,6 +311,10 @@ pub(super) fn apply_edits(
         for other in book.sheets.iter_mut() {
             other.formulas_moved(&name, m, cancel)?;
         }
+        let like = match &step {
+            Step::Add { after, .. } => book.styled_like(i, *after, headers.get(&i).copied()),
+            _ => 0,
+        };
         // 落在表格对象里的新行：没给值的计算列照计算列的公式填上。这张表先加了列的，新行的值先换到加列以后的列号。
         let (filled, back) = match &step {
             Step::Add { after, rows, .. } => {
@@ -330,8 +335,15 @@ pub(super) fn apply_edits(
                     let cross = back.get(&col).copied().unwrap_or(col);
                     new_line_formula(f, &name, (Axis::Row, row, cross), after, count, &done)
                 };
-                book.sheets[i]
-                    .insert_rows(styles, has_styles, date1904, after, rows, &adjust, cancel)?;
+                book.sheets[i].insert_rows(
+                    styles,
+                    has_styles,
+                    date1904,
+                    (after, like),
+                    rows,
+                    &adjust,
+                    cancel,
+                )?;
             }
             Step::AddCols {
                 after,

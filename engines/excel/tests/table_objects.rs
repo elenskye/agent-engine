@@ -628,3 +628,54 @@ fn utf16_custom_xml_is_not_read_for_formulas() {
     let (out, _) = written(&source, json!({"delete_tables": ["明细"]}));
     assert!(book(&out).tables().iter().all(|t| t.name != "明细"));
 }
+
+/// 表头正下面加的行照第一行数据的样式，不带表头的；核对查得出带着的。猜的表头也照这条，标题行、普通行照旧抄上一行。
+#[test]
+fn rows_right_under_a_header_look_like_data() {
+    const SHEET: &str = "xl/worksheets/sheet1.xml";
+    let open = Open::new("表.xlsx");
+    let add = |sheet: &str, after: u32, values: &[&str]| -> engine_excel::edit::Edit {
+        serde_json::from_value(
+            json!({"add_rows": [{"sheet": sheet, "after": after, "rows": [values]}]}),
+        )
+        .unwrap()
+    };
+    let go = |bytes: &[u8], e: &engine_excel::edit::Edit| {
+        let mut out = engine_excel::edit::edit(bytes, &open, e).unwrap();
+        assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+        out.bytes.take().unwrap()
+    };
+    // 样本第 2 行是表头、第 3 行起 C 列是日期样式；给表头的 A2、B2 居中（样式 1）
+    let mut plain = samples::budget_xlsx();
+    for at in ["A2", "B2"] {
+        plain = swapped(
+            &plain,
+            SHEET,
+            &format!("<c r=\"{at}\" t"),
+            &format!("<c r=\"{at}\" s=\"1\" t"),
+        );
+    }
+    let (tabled, _) = written(
+        &plain,
+        json!({"add_tables": [{"sheet": "预算 表", "range": "A2:E5"}]}),
+    );
+    for source in [&plain, &tabled] {
+        let e = add("预算 表", 2, &["车费", "12", "2026-10-09"]);
+        let out = go(source, &e);
+        let xml = part(&out, SHEET).unwrap();
+        assert!(xml.contains("<c r=\"C3\" s=\"2\""), "{xml}");
+        assert!(!xml.contains("<c r=\"A3\" s=\"1\""), "{xml}");
+        assert!(!xml.contains("<c r=\"B3\" s=\"1\""), "{xml}");
+    }
+    // 核对：表头下的新行带着表头样式就不过
+    let e = add("预算 表", 2, &["车费", "12", "2026-10-09"]);
+    for source in [&plain, &tabled] {
+        let out = go(source, &e);
+        let bad = swapped(&out, SHEET, "<c r=\"B3\"", "<c r=\"B3\" s=\"1\"");
+        assert!(verify::compare(source, &out, &e, &open).is_ok());
+        assert!(verify::compare(source, &bad, &e, &open).is_err());
+    }
+    // 数据行后面加：照抄那一行
+    let xml = part(&go(&plain, &add("预算 表", 3, &["车费", "12"])), SHEET).unwrap();
+    assert!(!xml.contains("<c r=\"B4\" s=\"1\""), "{xml}");
+}

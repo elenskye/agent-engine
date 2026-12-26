@@ -1794,6 +1794,49 @@ pub(super) fn rel_id(e: &crate::xml::patch::El) -> Option<&str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// 扩展里跟着透视表的条件格式（`<x14:conditionalFormatting pivot="1">`，范围写在 `xm:sqref`）一并去掉；
+/// 一组去空了连它的 `ext` 去掉，`extLst` 去空了也去掉。
+fn drop_pivot_rules(xml: &str, root: &crate::xml::patch::El, areas: &[Area], patch: &mut Patches) {
+    let Some(list) = root.child("extLst") else {
+        return;
+    };
+    // `shallow` 不看子元素里面：这一段另解析（前缀的声明在根上，这里只按本地名认）
+    let Some(tree) = parse(&xml[list.start..list.end]) else {
+        return;
+    };
+    let hit = |cf: &crate::xml::patch::El| {
+        matches!(cf.attr("pivot"), Some("1" | "true"))
+            && cf.child("sqref").is_some_and(|s| {
+                s.text(&xml[list.start..list.end])
+                    .split_whitespace()
+                    .filter_map(|r| Area::parse(&r.replace('$', "")))
+                    .any(|a| areas.iter().any(|p| a.intersects(p)))
+            })
+    };
+    let mut cut: Vec<(usize, usize)> = vec![];
+    let mut whole = 0;
+    for ext in &tree.children {
+        let groups: Vec<_> = ext.kids("conditionalFormattings").collect();
+        let rules: Vec<_> = groups
+            .iter()
+            .flat_map(|g| g.kids("conditionalFormatting"))
+            .collect();
+        let gone: Vec<_> = rules.iter().filter(|cf| hit(cf)).collect();
+        if !gone.is_empty() && gone.len() == rules.len() && groups.len() == ext.children.len() {
+            cut.push((ext.start, ext.end));
+            whole += 1;
+        } else {
+            cut.extend(gone.iter().map(|cf| (cf.start, cf.end)));
+        }
+    }
+    if whole > 0 && whole == tree.children.len() {
+        cut = vec![(0, list.end - list.start)];
+    }
+    for (a, b) in cut {
+        patch.put(list.start + a, list.start + b, "");
+    }
+}
+
 /// 写出：在表格对象写好的 `bytes` 上，先建新表，再去掉删的透视表（部件、关系、没人用的缓存），换掉改的，加新的
 /// （缓存定义、空的记录、透视表、关系、内容类型、工作簿的 `pivotCaches`），自定义数字格式进样式表。
 /// 有拒绝（如工作簿结构保护，建不了新表）时交 `None`。
@@ -1903,6 +1946,7 @@ pub(super) fn write(
         let xml = pkg.read(&actual)?.ok_or_else(damaged)?;
         let root = crate::xml::patch::shallow(&xml).ok_or_else(damaged)?;
         let mut patch = Patches::default();
+        drop_pivot_rules(&xml, &root, areas, &mut patch);
         for cf in root.kids("conditionalFormatting") {
             let hit = matches!(cf.attr("pivot"), Some("1" | "true"))
                 && cf

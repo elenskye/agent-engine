@@ -49,8 +49,8 @@ pub(crate) struct XSheet {
     path: Option<String>,
     /// 从这张表的关系里看出来的：透视表、新式批注。
     rel_fixed: Vec<Fixed>,
-    /// 读不懂的 VML 的关系编号（没有备注时记下，表上 `legacyDrawing` 指着它才算读不懂的备注）。
-    odd_vml: Vec<String>,
+    /// 挡住增删行列的 VML 的关系编号和原因（表上 `legacyDrawing` 指着它才算）。
+    odd_vml: Vec<(String, Fixed)>,
     /// 备注、新式批注的部件（概况要时再读）。
     comments: Option<String>,
     threaded: Option<String>,
@@ -139,25 +139,6 @@ fn with_part<T>(
 }
 
 /// 一个部件的文字（整份读进来；只用在工作簿、关系、样式这些小部件上）。
-/// VML 里有没有不是备注的 `x:ClientData`（复选框、按钮这些表单控件）。VML 不一定是合规的 XML，只看开始标签。
-fn has_form_control(vml: &str) -> bool {
-    let mut r = quick_xml::Reader::from_str(vml);
-    r.config_mut().check_end_names = false;
-    loop {
-        match r.read_event() {
-            Ok(quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e))
-                if e.local_name().as_ref() == "ClientData" =>
-            {
-                if crate::xml::attr(&e, "ObjectType").is_some_and(|t| t != "Note") {
-                    return true;
-                }
-            }
-            Ok(quick_xml::events::Event::Eof) | Err(_) => return false,
-            _ => {}
-        }
-    }
-}
-
 fn part_text(
     zip: &Zip,
     lower: &HashMap<String, String>,
@@ -482,39 +463,24 @@ impl Xlsx {
                 if srels.iter().any(|r| r.kind == "threadedComment") {
                     rel_fixed.push(Fixed::Comments);
                 }
-                // 旧式绘图（VML）里除了备注还有表单控件的，excel_edit 不增删行列。
-                // 备注的部件读不懂（改的一侧同一份读法 `objects::note_cells`、`vml_kinds`）也不能。
-                let has_comments = srels.iter().any(|r| r.kind == "comments" && !r.external);
-                let mut odd = false;
-                for r in srels.iter().filter(|r| r.kind == "comments" && !r.external) {
-                    if let Some(xml) = text(&r.target, "批注")?
-                        && crate::objects::note_cells(&xml).is_none()
-                    {
-                        odd = true;
-                    }
+                // 备注的部件读不懂、旧式绘图（VML）里有表单控件的，excel_edit 不增删行列；改的一侧用同一份判断
+                // （`objects::note_cells`、`vml_fixed`）。页眉页脚的图片也用 VML，要表上 `legacyDrawing` 指着的才算，
+                // 读格子时看（`scan`）。
+                if let Some(r) = srels.iter().find(|r| r.kind == "comments" && !r.external)
+                    && let Some(xml) = text(&r.target, "批注")?
+                    && crate::objects::note_cells(&xml).is_none()
+                {
+                    rel_fixed.push(Fixed::OddNotes);
                 }
                 for r in srels
                     .iter()
                     .filter(|r| r.kind == "vmlDrawing" && !r.external)
                 {
-                    if let Some(vml) = text(&r.target, "绘图")? {
-                        if has_form_control(&vml) {
-                            if !rel_fixed.contains(&Fixed::FormControl) {
-                                rel_fixed.push(Fixed::FormControl);
-                            }
-                        } else if crate::objects::vml_kinds(&vml).is_none() {
-                            // 有备注时，读不懂的 VML 多半是备注的；没有备注时页眉页脚的图片也用 VML，
-                            // 要表上 `legacyDrawing` 指着它才算（读格子时看，`scan`）
-                            if has_comments {
-                                odd = true;
-                            } else {
-                                odd_vml.push(r.id.clone());
-                            }
-                        }
+                    if let Some(vml) = text(&r.target, "绘图")?
+                        && let Some(why) = crate::objects::vml_fixed(&vml)
+                    {
+                        odd_vml.push((r.id.clone(), why));
                     }
-                }
-                if odd {
-                    rel_fixed.push(Fixed::OddNotes);
                 }
                 let part = |kind: &str| {
                     srels
@@ -698,10 +664,10 @@ impl Xlsx {
                     f.fixed.push(*x);
                 }
             }
-            if f.legacy.as_ref().is_some_and(|id| s.odd_vml.contains(id))
-                && !f.fixed.contains(&Fixed::OddNotes)
-            {
-                f.fixed.push(Fixed::OddNotes);
+            for (id, why) in &s.odd_vml {
+                if f.legacy.as_ref() == Some(id) && !f.fixed.contains(why) {
+                    f.fixed.push(*why);
+                }
             }
         }
         Ok(out)

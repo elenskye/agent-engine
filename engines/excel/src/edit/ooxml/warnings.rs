@@ -145,6 +145,57 @@ pub(super) fn ref_warnings(book: &Workbook, ops: &[Op]) -> Vec<String> {
     out
 }
 
+/// 认不出范围的名称（`OFFSET` 这类）作透视表数据源时，改掉的格子原来正好写着透视表用着的字段名：多半是数据源的
+/// 表头，刷新时这个字段会丢。不知道范围，只提醒。
+pub(super) fn field_warnings(book: &Workbook, ops: &[Op]) -> Vec<String> {
+    let mut out = vec![];
+    for op in ops {
+        let Op::Cell { sheet, cell, value } = op else {
+            continue;
+        };
+        let (Ok(i), Some((col, row))) = (book.sheet_index(sheet), parse_addr(cell)) else {
+            continue;
+        };
+        let s = &book.sheets[i];
+        let Some(old) = book.cell_at(s, col, row).filter(|c| c.f.is_none()) else {
+            continue;
+        };
+        let was = book.value_text(old).trim().to_lowercase();
+        if was.is_empty() || was == value.trim().trim_start_matches('\'').to_lowercase() {
+            continue;
+        }
+        for (k, c) in book.pivots.caches.iter().enumerate() {
+            let Source::Name {
+                name,
+                at: None,
+                sheets,
+            } = &c.source
+            else {
+                continue;
+            };
+            let used = |p: &&PivotAt| {
+                p.cache == Some(k)
+                    && p.used.iter().any(|u| {
+                        c.fields
+                            .get(*u)
+                            .is_some_and(|f| f.trim().to_lowercase() == was)
+                    })
+            };
+            if sheets.contains(&i)
+                && let Some(p) = book.pivots.list.iter().find(used)
+            {
+                out.push(format!(
+                    "表「{}」{cell} 原来的字「{}」是透视表「{}」用着的字段名，它的数据源（名称「{name}」）认不出范围：这一格要是数据源的表头，改了以后刷新会丢掉这个字段，请核对",
+                    s.name,
+                    book.value_text(old).trim(),
+                    p.name
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// 表尾里点到本工作簿位置的超链接：(格子, location)。
 fn hyperlinks(tail: &str) -> Vec<(String, String)> {
     let mut out = vec![];

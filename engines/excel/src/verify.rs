@@ -1024,6 +1024,7 @@ pub fn compare(
         check_contents(expected, actual)?;
         merged_match(&mut original, &mut output, name, &plan)?;
     }
+    header_styles(before, after, &plan, &tables, open)?;
     drop(step);
     let step = crate::steps::step("核对：表尾、图表、透视表");
     // 条件格式、数据验证的范围，超链接的格子和位置（calamine 读不出，自己读 XML）。
@@ -1107,6 +1108,58 @@ pub fn compare(
         (&seen, &skip),
         open.cancel,
     )
+}
+
+/// 表头（表格对象的，或不在表格对象里、读的一侧猜的，下面一行有内容）正下面加的行不许带着表头的样式：表头和下面
+/// 那行样式不一样的列，新格子的样式不是表头的。
+fn header_styles(
+    before: &[u8],
+    after: &[u8],
+    plan: &Plan<'_>,
+    tables: &tables::Tables,
+    open: &crate::Open<'_>,
+) -> Result<()> {
+    for (sheet, groups) in &plan.added {
+        for &(at, rows) in groups {
+            let header = match tables.is_header(sheet, at) {
+                Some(yes) => yes,
+                None => {
+                    let old = crate::book::Book::open(before, open)?.sheet(sheet)?;
+                    let below = old.row(at + 1);
+                    old.header_row() == Some(at)
+                        && below.is_some_and(|r| r.cells.iter().any(|c| !c.is_blank()))
+                }
+            };
+            if !header {
+                continue;
+            }
+            let xml = bulk::Xml::open(before, after, open.limits.max_part)?;
+            let (old, new) = (xml.styles(sheet, false)?, xml.styles(sheet, true)?);
+            let lines = plan.rows(sheet).ok_or(Error::VerifyFailed)?;
+            // 同一批里删掉了表头下面那行：照的是再下面的，不比
+            if lines.place(At::Old(at + 1)).is_none() {
+                continue;
+            }
+            for (&(row, col), style) in &old {
+                if row != at || *style == 0 || old.get(&(at + 1, col)) == Some(style) {
+                    continue;
+                }
+                let Some(col) = plan
+                    .cols(sheet)
+                    .map_or(Some(col), |c| c.place(At::Old(col)))
+                else {
+                    continue;
+                };
+                for k in 0..rows.len() as u32 {
+                    let row = lines.place(At::New(at, k)).ok_or(Error::VerifyFailed)?;
+                    if new.get(&(row, col)) == Some(style) {
+                        return fail();
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 请求里的表名 → 小写的表名（只有一张表时可以不写）。

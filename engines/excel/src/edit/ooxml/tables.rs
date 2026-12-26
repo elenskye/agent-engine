@@ -272,7 +272,7 @@ impl Table {
 }
 
 impl Workbook {
-    fn tables_on(&self, i: usize) -> impl Iterator<Item = &Table> {
+    pub(super) fn tables_on(&self, i: usize) -> impl Iterator<Item = &Table> {
         self.tables.iter().filter(move |t| t.sheet == i)
     }
 

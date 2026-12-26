@@ -244,7 +244,7 @@ impl Sheet {
         Ok(())
     }
 
-    /// 在指定位置后插行，照抄上一行的行高和每格样式（不抄隐藏、分级）。
+    /// 在第 `after` 行后插行，照抄 `like` 那行（改之前的号，`Workbook::styled_like`）的行高和每格样式（不抄隐藏、分级）。
     /// `adjust` 把新行里写的公式（所在的列、第几行新行）换到这一刻的号，见 `new_line_formula`。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn insert_rows(
@@ -252,7 +252,7 @@ impl Sheet {
         styles: &mut Styles,
         has_styles: bool,
         date1904: bool,
-        after: u32,
+        (after, like): (u32, u32),
         rows: &[Vec<String>],
         adjust: &dyn Fn(String, u32, u32) -> Result<String, String>,
         cancel: Option<&Cancel>,
@@ -265,7 +265,7 @@ impl Sheet {
         {
             return Err("新增行会把现有数据移出 Excel 的行数上限".into());
         }
-        let model = self.rows.iter().find(|r| r.r == after).cloned();
+        let model = self.rows.iter().find(|r| r.r == like).cloned();
         self.move_rows(Shift::Insert { after, count }, cancel)?;
         let at = self.rows.partition_point(|r| r.r <= after);
         let attrs = model

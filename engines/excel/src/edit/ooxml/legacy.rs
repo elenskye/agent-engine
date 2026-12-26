@@ -3,7 +3,7 @@
 //! 的距离，框的样子不变）。删掉的格子上的备注一起删；一条不剩时去掉 comments 部件、VML（里面没有别的东西时）、
 //! 它们的关系、内容类型的 Override 和表上的 `legacyDrawing`。VML 里有表单控件、读不懂的表不能增删行列
 //! （`inspect_notes` 记进 `fixed`）；新式批注（threadedComment）在 `parse_sheet` 挡。
-//! 写备注（`notes`）时复用这里的 `note_shapes`；`note_cells`、`vml_kinds` 和概况共用（`crate::objects`）。
+//! 写备注（`notes`）时复用这里的 `note_shapes`；`note_cells`、`vml_fixed` 和概况共用（`crate::objects`）。
 use super::*;
 use crate::xml::patch::{El as Node, Patches, parse};
 
@@ -19,7 +19,7 @@ pub(super) struct NoteParts {
 }
 
 // 读法和概况共用（概况据此标「读不懂的备注」）：`crate::objects`。
-use crate::objects::{note_cells, vml_kinds};
+use crate::objects::{note_cells, vml_fixed};
 
 /// VML 里的备注框：直接带着 `ObjectType="Note"` 的 `x:ClientData` 的 `v:shape`（照先后）。
 pub(super) fn note_shapes(root: &Node) -> Vec<&Node> {
@@ -84,12 +84,10 @@ pub(super) fn inspect_notes(
     if let Some(v) = vml
         && let Some(xml) = pkg.read(&v.target)?
     {
-        match vml_kinds(&xml) {
-            Some(kinds) if kinds.iter().all(|k| k == "Note") => {
-                sheet.note_parts.vml = Some((v.id.clone(), v.target.clone()));
-            }
-            Some(_) => sheet.fixed.push("表单控件"),
-            None => sheet.fixed.push("读不懂的备注"),
+        match vml_fixed(&xml).map(crate::book::Fixed::label) {
+            None => sheet.note_parts.vml = Some((v.id.clone(), v.target.clone())),
+            Some(why) if sheet.fixed.contains(&why) => {}
+            Some(why) => sheet.fixed.push(why),
         }
     }
     Ok(())

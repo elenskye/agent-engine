@@ -5,6 +5,7 @@
 //! 编号：条件格式按文件里的先后从 1 数，先是各个 `conditionalFormatting` 里的每条 `cfRule`，再接 `extLst` 里
 //! `x14:conditionalFormatting` 的（只能看）。改它们的工具认同一套编号。
 
+use crate::book::Fixed;
 use crate::value::{OFFSET_1904, date_text};
 use crate::xml::el::El;
 use crate::xml::unescape_text;
@@ -24,7 +25,7 @@ pub(crate) fn note_cells(xml: &str) -> Option<Vec<(u32, u32)>> {
 
 /// VML 里每个 `x:ClientData` 的 `ObjectType`（`Note` 是备注，`Checkbox`、`Button`、`Drop` 这些是表单控件）；
 /// 读不懂交 `None`。
-pub(crate) fn vml_kinds(xml: &str) -> Option<Vec<String>> {
+fn vml_kinds(xml: &str) -> Option<Vec<String>> {
     let root = crate::xml::patch::parse(xml)?;
     let mut all = vec![];
     root.all("ClientData", &mut all);
@@ -33,6 +34,37 @@ pub(crate) fn vml_kinds(xml: &str) -> Option<Vec<String>> {
             .map(|c| c.attr("ObjectType").unwrap_or("").to_string())
             .collect(),
     )
+}
+
+/// 旧式绘图挡住增删行列的原因：有表单控件（不合规的 VML 里也认），或整份读不懂。
+pub(crate) fn vml_fixed(xml: &str) -> Option<Fixed> {
+    if has_form_control(xml) {
+        return Some(Fixed::FormControl);
+    }
+    match vml_kinds(xml) {
+        None => Some(Fixed::OddNotes),
+        Some(kinds) if kinds.iter().any(|k| k != "Note") => Some(Fixed::FormControl),
+        Some(_) => None,
+    }
+}
+
+/// VML 里有没有不是备注的 `x:ClientData`（复选框、按钮这些表单控件）。VML 不一定是合规的 XML，只看开始标签。
+fn has_form_control(vml: &str) -> bool {
+    let mut r = quick_xml::Reader::from_str(vml);
+    r.config_mut().check_end_names = false;
+    loop {
+        match r.read_event() {
+            Ok(quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e))
+                if e.local_name().as_ref() == "ClientData" =>
+            {
+                if crate::xml::attr(&e, "ObjectType").is_some_and(|t| t != "Note") {
+                    return true;
+                }
+            }
+            Ok(quick_xml::events::Event::Eof) | Err(_) => return false,
+            _ => {}
+        }
+    }
 }
 
 /// 颜色元素 → `#RRGGBB`；主题色、调色板里的写成「主题色 N」「颜色 N」。

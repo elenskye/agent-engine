@@ -355,6 +355,48 @@ fn sources_the_engine_cannot_read_keep_their_sheet_fixed() {
     assert!(verify::compare(&wide, &bad, &drop_d, &open).is_err());
 }
 
+/// 认不出范围的名称作数据源：改掉的格子原来写着透视表用着的字段名时提醒；别的格子、没用着的字段不提。
+#[test]
+fn changing_a_likely_header_of_an_unreadable_source_warns() {
+    let ledger = samples::ledger_xlsx();
+    let source = swapped(
+        &ledger,
+        "xl/workbook.xml",
+        "流水!$A$1:$E$13",
+        "OFFSET(流水!$A$1,0,0,13,5)",
+    );
+    let set = |cell: &str, value: &str| Edit {
+        changes: vec![Change {
+            sheet: "流水".into(),
+            cell: cell.into(),
+            value: value.into(),
+        }],
+        ..Edit::default()
+    };
+    let note = "是透视表「按产品」用着的字段名";
+    let head = |name: &str| {
+        let book = engine_excel::Book::open(&source, &Open::new("账.xlsx")).unwrap();
+        let sheet = book.sheet("流水").unwrap();
+        let c = sheet
+            .row(1)
+            .unwrap()
+            .cells
+            .iter()
+            .find(|c| c.display() == name);
+        format!("{}1", (b'A' + c.unwrap().col as u8 - 1) as char)
+    };
+    let (_, warnings) = written(&source, &set(&head("产品"), "品类"));
+    assert!(
+        warnings.contains(note) && warnings.contains("「流水区」"),
+        "{warnings}"
+    );
+    // 只差大小写、空格的不算改；数据格不提
+    let (_, warnings) = written(&source, &set(&head("产品"), "产品"));
+    assert!(!warnings.contains(note), "{warnings}");
+    let (_, warnings) = written(&source, &set("E3", "5"));
+    assert!(!warnings.contains(note), "{warnings}");
+}
+
 /// 审核第 4 条：缓存等刷新时（加过列还没在 Excel 里刷新）字段和列对不上，删数据源里的列一律挡；
 /// 核对也查用着的字段的表头还在不在。
 #[test]
