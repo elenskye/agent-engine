@@ -27,7 +27,7 @@ description: 读、找、写、改、排版 Word 文档（.docx，也读 .doc、
 | 照模板填：`{{key}}` 占位、`{{#key}}…{{/key}}` 区块（按数组重复）、内容控件；或照模板第 N 段的样子写一串行 | `word_fill` | `file`、`values`（key → 值，区块给数组或布尔）；或 `lines`（每行 `like`、`text`）、`replace`（`from`、`to`） |
 | 给表格、图片补题注或删题注；加删书签；插交叉引用（指向题注、书签、脚注）；加改删超链接 | `word_ref` | `file`、`ops`：`add_caption`（`table` 或 `image`、`title`）、`delete_caption`（`para`、`starts_with`）、`add_bookmark`（`para`、`starts_with`、`bookmark`、`quote`）、`delete_bookmark`（`bookmark`）、`add_cross_ref`（`para`、`starts_with`、`to`、`show`、`after`）、`add_link`（`para`、`starts_with`、`quote`、`url` 或 `bookmark`）、`edit_link`（`link`，改 `url`、`bookmark`、`text`、`tooltip`）、`delete_link`（`link`） |
 | 改样式和页面（正文宋体小四、1.5 倍行距、A4 横向…；不给单独某一段加格式） | `word_style` | `file`、`styles`、`page` |
-| 按学校、期刊的整套规范排论文；看排版合不合规范加 `check_only: true` 只出逐项核对报告 | `word_format` | `file`、`spec`（规范，一个对象：`name`、`page`、`body`、各级标题……，字段见 `engine describe word_format`） |
+| 按学校、期刊的整套规范排论文；看排版合不合规范加 `check_only: true` 只出逐项核对报告 | `word_format` | `file`、`spec`（规范，一个对象：`name`、`page`、`body`、各级标题……，字段见 `engine describe word_format`；双面印、内外侧页边距不同的写 `page.mirror_margins: true`，left 是内侧、right 是外侧） |
 | 数数，不查格式：摘要字数、关键词个数、参考文献条数、图表按章编号… | `word_count` | `file`、`items` |
 | 看排出来的样子：页图和一共几页（借本机 Word 导出） | `word_pages` | `file`、`pages`（`"1"`、`"2-4"`、`"3-"`，一次最多 5 页） |
 | 更新目录、页码、交叉引用这些域，数页数；.doc、.rtf、.odt 转成 .docx（借本机 Word） | `word_update` | `file`、`what`（不写都做，`[]` 只数页数）、`skip` |

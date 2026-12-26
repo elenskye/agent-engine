@@ -2612,6 +2612,66 @@ fn word_lays_out_numbered_equations() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// 双面对称页边距：三页的文档（左 4、右 2、装订线 1 cm）交给 Word 导出 PDF，量每页第一行的左边：
+/// 单数页离纸边 5 cm（内侧加装订线），双数页离纸边 2 cm（外侧）；没开的三页都是 5 cm。
+///   cargo test --features samples --test word_app word_mirrors_margins -- --ignored --nocapture
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "要本机装的 Word；走 core 的槽位，不用授权"]
+fn word_mirrors_margins() {
+    use engine_pdf::find::{self, Query};
+    use engine_pdf::{Cancel, Document as Pdf};
+    use engine_word::neutral::{Block, Doc, Inline};
+    use engine_word::plan::Plan;
+    use engine_word::spec::Spec;
+    let marks = ["FIRSTPAGE", "SECONDPAGE", "THIRDPAGE"];
+    let mut doc = Doc::default();
+    for (i, m) in marks.iter().enumerate() {
+        if i > 0 {
+            doc.blocks.push(Block::PageBreak);
+        }
+        doc.blocks.push(Block::Para {
+            inlines: vec![Inline::text(*m)],
+            align: None,
+            bookmark: None,
+        });
+    }
+    let bytes = create::docx(&doc, &Options::default()).unwrap().bytes;
+    let cm = 72.0 / 2.54;
+    for (mirror, want) in [(true, [5.0, 2.0, 5.0]), (false, [5.0, 5.0, 5.0])] {
+        let spec = Spec::from_json(&format!(
+            r#"{{ "name": "双面", "page": {{ "paper": "A4", "margins_cm": {{ "left": 4, "right": 2 }}, "gutter_cm": 1, "mirror_margins": {mirror} }} }}"#
+        ))
+        .unwrap();
+        let out =
+            engine_word::format::run(&Document::open(&bytes).unwrap(), &spec, &Plan::default())
+                .unwrap();
+        assert_eq!(out.failed(), 0);
+        let pdf = through_office_slot(&out.bytes.unwrap()).unwrap();
+        let pdf = Pdf::from_bytes(&pdf).unwrap();
+        let pages: Vec<u32> = (1..=pdf.page_count()).collect();
+        for (i, m) in marks.iter().enumerate() {
+            let found = find::find(
+                &pdf,
+                &pages,
+                &Query::new(*m),
+                &find::Options { ocr: None },
+                &Cancel::new(),
+                &|_, _| {},
+            )
+            .unwrap();
+            let at = &found.hits[0].location;
+            let x = at.rects[0].x / cm;
+            println!(
+                "对称 {mirror}，第 {} 页：左边 {x:.2} cm（应 {}）",
+                at.page, want[i]
+            );
+            assert_eq!(at.page as usize, i + 1);
+            assert!((x - want[i]).abs() < 0.1);
+        }
+    }
+}
+
 /// 经 core 的槽位交给 Word 打开、原样另存成 .docx，交回另存的字节。打开之前先关掉提示，做完改回原来的。
 fn resave_through_word(bytes: &[u8]) -> Result<Vec<u8>, String> {
     use engine_core::{Cancel, office};

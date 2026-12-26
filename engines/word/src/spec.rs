@@ -138,8 +138,13 @@ pub struct Page {
     pub margins_cm: Margins,
     pub header_cm: Option<f64>,
     pub footer_cm: Option<f64>,
-    /// 装订线（cm）；不写则保留原值，改了页边距而原文档没有装订线时设为 0
+    /// 装订线（cm）；不写则保留原值，改了页边距而原文档没有装订线时设为 0。
+    /// 另加在左边距外面；开了 `mirror_margins` 加在内侧，版心都是纸宽 − 左 − 右 − 装订线
     pub gutter_cm: Option<f64>,
+    /// 双面对称页边距：开了以后 left 是内侧（装订边）、right 是外侧，偶数页左右对调。整份文档一个设置
+    /// （`settings.xml` 的 `w:mirrorMargins`）；不写不动，`false` 去掉
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_margins: Option<bool>,
 }
 
 impl Page {

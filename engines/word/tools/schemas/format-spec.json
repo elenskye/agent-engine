@@ -89,7 +89,8 @@
         },
         "header_cm": { "type": ["number", "null"], "minimum": 0, "description": "页眉距边界" },
         "footer_cm": { "type": ["number", "null"], "minimum": 0, "description": "页脚距边界" },
-        "gutter_cm": { "type": ["number", "null"], "minimum": 0, "description": "装订线" }
+        "gutter_cm": { "type": ["number", "null"], "minimum": 0, "description": "装订线：另加在左边距外面，开了 mirror_margins 加在内侧" },
+        "mirror_margins": { "type": ["boolean", "null"], "description": "双面对称页边距：true 时 left 是内侧、right 是外侧，偶数页左右对调；false 去掉；不写不动。整份文档一个设置" }
       }
     },
     "direct_formatting": {

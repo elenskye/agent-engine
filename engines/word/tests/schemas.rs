@@ -194,7 +194,7 @@ fn full_spec() -> Value {
     let ts = || full_text_style(json!({}));
     json!({
         "name": "满的规范",
-        "page": { "paper": "A4", "margins_cm": { "top": 3, "bottom": 2.5, "left": 2.5, "right": 2.5 }, "header_cm": 1.6, "footer_cm": 1.5, "gutter_cm": 1 },
+        "page": { "paper": "A4", "margins_cm": { "top": 3, "bottom": 2.5, "left": 2.5, "right": 2.5 }, "header_cm": 1.6, "footer_cm": 1.5, "gutter_cm": 1, "mirror_margins": true },
         "body": full_text_style(json!({ "line_spacing": null, "line_spacing_exact_pt": 20 })),
         "headings": [ full_text_style(json!({ "level": 1 })) ],
         "caption": ts(), "table_text": ts(), "figure": ts(), "footnote": ts(), "bibliography": ts(),

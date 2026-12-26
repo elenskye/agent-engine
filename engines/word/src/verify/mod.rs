@@ -707,6 +707,19 @@ pub fn check_spec_with_plan(pkg: &Package, spec: &Spec, plan: &Plan) -> Result<V
             detail: format!("{w}×{h}（{}）", if w > h { "横向" } else { "纵向" }),
         });
     }
+    if let Some(want) = spec.page.mirror_margins {
+        let got = mirrored(pkg)?;
+        let label = |on: bool| if on { "开着" } else { "关着" };
+        out.push(Check {
+            item: "双面对称页边距".into(),
+            ok: got == want,
+            detail: if got == want {
+                label(got).into()
+            } else {
+                format!("应是{}的，实际{}", label(want), label(got))
+            },
+        });
+    }
     // 正文里残留的冲突直接格式（代码段落除外）
     let code_names: Vec<String> = spec
         .code
@@ -834,6 +847,17 @@ pub fn check_spec_with_plan(pkg: &Package, spec: &Spec, plan: &Plan) -> Result<V
         });
     }
     Ok(out)
+}
+
+/// `settings.xml` 里开着双面对称页边距
+fn mirrored(pkg: &Package) -> Result<bool> {
+    let Ok(xml) = pkg.get_str("word/settings.xml") else {
+        return Ok(false);
+    };
+    Ok(parse(&xml)?
+        .root_element()
+        .children()
+        .any(|n| is(&n, NS_W, "mirrorMargins") && crate::dom::on(n)))
 }
 
 /// 段里自己的嵌入式图（`wp:inline`，没写 `position:absolute` 的 VML 形状；文本框里的归里面那一段，兼容副本不算）
@@ -1322,6 +1346,14 @@ pub fn verify_all(
         })?);
     } else {
         problems.extend(check_protected(before, after, plan)?);
+    }
+    // 规范没写对称页边距：文档原来的设置不许变
+    if spec.page.mirror_margins.is_none() && mirrored(before)? != mirrored(after)? {
+        problems.push(Problem {
+            part: "word/settings.xml".into(),
+            kind: "双面对称页边距变化".into(),
+            detail: "规范没写 mirror_margins，文档的设置却变了".into(),
+        });
     }
     let mut checks = check_spec_with_plan(after, spec, plan)?;
     checks.extend(crate::verify::extras::style_checks(after, spec)?);

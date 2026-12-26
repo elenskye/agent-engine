@@ -44,6 +44,13 @@ pub fn markdown(rep: Option<&Report>, problems: &[Problem], checks: &[Check]) ->
             "- 清理直接格式：run {} 处、段落 {} 处\n- 表格段落套用表格文字样式：{}；图片 / 公式段落套用居中样式：{}\n- 代码段落保留原格式：{}；列表 / 参考文献段落保留缩进：{}\n- 分节页面设置：{} 处\n\n",
             r.runs_cleaned, r.paragraphs_cleaned, r.table_paragraphs, r.figure_paragraphs, r.code_paragraphs_kept, r.list_paragraphs_kept_indent, r.sections
         ));
+        if let Some(on) = r.mirror_margins {
+            s.push_str(if on {
+                "- 双面对称页边距：开（left 是内侧、right 是外侧，偶数页左右对调；装订线加在内侧）\n"
+            } else {
+                "- 双面对称页边距：关（每页都是左边距在左、右边距在右，装订线加在左边）\n"
+            });
+        }
         if r.table_bib_paragraphs > 0 {
             s.push_str(&format!("- 表格里原来用参考文献样式的段落：{} 个，按表格文字排（参考文献的缩进放进窄单元格会把字挤断）\n", r.table_bib_paragraphs));
         }
@@ -69,7 +76,8 @@ pub fn markdown(rep: Option<&Report>, problems: &[Problem], checks: &[Check]) ->
         if r.picture_lines_relaxed > 0 {
             s.push_str(&format!("- 有嵌入式图片的段落：{} 个从固定行距改成「最小值」（磅值不变；固定行距会裁掉图片）\n", r.picture_lines_relaxed));
         }
-        if r.picture_lines_relaxed > 0
+        if r.mirror_margins.is_some()
+            || r.picture_lines_relaxed > 0
             || r.table_bib_paragraphs > 0
             || r.page_breaks_not_doubled > 0
             || !r.own_indent_styles.is_empty()

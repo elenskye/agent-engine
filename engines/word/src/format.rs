@@ -18,7 +18,7 @@ use crate::dom::yes;
 use crate::package::{Package, relationships, story_parts};
 use crate::plan::Plan;
 use crate::spec::{A4_TWIPS, Spec, TextStyle, TocStyle, cm_to_twips, same_font};
-use crate::structure::{P_ORDER, SECT_ORDER};
+use crate::structure::{P_ORDER, SECT_ORDER, SETTINGS_ORDER};
 use crate::xml::{self, El, XmlDoc, unescape};
 use crate::{Error, NS_M, NS_W, Result};
 
@@ -122,6 +122,9 @@ pub struct Report {
     #[serde(skip_serializing_if = "none")]
     pub picture_lines_relaxed: usize,
     pub sections: usize,
+    /// 双面对称页边距：规范写了才有，true 开着、false 去掉了
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror_margins: Option<bool>,
     /// 样式映射：「原样式 → 目标样式」→ 段落数
     pub remapped: BTreeMap<String, usize>,
     /// 受保护分节里的段落数，以及为冻结外观写入的直接格式个数
@@ -1680,6 +1683,42 @@ pub fn apply_with_plan(pkg: &mut Package, spec: &Spec, plan: &Plan) -> Result<Re
     apply_inner(pkg, spec, plan, &Cancel::new())
 }
 
+/// 双面对称页边距（`w:mirrorMargins`）照 `want` 开、关；本来就是那样的不动 `settings.xml`。返回改没改
+fn mirror_margins(pkg: &mut Package, want: bool, notes: &mut Vec<String>) -> Result<bool> {
+    const PART: &str = "word/settings.xml";
+    if !want && pkg.get(PART).is_none() {
+        return Ok(false);
+    }
+    let mut doc = xml::parse(&pkg.get_str(PART)?)?;
+    let w = doc
+        .prefix_of(NS_W)
+        .ok_or_else(|| Error::damaged("没有 WordprocessingML 命名空间").in_part(PART))?;
+    // Word 的「多页」只能选一样
+    let on = |name: &str| {
+        doc.root
+            .child(&q(&w, name))
+            .is_some_and(|e| !matches!(e.attr(&q(&w, "val")), Some("0" | "false" | "off")))
+    };
+    if want
+        && ["bookFoldPrinting", "bookFoldRevPrinting", "printTwoOnOne"]
+            .into_iter()
+            .any(on)
+    {
+        notes.push("文档还开着「书籍折页」或「拼页」，Word 里它和对称页边距只能选一样；没有替你关，请在 Word 的页面设置「多页」里选".into());
+    }
+    if on("mirrorMargins") == want {
+        return Ok(false);
+    }
+    let tag = q(&w, "mirrorMargins");
+    if want {
+        doc.root.put_child(El::new(tag), &w, SETTINGS_ORDER);
+    } else {
+        doc.root.remove_children(&tag);
+    }
+    pkg.set(PART, doc.to_xml().into_bytes());
+    Ok(true)
+}
+
 /// 同 [`apply_with_plan`]，逐部件查 `cancel`。取消时 `pkg` 可能排了一半：调用方交的是副本（`run_cancellable`）
 fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> Result<Report> {
     cancel.check()?;
@@ -1790,6 +1829,10 @@ fn apply_inner(pkg: &mut Package, spec: &Spec, plan: &Plan, cancel: &Cancel) -> 
             }
             pkg.set("word/settings.xml", doc.to_xml().into_bytes());
         }
+    }
+    if let Some(want) = spec.page.mirror_margins {
+        margins_moved |= mirror_margins(pkg, want, &mut rep.notes)?;
+        rep.mirror_margins = Some(want);
     }
     // 结构类要求（页眉、页码、三线表等）在格式排完之后做
     cancel.check()?;
