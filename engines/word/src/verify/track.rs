@@ -362,6 +362,8 @@ pub(crate) fn check(
                 ));
             }
             let mut shift = 0;
+            // 锚着文本框的段改了：框里的段套在它里面，没说要改的一字节不差
+            let edited: Vec<usize> = wants.iter().map(|w| w.index).collect();
             for w in wants {
                 let what = format!("{} 第 {} 段", pw.part, w.index + 1);
                 let a = *a_ps.get(w.index).ok_or_else(|| format!("{what}找不到"))?;
@@ -371,6 +373,19 @@ pub(crate) fn check(
                 a_cut.push((a.range().start, a.range().end));
                 b_cut.push((group[0].range().start, group[group.len() - 1].range().end));
                 check_group(&a_src, a, &b_src, group, w, &what)?;
+                let inner = a.descendants().skip(1).filter(|n| is(n, "p")).count();
+                for i in w.index + 1..=w.index + inner {
+                    let holds = |k: &usize| *k >= i && a_ps[*k].ancestors().any(|x| x == a_ps[i]);
+                    if edited.iter().any(holds) {
+                        continue;
+                    }
+                    let same = b_ps
+                        .get(i + shift)
+                        .is_some_and(|n| b_src[n.range()] == a_src[a_ps[i].range()]);
+                    if !same {
+                        return Err(format!("{} 第 {} 段：不该变", pw.part, i + 1));
+                    }
+                }
                 for p in group {
                     match mark(*p)? {
                         Mark::Inserted => ins_marks += 1,
@@ -385,6 +400,10 @@ pub(crate) fn check(
             let mut out = String::new();
             let mut at = 0;
             for (s, e) in list {
+                // 套在前一段里面的
+                if e <= at {
+                    continue;
+                }
                 out.push_str(&src[at..s]);
                 out.push('\u{0}');
                 at = e;
@@ -636,5 +655,43 @@ mod tests {
         assert!(bad(xml.replace("<w:t>z</w:t>", "<w:t>zz</w:t>")).is_err());
         let bold = xml.replacen("<w:r><w:t", "<w:r><w:rPr><w:b/></w:rPr><w:t", 1);
         assert!(bad(bold).is_err());
+    }
+
+    /// 改了锚着文本框的段，框里没说要改的段动了也查得出
+    #[test]
+    fn a_changed_box_inside_an_edited_paragraph_is_caught() {
+        let old = tiny(
+            r#"<w:p><w:r><w:t>abc</w:t></w:r><w:r><w:pict><w:txbxContent><w:p><w:r><w:t>in</w:t></w:r></w:p></w:txbxContent></w:pict></w:r></w:p>"#,
+        );
+        let track = Track {
+            author: "A".into(),
+            date: "2026-12-08T03:04:05Z".into(),
+        };
+        let doc = Document::open(&old.write().unwrap()).unwrap();
+        let opts = Options {
+            track: Some(track.clone()),
+        };
+        let out = edit::apply_with(&doc, &[Edit::body(1, "abc", "abcd")], &opts).unwrap();
+        let want = vec![PartWant {
+            part: "word/document.xml".into(),
+            wants: vec![Want {
+                scope: Scope::Body,
+                index: 0,
+                deleted: false,
+                chars: "abcd".chars().map(|c| (c, Flags::default())).collect(),
+                added: Vec::new(),
+                props: false,
+                math: Vec::new(),
+            }],
+        }];
+        let revs = out.revisions.unwrap();
+        let mut new = Package::read(&out.bytes).unwrap();
+        assert_eq!(check(&old, &new, &want, &revs, &track), Ok(()));
+        let xml = new.get_str("word/document.xml").unwrap();
+        let x = xml.replace("<w:t>in</w:t>", "<w:t>out</w:t>");
+        assert_ne!(x, xml);
+        new.set("word/document.xml", x.into_bytes());
+        let why = check(&old, &new, &want, &revs, &track).unwrap_err();
+        assert!(why.contains("不该变"), "{why}");
     }
 }

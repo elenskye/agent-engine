@@ -199,6 +199,35 @@ fn twin_of<'a, 'i>(b: Node<'a, 'i>) -> std::result::Result<Option<Node<'a, 'i>>,
         .and_then(|k| f.get(k).copied()))
 }
 
+/// 文本框里的一段在兼容副本里对应的那一段：不在框里、没有副本是 None，两份的段数对不上是 Err
+pub(crate) fn twin_para<'a, 'i>(p: Node<'a, 'i>) -> std::result::Result<Option<Node<'a, 'i>>, ()> {
+    let Some(b) = box_of(p) else {
+        return Ok(None);
+    };
+    // 框外面还套着一层带副本的：外层的副本里也有这个框，改不全
+    let copied = p
+        .ancestors()
+        .filter(|a| is_ns(a, NS_MC, "AlternateContent"))
+        .filter(|a| {
+            a.children()
+                .filter(|c| is_ns(c, NS_MC, "Fallback"))
+                .any(|c| c.descendants().any(|x| is(&x, "txbxContent")))
+        })
+        .count();
+    if copied > 1 {
+        return Err(());
+    }
+    let Some(t) = twin_of(b)? else {
+        return Ok(None);
+    };
+    let (mine, theirs): (Vec<_>, Vec<_>) = (paras(b).collect(), paras(t).collect());
+    if mine.len() != theirs.len() {
+        return Err(());
+    }
+    let k = mine.iter().position(|x| x.id() == p.id()).ok_or(())?;
+    Ok(Some(theirs[k]))
+}
+
 fn copy_why(label: &str) -> String {
     format!("{label}在兼容副本里（Word 给旧版本留的同一份内容），改它的正本")
 }

@@ -917,34 +917,45 @@ fn paragraph(
             !crate::equation_numbers::formula_only(&toks, true)
                 && crate::equation_numbers::number_of(&toks).is_none()
         };
-    let in_cell = p.ancestors().skip(1).any(|a| is(&a, "tc"));
-    let merged = p
-        .ancestors()
+    // 文本框里的段：格子、嵌套只看框里面的
+    let near = || p.ancestors().skip(1).take_while(|a| !is(a, "txbxContent"));
+    let in_cell = near().any(|a| is(&a, "tc"));
+    let merged = near()
         .find(|a| is(a, "tc"))
         .and_then(|tc| child(tc, "tcPr"))
         .and_then(|pr| child(pr, "vMerge"))
         .is_some_and(|v| wval(v) != Some("restart"));
-    let nested = p.ancestors().filter(|a| is(a, "tbl")).count() > 1;
+    let nested = near().filter(|a| is(a, "tbl")).count() > 1;
     // 在插入、删除的行里：拒绝、接受这一行时字跟着整行没了
     let in_rev_row = p.ancestors().filter(|a| is(a, "tr")).any(|tr| {
         child(tr, "trPr").is_some_and(|pr| pr.children().any(|c| is(&c, "ins") || is(&c, "del")))
     });
+    // 整个文本框是插入、删除的
+    let in_rev_box = boxed(p)
+        && p.ancestors().any(|a| {
+            ["ins", "del", "moveFrom", "moveTo"]
+                .iter()
+                .any(|r| is(&a, r))
+        });
     let fixed = if let Some(f) = field.filter(|f| f.whole) {
         Some(f.kind)
-    } else if textbox || p.ancestors().skip(1).any(|a| is(&a, "txbxContent")) {
-        Some("文本框")
     } else if in_sdt {
         Some("内容控件")
     } else if math && !inline_math {
         Some("公式")
-    } else if has_w(&["ins", "del", "moveFrom", "moveTo", "pPrChange", "rPrChange"]) || in_rev_row {
+    } else if has_w(&["ins", "del", "moveFrom", "moveTo", "pPrChange", "rPrChange"])
+        || in_rev_row
+        || in_rev_box
+    {
         Some("修订")
     } else if in_cell && merged {
         Some("和上面的格子合并了")
     } else if nested {
         Some("表格里的表格")
     } else if text_chars == 0 {
-        Some(if pictures {
+        Some(if textbox {
+            "只有文本框"
+        } else if pictures {
             "只有图片"
         } else if figure {
             "只有公式对象"
@@ -1046,6 +1057,22 @@ fn paragraph(
         boxed: false,
         revisions: revs,
         inserted,
+    }
+}
+
+impl Para {
+    /// 段里锚着文本框（框里的段另外编号，不算这一段的）
+    pub(crate) fn holds_box(&self) -> bool {
+        self.has.iter().any(|h| h == "文本框")
+    }
+
+    /// 批注、脚注、公式、引用这些工具看的「整段不能动」：锚着文本框的段它们不动（`word_edit` 只改它自己的字）
+    pub(crate) fn closed(&self) -> Option<&'static str> {
+        match self.fixed {
+            Some(f) if f.starts_with("域") => Some(f),
+            _ if self.holds_box() => Some("文本框"),
+            f => f,
+        }
     }
 }
 
@@ -2134,7 +2161,7 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
     let same = |h: &str| {
         matches!(
             (p.fixed, h),
-            (Some("公式"), "公式") | (Some("只有图片"), "图片") | (Some("文本框"), "文本框")
+            (Some("公式"), "公式") | (Some("只有图片"), "图片") | (Some("只有文本框"), "文本框")
         ) || (p.fixed == Some("修订") && h.starts_with("修订 "))
     };
     for h in p
@@ -2200,8 +2227,6 @@ fn meta(p: &Para, with_place: bool) -> Vec<String> {
                 .collect::<Vec<_>>()
                 .join("、")
         )),
-        // 别的写工具能改文本框，只有换字不行
-        Some("文本框") => m.push("字不能用 word_edit 改：文本框".into()),
         Some(why) => m.push(format!("不能改：{why}")),
         None => {}
     }

@@ -925,7 +925,7 @@ fn plan_add(
         }
         _ => return Err(na(format!("{}不在正文或表格里", info.label))),
     }
-    match info.fixed {
+    match info.closed() {
         None | Some("空段" | "只有图片" | "只有公式对象" | "表格里的表格") => {}
         Some("修订") => {
             return Err(na(format!(

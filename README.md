@@ -24,14 +24,14 @@
 
 ```toml
 [dependencies]
-engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.2", features = ["pdfium"] }
-engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.2", features = ["render"] }
-engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.2" }
-engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.2" }
-engine-ppt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.2" }
-engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.2" }
-engine-image = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.2" }
-engine-audio = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.2", features = ["stream"] }
+engine-pdf = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.3", features = ["pdfium"] }
+engine-web = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.3", features = ["render"] }
+engine-txt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.3" }
+engine-excel = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.3" }
+engine-ppt = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.3" }
+engine-word = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.3" }
+engine-image = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.3" }
+engine-audio = { git = "https://github.com/elenskye/agent-engine", tag = "v1.7.3", features = ["stream"] }
 ```
 
 Rust 里 `engine_pdf::tools::manifest()` 给清单，`tools::call(名字, 参数, 上下文)` 按名字调；调用方要交什么见各引擎的 `docs/toolkit.md`。

@@ -263,6 +263,7 @@ fn strict_text_boxes_are_read_and_converted() {
     assert_eq!(found.data["total"], 2, "{}", found.text);
     let args = serde_json::json!({"file": "strict.docx", "edits": [
         {"para": 4, "starts_with": "正文", "text": "新正文"},
+        {"para": 2, "starts_with": "框里", "text": "框里改了的字"},
     ]});
     let out = common::call_docx("word_edit", args, &bytes).unwrap();
     let engine_core::call::AttachmentContent::Bytes(edited) = &out.attachments[0].content else {
@@ -288,7 +289,7 @@ fn strict_text_boxes_are_read_and_converted() {
     assert_eq!(xml.matches(r#"w:before="120""#).count(), 2);
     let text = doc.text().unwrap();
     assert!(
-        text.contains("新正文") && text.contains("组合里的字"),
+        text.contains("新正文") && text.contains("框里改了的字") && text.contains("组合里的字"),
         "{} {text}",
         out.text
     );

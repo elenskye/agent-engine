@@ -1649,7 +1649,7 @@ fn plan_insert(
     let para = o.para.unwrap_or(0);
     let info = patch::locate(cx.reading, para, o.starts_with.as_deref().unwrap_or(""))?;
     // 只是字不能改的段（只有图片、公式、文本框、修订、空段）后面照样能插；在域、内容控件、合并格子里的不插
-    if let Some(why) = info.fixed.filter(|f| {
+    if let Some(why) = info.closed().filter(|f| {
         !matches!(
             *f,
             "只有图片" | "只有公式对象" | "公式" | "空段" | "文本框" | "修订"

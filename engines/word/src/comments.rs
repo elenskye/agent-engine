@@ -505,7 +505,7 @@ fn anchor_ok(info: &Para) -> std::result::Result<(), String> {
         Container::Body | Container::Table { .. } => {}
         _ => return Err(format!("{}在文本框里，这里不能批", info.label)),
     }
-    match info.fixed {
+    match info.closed() {
         None | Some("公式" | "修订" | "空段" | "只有图片" | "只有公式对象" | "表格里的表格") => {
             Ok(())
         }

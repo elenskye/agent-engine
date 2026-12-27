@@ -74,6 +74,11 @@
 //!
 //!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_places -- --ignored --nocapture
 //!
+//! 文本框里的字（`real_boxes`）：每份 .docx 的每个能改的文本框段、锚着文本框的段都加两个字，直接改一遍、写成修订
+//! 一遍，过 `word_edit` 自己的核对；读回来说好的都改了、别的段一字不差、兼容副本和正本一样。只读。
+//!
+//!   ENGINE_WORD_REAL=local cargo test --release -p engine-word --features samples --test real real_boxes -- --ignored --nocapture
+//!
 //! 脚注、尾注（`real_notes`）：每份 .docx 在正文两段各加一条脚注、加一条尾注，改脚注 1、删最后一条脚注，
 //! 每次都过 `word_note` 自己的核对，读回来条数对。只读，改好的几份存到 `local/tmp/word/notes/`。
 //!
@@ -1149,6 +1154,23 @@ fn real_review() {
                     let same_set = d.changed.len() == t.changed.len();
                     tracked_paras += t.changed.len();
                     let tdoc = Document::open(&t.bytes).unwrap();
+                    // 文本框里的 `word_revise` 不做：每段正好一条没做，别的照样要全做掉、字对得上
+                    let boxed: Vec<usize> = able
+                        .iter()
+                        .filter(|p| p.container == engine_word::read::Container::TextBox)
+                        .map(|p| p.para)
+                        .filter(|n| t.changed.iter().any(|c| c.para == *n))
+                        .collect();
+                    // 框里写了修订的段和它的兼容副本不比字
+                    let outside = |mut list: Vec<String>| {
+                        for (p, text) in before.paras.iter().zip(&mut list) {
+                            let twin = |n: &usize| before.paras[n - 1].plain == p.plain;
+                            if boxed.contains(&p.para) || (p.copy && boxed.iter().any(twin)) {
+                                text.clear();
+                            }
+                        }
+                        list
+                    };
                     for (action, want) in [
                         (Action::Accept, same_set.then(|| texts(&read(&d.bytes)))),
                         (Action::Reject, Some(texts(&before))),
@@ -1160,14 +1182,16 @@ fn real_review() {
                         };
                         match revise::apply(&tdoc, &ops) {
                             Ok(out) => {
-                                if !out.rejected.is_empty() {
+                                if out.rejected.len() != boxed.len()
+                                    || out.rejected.iter().any(|r| !r.why.contains("文本框"))
+                                {
                                     bad.push(format!(
                                         "{rel}：写成修订后 {action:?} 有 {} 条没做（{}）",
                                         out.rejected.len(),
-                                        out.rejected[0].why
+                                        out.rejected.first().map_or("", |r| r.why.as_str())
                                     ));
                                 } else if let Some(want) = want
-                                    && texts(&read(&out.bytes)) != want
+                                    && outside(texts(&read(&out.bytes))) != outside(want)
                                 {
                                     bad.push(format!(
                                         "{rel}：写成修订后 {action:?} 的字和预期不一样"
@@ -2938,11 +2962,8 @@ fn real_places() {
         let mut seen: Vec<Container> = Vec::new();
         let mut last_box = 0;
         for p in r.notes.iter().chain(&r.headers).chain(&r.paras) {
-            // 文本框、页脚的页码段标着「不能改」（换字），这几件工具能做
-            let able = match p.fixed {
-                None => true,
-                Some(f) => f == "文本框" || matches!(p.container, Container::Footer { .. }),
-            };
+            // 页脚的页码段标着「不能改」（换字），这几件工具能做
+            let able = p.fixed.is_none() || matches!(p.container, Container::Footer { .. });
             if p.copy || !able || p.plain.trim().is_empty() {
                 continue;
             }
@@ -3117,4 +3138,118 @@ fn real_math_fields() {
         "docx={total} opened={opened} formulas={formulas} tags={tags} refreshed={refreshed} unsupported={unsupported} failures={failures}"
     );
     assert_eq!(failures, 0);
+}
+
+#[test]
+#[ignore = "真实副本只在本机：ENGINE_WORD_REAL=<目录>"]
+fn real_boxes() {
+    use engine_word::edit::{self, Edit, Options, Track};
+    use engine_word::read::{Para, View};
+    use std::collections::BTreeMap;
+    let Some(root) = std::env::var_os("ENGINE_WORD_REAL").map(PathBuf::from) else {
+        panic!("先设 ENGINE_WORD_REAL=<放真实副本的目录>");
+    };
+    let mut list = Vec::new();
+    files(&root, &root.join("baseline"), &mut list);
+    let opts = ReadOptions {
+        parts: Parts::ALL,
+        view: View::Marked,
+        ..ReadOptions::ALL
+    };
+    let (mut docs, mut inside, mut hosts) = (0, 0, 0);
+    let mut said: BTreeMap<String, usize> = BTreeMap::new();
+    let mut bad: Vec<String> = Vec::new();
+    for f in list
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "docx"))
+    {
+        let rel = f.strip_prefix(&root).unwrap().display().to_string();
+        let Ok(doc) = Document::open(&std::fs::read(f).unwrap()) else {
+            continue;
+        };
+        let Ok(r) = doc.read(&opts) else { continue };
+        let all = |r: &engine_word::Reading| -> Vec<Para> {
+            let lists = [&r.paras, &r.notes, &r.headers];
+            lists.into_iter().flatten().cloned().collect()
+        };
+        let old = all(&r);
+        let boxed = |p: &Para| p.boxed || p.label.starts_with("文本框里");
+        let host = |p: &Para| p.has.iter().any(|h| h == "文本框");
+        let at: Vec<usize> = (0..old.len())
+            .filter(|i| {
+                let p = &old[*i];
+                p.fixed.is_none() && !p.copy && (boxed(p) || host(p))
+            })
+            .collect();
+        if at.is_empty() {
+            continue;
+        }
+        docs += 1;
+        let edits: Vec<Edit> = at
+            .iter()
+            .map(|i| Edit::for_para(&old[*i], format!("{}改过", old[*i].text)))
+            .collect();
+        for track in [None, Some(Track::now("Agent"))] {
+            let tracked = track.is_some();
+            let out = match edit::apply_with(&doc, &edits, &Options { track }) {
+                Ok(o) => o,
+                Err(e) => {
+                    bad.push(format!("{rel}（修订 {tracked}）：{e}"));
+                    continue;
+                }
+            };
+            for x in &out.rejected {
+                let why = x.why.replace(&x.label, "").chars().take(40).collect();
+                *said.entry(why).or_default() += 1;
+            }
+            if out.changed.is_empty() {
+                continue;
+            }
+            let new = all(&Document::open(&out.bytes).unwrap().read(&opts).unwrap());
+            if new.len() != old.len() {
+                bad.push(format!("{rel}：段数变了"));
+                continue;
+            }
+            let done: Vec<usize> = out.changed.iter().map(|c| at[c.edit]).collect();
+            for (i, (a, b)) in old.iter().zip(&new).enumerate() {
+                let want = done.contains(&i);
+                if want && b.plain != format!("{}改过", a.plain) {
+                    bad.push(format!("{rel} {}：没改对", a.label));
+                }
+                // 同一个页眉「读」列两次时两处都变；副本跟着变
+                if !want
+                    && a.plain != b.plain
+                    && !a.copy
+                    && !matches!(
+                        a.container,
+                        engine_word::read::Container::Header { .. }
+                            | engine_word::read::Container::Footer { .. }
+                    )
+                {
+                    bad.push(format!("{rel} {}：不该变", a.label));
+                }
+                if want && !tracked {
+                    if boxed(a) {
+                        inside += 1;
+                    } else {
+                        hosts += 1;
+                    }
+                }
+            }
+            let count = |copy: bool| {
+                new.iter()
+                    .filter(|p| boxed(p) && p.copy == copy && p.plain.ends_with("改过"))
+                    .count()
+            };
+            if count(true) > count(false) {
+                bad.push(format!("{rel}：副本比正本改得多"));
+            }
+        }
+    }
+    println!("{docs} 份有文本框：框里改了 {inside} 段，锚着文本框的改了 {hosts} 段");
+    for (why, n) in &said {
+        println!("  没改 {n} 处：{why}");
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(inside > 0);
 }

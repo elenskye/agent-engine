@@ -57,6 +57,19 @@ impl Locator {
             Locator::Part(k) => tree.descendants().filter(|n| is(n, "p")).nth(*k),
         }
     }
+
+    /// 同一个容器里，段号差 `by` 的那一段
+    pub(crate) fn step(&self, by: usize) -> Locator {
+        match self {
+            Locator::Body(i) => Locator::Body(i + by),
+            Locator::Note { endnote, id, k } => Locator::Note {
+                endnote: *endnote,
+                id: id.clone(),
+                k: k + by,
+            },
+            Locator::Part(k) => Locator::Part(k + by),
+        }
+    }
 }
 
 /// 位置 → 部件、段、「读」给的这一段；不行交（给人看的位置，原因），都是 `bad_range`

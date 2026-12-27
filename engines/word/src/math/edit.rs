@@ -678,7 +678,7 @@ fn anchor_ok(info: &Para, inline: bool) -> std::result::Result<(), String> {
     if info.container == Container::TextBox {
         return Err(format!("{}在文本框里，文本框里的不改", info.label));
     }
-    match info.fixed {
+    match info.closed() {
         None | Some("公式" | "空段" | "只有图片" | "只有公式对象" | "表格里的表格") => {
             Ok(())
         }

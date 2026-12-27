@@ -13,8 +13,10 @@
 //! - 编号是「读」的段落编号（表格格子里的段也编），每处改动带 `starts_with`，开头对不上就不改（`para_mismatch`）。
 //! - 一批改动里不行的那几处不改、列出原因，别的照改（站主 2026-11-30 定）；全都不行才不交文件（由调用方定）。
 //!   一段里的一处改到引文、制表符或换行，只这一处不改，这一段别的改动照做。
-//! - 表格格子、脚注尾注、页眉页脚里的段只改字和粗斜下划线：不加段、不删段、不改标题列表，空文字是把字删光
-//!   （站主 2026-11-30 定）。
+//! - 表格格子、文本框、脚注尾注、页眉页脚里的段，和锚着文本框的段，只改字和粗斜下划线：不加段、不删段、不改标题
+//!   列表，空文字是把字删光（站主 2026-11-30 定）。
+//! - 文本框在文件里存两份（`mc:Choice` 和给旧版 Word 的 `mc:Fallback`）：副本里对应的那一段照同样的新文字一起改
+//!   （`copy_of`），两份的字本来就不一样的不改。
 //! - 引文、交叉引用这类段内的域，Pith 的引文内容控件，里面的字按原字节不动，碰到就不改那一处。
 //! - 改标题、列表时段落自己的分节符留着（Pomelo 会把它丢掉）。
 //!
@@ -368,6 +370,8 @@ pub fn apply_cancellable(
         .to_string();
     let mut writer = opts.track.as_ref().map(|t| track::Writer::new(pkg, &w, t));
     let mut revs = Revisions::default();
+    // 连兼容副本里写的也算（核对用）
+    let mut all_revs = Revisions::default();
 
     // 每处改动落到哪个部件的哪一段
     let mut rejected: Vec<Rejected> = Vec::new();
@@ -446,6 +450,7 @@ pub fn apply_cancellable(
     let mut new_parts: Vec<(String, String)> = Vec::new();
     // 核对用：每个改了的部件，每一段读回来应该是什么
     let mut expect: Vec<Expect> = Vec::new();
+    let mut in_box = false;
     for (part, list) in by_part {
         cancel.check()?;
         let owned;
@@ -464,6 +469,7 @@ pub fn apply_cancellable(
         let mut patches: Vec<Patch> = Vec::new();
         let mut deletions: Vec<Patch> = Vec::new();
         let mut part_expect: HashMap<Locator, Outcome> = HashMap::new();
+        let mut copies: Vec<Target> = Vec::new();
         for t in &list {
             cancel.check()?;
             let e = &edits[t.edit];
@@ -487,10 +493,25 @@ pub fn apply_cancellable(
                 main_src: &main_src,
                 text_only: t.text_only,
             };
-            let planned = match writer.as_mut() {
-                Some(wr) => track::plan(&ctx, p, &t.info, &e.text, wr),
-                None => plan(&ctx, p, &t.info, &e.text),
+            let mut write = |p: Node, info: &Para| match writer.as_mut() {
+                Some(wr) => track::plan(&ctx, p, info, &e.text, wr),
+                None => plan(&ctx, p, info, &e.text),
             };
+            let planned = copy_of(tree_ref, p, t, &reading).and_then(|copy| {
+                let mine = write(p, &t.info)?;
+                let Some(c) = copy else {
+                    return Ok((mine, None));
+                };
+                let theirs = c
+                    .loc
+                    .node(tree_ref)
+                    .ok_or_else(|| copy_odd(&t.info.label))
+                    .and_then(|p| write(p, &c.info))?;
+                if !mine.same_as(&theirs) {
+                    return Err(copy_odd(&t.info.label));
+                }
+                Ok((mine, Some((c, theirs))))
+            });
             match planned {
                 Err(why) => rejected.push(Rejected {
                     edit: t.edit,
@@ -500,7 +521,7 @@ pub fn apply_cancellable(
                     kind: "not_editable",
                     why,
                 }),
-                Ok(pl) => {
+                Ok((pl, copy)) => {
                     for why in &pl.skipped {
                         rejected.push(Rejected {
                             edit: t.edit,
@@ -518,6 +539,14 @@ pub fn apply_cancellable(
                         deletions.extend(pl.patches.iter().cloned());
                     }
                     revs.add(pl.revs);
+                    all_revs.add(pl.revs);
+                    if let Some((c, theirs)) = copy {
+                        all_revs.add(theirs.revs);
+                        patches.extend(theirs.patches);
+                        part_expect.insert(c.loc.clone(), theirs.outcome);
+                        copies.push(c);
+                    }
+                    in_box |= p.ancestors().any(|a| is(&a, "txbxContent"));
                     patches.extend(pl.patches);
                     changed.push(Changed {
                         edit: t.edit,
@@ -541,7 +570,7 @@ pub fn apply_cancellable(
             old: src.to_string(),
             old_without_deleted: splice(src, deletions),
             outcomes: part_expect,
-            list,
+            list: list.into_iter().chain(copies).collect(),
         });
         new_parts.push((part, new_src));
     }
@@ -557,7 +586,7 @@ pub fn apply_cancellable(
     if !new_parts.is_empty() {
         match &opts.track {
             None => check(doc, &bytes, &reading, &expect, &new_parts),
-            Some(t) => check_tracked(doc, &bytes, &reading, &expect, &revs, t),
+            Some(t) => check_tracked(doc, &bytes, &reading, &expect, &all_revs, t),
         }
         .map_err(Error::VerifyFailed)?;
     }
@@ -570,6 +599,9 @@ pub fn apply_cancellable(
             "写成修订的这几段带了修订：在 Word 里接受或拒绝以前，word_edit 改不了它们".to_string(),
         ),
         _ => {}
+    }
+    if opts.track.is_some() && in_box {
+        warnings.push("文本框里的修订只能在 Word 里接受或拒绝，word_revise 做不了".to_string());
     }
     let tracked = opts.track.is_some();
     Ok(Edited {
@@ -604,7 +636,7 @@ struct Target {
     part: String,
     loc: Locator,
     info: Para,
-    /// 表格格子、脚注、页眉页脚：只改字和粗斜下划线
+    /// 表格格子、文本框、脚注、页眉页脚、锚着文本框的段：只改字和粗斜下划线
     text_only: bool,
 }
 
@@ -640,9 +672,54 @@ fn resolve(
         edit: 0,
         part: found.part,
         loc: found.loc,
-        text_only: !matches!(found.info.container, Container::Body),
+        text_only: !matches!(found.info.container, Container::Body) || found.info.holds_box(),
         info: found.info,
     })
+}
+
+fn copy_odd(label: &str) -> String {
+    format!("{label}的兼容副本（给旧版 Word 看的那一份）和它不一样，请用户在 Word 里改")
+}
+
+/// 文本框里的段在兼容副本里对应的那一段；不在框里、没有副本是 None，两份本来就不一样的不改
+fn copy_of(
+    tree: &Tree,
+    p: Node,
+    t: &Target,
+    reading: &Reading,
+) -> std::result::Result<Option<Target>, String> {
+    let odd = || copy_odd(&t.info.label);
+    let Some(q) = crate::focus::twin_para(p).map_err(|()| odd())? else {
+        return Ok(None);
+    };
+    let at = |n: Node| {
+        tree.descendants()
+            .filter(|x| is(x, "p"))
+            .position(|x| x.id() == n.id())
+    };
+    let by = at(q)
+        .zip(at(p))
+        .and_then(|(q, p)| q.checked_sub(p))
+        .ok_or_else(odd)?;
+    let loc = t.loc.step(by);
+    let info = match &loc {
+        Locator::Body(i) => reading.paras.get(*i),
+        Locator::Note { k, .. } | Locator::Part(k) => reading
+            .notes
+            .iter()
+            .chain(&reading.headers)
+            .filter(|x| x.container == t.info.container)
+            .nth(*k),
+    }
+    .filter(|x| x.copy && x.plain == t.info.plain && x.fixed == t.info.fixed)
+    .ok_or_else(odd)?;
+    Ok(Some(Target {
+        edit: t.edit,
+        part: t.part.clone(),
+        loc,
+        info: info.clone(),
+        text_only: true,
+    }))
 }
 
 // ---------- 新文字的写法 ----------
@@ -1535,6 +1612,16 @@ struct Planned {
     revs: Revisions,
 }
 
+impl Planned {
+    /// 正本和兼容副本改完是不是一样
+    fn same_as(&self, o: &Planned) -> bool {
+        self.skipped.len() == o.skipped.len()
+            && self.patches.is_empty() == o.patches.is_empty()
+            && self.outcome.plain == o.outcome.plain
+            && self.outcome.math == o.outcome.math
+    }
+}
+
 /// 一段的段落属性照 `para` 改（标题级别、列表），用文档自己的样式；`numpr` 是要照着的列表编号。
 /// `keep_sect`：留着分节符（这一段自己）；后面新加的段不带
 fn para_props(
@@ -1667,7 +1754,7 @@ fn new_paras(
     let label = &info.label;
     if ctx.text_only && new.trim_matches('\n').contains("\n\n") {
         return Err(format!(
-            "{label}不能加段（表格格子、脚注、页眉页脚里只改字）"
+            "{label}不能加段（表格格子、文本框、脚注、页眉页脚里和带文本框的段只改字）"
         ));
     }
     let fs = formulas_of(p);
@@ -1690,12 +1777,12 @@ fn new_paras(
     if ctx.text_only {
         if (first.heading, first.list) != (info.heading, info.list) {
             return Err(format!(
-                "{label}只能改字和加粗、斜体、下划线（表格格子、脚注、页眉页脚里不改标题、列表）"
+                "{label}只能改字和加粗、斜体、下划线（表格格子、文本框、脚注、页眉页脚里和带文本框的段不改标题、列表）"
             ));
         }
         if paras.len() > 1 {
             return Err(format!(
-                "{label}不能加段（表格格子、脚注、页眉页脚里只改字）"
+                "{label}不能加段（表格格子、文本框、脚注、页眉页脚里和带文本框的段只改字）"
             ));
         }
     }

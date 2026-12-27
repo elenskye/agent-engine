@@ -250,6 +250,22 @@ fn edited_files() -> Vec<(String, Vec<u8>)> {
     let out = edit::apply(&doc, &edits).unwrap();
     assert!(out.rejected.is_empty(), "{:?}", out.rejected);
     let mut files = vec![("edited-polish".to_string(), out.bytes)];
+    // 文本框里的字（连兼容副本）和锚着它的段：直接改、写成修订
+    let doc = Document::open(&samples::build_places(false).write().unwrap()).unwrap();
+    let edits = [
+        Edit::body(8, "带文本框", "带着文本框的段。"),
+        Edit::body(9, "框里", "框里**改过**的第一段"),
+        Edit::body(10, "丙", "丙丙"),
+        Edit::body(18, "另一个框", "另外一个框"),
+    ];
+    for (name, track) in [
+        ("edited-boxes", None),
+        ("edited-boxes-tracked", Some(edit::Track::now("Agent"))),
+    ] {
+        let out = edit::apply_with(&doc, &edits, &edit::Options { track }).unwrap();
+        assert!(out.rejected.is_empty(), "{:?}", out.rejected);
+        files.push((name.to_string(), out.bytes));
+    }
     if let Some(dir) = std::env::var_os("ENGINE_WORD_REAL") {
         let dir = PathBuf::from(dir);
         for name in [
