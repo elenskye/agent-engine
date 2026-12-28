@@ -56,6 +56,7 @@ pub use fetch::{
 };
 pub use find::{Loc, find};
 pub use focus::{Focus, Picked, focus};
+pub use html::blocked_text;
 pub use pacer::HostPacer;
 pub use pages::{
     DEFAULT_MAX_PAGES, FetchedArticle, MAX_PAGES, Pages, Rendering, Stopped, fetch_article, follow,
@@ -174,6 +175,6 @@ pub fn extract(
 mod tests {
     #[test]
     fn version_matches_manifest() {
-        assert_eq!(super::VERSION, "1.7.3");
+        assert_eq!(super::VERSION, "1.7.4");
     }
 }

@@ -2,6 +2,14 @@
 
 只写发出去的版本里调用方要知道的：工具和 Rust 接口的变化、已有行为的变化、升级要改什么。参数细则以 `engines/*/tools/*.json` 为准。两家 App 都接上以后，那一版压成几行；当时的全文在各版的 tag 里（`git show v1.7.0:CHANGELOG.md`，旧卡片的参数怎么转成新写法的对照表也在那里）。
 
+## 1.7.4（2026-12-28）
+
+`web_fetch` 不再把验证页、拒绝页、跳转页当正文交回。工具还是 88 件，说明、参数、结果没有变，升级只改钉。
+
+- 多认谷歌整页的 reCAPTCHA（NCBI 书架）、OpenReview 的「Verifying your browser」、服务器用 200 回的「禁止访问！」「Access Denied」，报 `bot_check`；牛津期刊的登录说明顶替了正文的也算。
+- 只有一句「正在跳转」、靠 `<meta refresh>` 马上跳走的小网页，和 302 一样跟过去（跨站照旧报 `redirect_elsewhere`）。
+- 新增 `engine_web::blocked_text(标题, 正文)`：调用方查以前存下的网页是不是这类错误页。
+
 ## 1.7.3（2026-12-27）
 
 `word_edit` 能改文本框里的字了。工具还是 88 件，参数和结果没有增减。

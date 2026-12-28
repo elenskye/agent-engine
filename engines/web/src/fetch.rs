@@ -21,9 +21,11 @@ use crate::sniff::declared_binary;
 use crate::transport::{Request, Response, Transport};
 use engine_core::Cancel;
 use engine_core::call::Zeroizing;
+use regex::Regex;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 use url::Url;
 
@@ -385,7 +387,13 @@ fn fetch_live(
             }
             too_large(head, &current, req.max_bytes)
         })?;
-        if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+        // 只有一句「正在跳转」、靠 <meta refresh> 跳的页（文档站的旧网址常见）和 302 一样跟
+        let refresh = if resp.status == 200 && !robots {
+            meta_refresh(&resp, &current)
+        } else {
+            None
+        };
+        if matches!(resp.status, 301 | 302 | 303 | 307 | 308) || refresh.is_some() {
             jar.take(
                 &current,
                 resp.headers
@@ -393,9 +401,11 @@ fn fetch_live(
                     .filter(|(n, _)| n == "set-cookie")
                     .map(|(_, v)| v.as_str()),
             );
-            let next = resp
-                .header_value("location")
-                .and_then(|l| current.join(l.trim()).ok())
+            let next = refresh
+                .or_else(|| {
+                    resp.header_value("location")
+                        .and_then(|l| current.join(l.trim()).ok())
+                })
                 .ok_or(Error::HttpStatus {
                     status: resp.status,
                 })?;
@@ -440,6 +450,54 @@ fn fetch_live(
         return Ok((got, left_site));
     }
     Err(Error::TooManyRedirects)
+}
+
+/// 跳转页最多这么大：再大的网页有自己的内容，刷新多半是定时更新。
+const REFRESH_MAX_BYTES: usize = 8 * 1024;
+/// 等这么多秒以内就跳的才算跳转页。
+const REFRESH_MAX_SECONDS: f64 = 1.0;
+static META_REFRESH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>"#).unwrap());
+static REFRESH_TO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)\bcontent\s*=\s*(?:"\s*([\d.]+)\s*[;,]\s*url\s*=\s*'?([^"]+?)'?\s*"|'\s*([\d.]+)\s*[;,]\s*url\s*=\s*"?([^']+?)"?\s*')"#).unwrap()
+});
+static NOT_SHOWN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<noscript\b.*?</noscript\s*>|<!--.*?-->|<script\b.*?</script\s*>").unwrap()
+});
+
+/// 小网页开头写着「马上跳到别处」（`<meta http-equiv="refresh" content="0; url=…">`）时要跳到哪。
+/// `<noscript>` 里的不算（那是给关了脚本的浏览器看的），跳回自己的不算。
+fn meta_refresh(resp: &Response, current: &Url) -> Option<Url> {
+    let html = resp
+        .header_value("content-type")
+        .is_none_or(|t| t.to_ascii_lowercase().contains("html"));
+    if !html || resp.body.len() > REFRESH_MAX_BYTES {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&resp.body);
+    let text = NOT_SHOWN.replace_all(&text, "");
+    let tag = META_REFRESH
+        .find_iter(&text)
+        .map(|m| m.as_str())
+        .find(|t| {
+            let t = t.to_ascii_lowercase();
+            t.contains("http-equiv") && t.contains("refresh")
+        })?;
+    let hit = REFRESH_TO.captures(tag)?;
+    let (wait, to) = match (hit.get(1), hit.get(2), hit.get(3), hit.get(4)) {
+        (Some(w), Some(u), _, _) | (_, _, Some(w), Some(u)) => (w.as_str(), u.as_str()),
+        _ => return None,
+    };
+    if wait.parse::<f64>().ok()? > REFRESH_MAX_SECONDS {
+        return None;
+    }
+    let next = current.join(&to.trim().replace("&amp;", "&")).ok()?;
+    let same = |u: &Url| {
+        let mut u = u.clone();
+        u.set_fragment(None);
+        u
+    };
+    (matches!(next.scheme(), "http" | "https") && same(&next) != same(current)).then_some(next)
 }
 
 /// 网址能不能抓：http(s)、不带用户名密码、有主机。

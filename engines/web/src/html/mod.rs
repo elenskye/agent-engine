@@ -7,6 +7,7 @@
 //! 标题和元数据两种模式共用（`meta`）。做法见 `docs/design.md` §4。
 
 mod bot;
+pub use bot::blocked_text;
 mod clean;
 mod full;
 mod images;

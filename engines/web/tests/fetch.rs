@@ -56,6 +56,47 @@ fn pages_come_back_with_the_final_url_and_type() {
 }
 
 #[test]
+fn pages_that_only_say_redirecting_are_followed() {
+    let small = |to: &str| {
+        format!(
+            r#"<!DOCTYPE html><title>Redirecting&hellip;</title><meta http-equiv="refresh" content="{to}"><a href="x">Continue</a>"#
+        )
+    };
+    let docs = "https://docs.example.org";
+    let fake = Fake::new()
+        .page(&format!("{docs}/stable/loss.html"), "text/html", small("0; url=../2.16/loss.html?a=1&amp;b=2"))
+        .page(&format!("{docs}/2.16/loss.html?a=1&b=2"), "text/html", "<p>正文</p>")
+        .page(&format!("{docs}/away"), "text/html", small("0;URL='https://other.example.com/x'"))
+        // 这几样不是跳转页：过一会儿才刷新、刷新自己、写在 noscript 里、网页本身有内容
+        .page(&format!("{docs}/slow"), "text/html", small("30; url=/next"))
+        .page(&format!("{docs}/self"), "text/html", small("0; url=/self#top"))
+        .page(
+            &format!("{docs}/noscript"),
+            "text/html",
+            r#"<noscript><meta http-equiv="refresh" content="0;url=/enable"></noscript><p>正文</p>"#,
+        )
+        .page(
+            &format!("{docs}/long"),
+            "text/html",
+            format!("{}{}", small("0; url=/next"), "长文章。".repeat(2000)),
+        );
+    let cancel = Cancel::new();
+    let get = |path: &str| fetch(&format!("{docs}{path}"), &opts(), &fake, &cancel);
+    let got = get("/stable/loss.html").unwrap();
+    assert_eq!(got.url, format!("{docs}/2.16/loss.html?a=1&b=2"));
+    assert_eq!(got.redirects, [format!("{docs}/stable/loss.html")]);
+    assert_eq!(
+        get("/away").unwrap_err(),
+        Error::RedirectElsewhere {
+            to: "https://other.example.com/x".into()
+        }
+    );
+    for path in ["/slow", "/self", "/noscript", "/long"] {
+        assert_eq!(get(path).unwrap().url, format!("{docs}{path}"), "{path}");
+    }
+}
+
+#[test]
 fn redirects_to_other_sites_stop_with_the_new_url() {
     let fake = Fake::new()
         .redirect(
