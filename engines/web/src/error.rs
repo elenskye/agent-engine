@@ -9,6 +9,8 @@ pub enum Error {
     BadUrl,
     /// 本机或内网地址（App 没放开时）。
     PrivateAddress,
+    /// 系统 DNS 给的是代理软件的假地址（198.18.0.0/15，fake-ip），没能核实真实地址是不是公网。
+    ProxyAddress,
     /// 跳到了别的网站，没跟过去。`to` 是新网址。
     RedirectElsewhere {
         to: String,
@@ -108,6 +110,7 @@ impl Error {
         match self {
             Self::BadUrl => "bad_url",
             Self::PrivateAddress => "private_address",
+            Self::ProxyAddress => "proxy_address",
             Self::RedirectElsewhere { .. } => "redirect_elsewhere",
             Self::InsecureRedirect { .. } => "redirect_elsewhere",
             Self::TooManyRedirects => "too_many_redirects",
@@ -142,6 +145,7 @@ impl fmt::Display for Error {
         match self {
             Self::BadUrl => f.write_str("这不是一个能读的 http(s) 网址。"),
             Self::PrivateAddress => f.write_str("本机和内网地址不读。"),
+            Self::ProxyAddress => f.write_str("系统代理给的是假地址，没能核实这个网站的真实地址。"),
             Self::RedirectElsewhere { to } => {
                 write!(f, "这个网址跳到了别的网站（{to}），没跟过去。")
             }
@@ -332,6 +336,7 @@ mod tests {
         let all = [
             (Error::BadUrl, "bad_url"),
             (Error::PrivateAddress, "private_address"),
+            (Error::ProxyAddress, "proxy_address"),
             (
                 Error::RedirectElsewhere { to: String::new() },
                 "redirect_elsewhere",

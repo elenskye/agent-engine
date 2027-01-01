@@ -1,13 +1,15 @@
 //! 渲染时给 WebKit 的代理（从 Peck 的 `tools/socks.rs` 搬，改成同步的线程）：只听 127.0.0.1 的 SOCKS5，渲染完就关。
 //!
 //! - WebKit 的每条连接（页面、图片、脚本、fetch、WebSocket）都经过这里：引擎自己解析主机名，解析出来有一个本机、内网地址
-//!   就拒（和抓取的 `check_host` 同一条规矩），连的是查过的那个 IP（DNS 重绑换不了）。只认 CONNECT，UDP 不转。
+//!   就拒（和抓取走同一个 `resolve_public`，代理软件的假地址也在那里核实），连的是查过的那个 IP（DNS 重绑换不了）。只认 CONNECT，UDP 不转。
 //! - App 给了代理（[`Upstream`]）时，查过名字和 IP 就交给它连，不在本机解析（和抓取走代理时一样）。
 //! - App 的禁止名单按主机名查（网址前缀的规则由 WebKit 的内容规则管）。
 //! - 线程只活这一次渲染：一个收连接的，每条连接两个（两个方向各一个）；最多同时 [`MAX_CONNS`] 条。丢掉 [`Proxy`] 就全关。
 
-use crate::UrlRules;
-use crate::fetch::{is_public, local_name};
+use crate::fetch::{is_public, local_name, resolve_public};
+use crate::transport::{Transport, Ureq};
+use crate::{Error, UrlRules};
+use engine_core::Cancel;
 use engine_core::call::Zeroizing;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -34,7 +36,7 @@ const COMMAND_NOT_SUPPORTED: u8 = 7;
 const ADDRESS_NOT_SUPPORTED: u8 = 8;
 
 /// 代理照什么规矩放行。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Guard {
     /// App 放开了内网。
     pub allow_private: bool,
@@ -44,6 +46,20 @@ pub(crate) struct Guard {
     pub test_allow: Option<SocketAddr>,
     /// App 给的代理：连接都转给它。
     pub upstream: Option<Upstream>,
+    /// 解析主机名、核实假地址用的（测试换成模拟的；连接总是直接连）。
+    pub transport: Arc<dyn Transport>,
+}
+
+impl Default for Guard {
+    fn default() -> Self {
+        Self {
+            allow_private: false,
+            rules: UrlRules::default(),
+            test_allow: None,
+            upstream: None,
+            transport: Arc::new(Ureq),
+        }
+    }
 }
 
 /// App 给的代理：`http://`（用 CONNECT）、`socks5://`，都可以带 `用户名:密码@`。
@@ -283,6 +299,8 @@ pub(crate) struct Proxy {
     stop: Arc<AtomicBool>,
     live: Arc<Mutex<HashMap<u64, Vec<TcpStream>>>>,
     accept: Option<JoinHandle<()>>,
+    /// 代理关了，还在核实地址的连接也停。
+    cancel: Cancel,
 }
 
 impl Proxy {
@@ -293,6 +311,8 @@ impl Proxy {
         let live: Arc<Mutex<HashMap<u64, Vec<TcpStream>>>> = Arc::default();
         let (stop2, live2) = (stop.clone(), live.clone());
         let guard = Arc::new(guard);
+        let cancel = Cancel::new();
+        let cancel2 = cancel.clone();
         let accept = std::thread::Builder::new()
             .name("engine-web-socks".into())
             .stack_size(STACK)
@@ -314,11 +334,11 @@ impl Proxy {
                         };
                         live.insert(id, vec![clone]);
                     }
-                    let (live3, guard) = (live2.clone(), guard.clone());
+                    let (live3, guard, cancel) = (live2.clone(), guard.clone(), cancel2.clone());
                     let spawned = std::thread::Builder::new()
                         .stack_size(STACK)
                         .spawn(move || {
-                            let _ = serve(stream, &guard, id, &live3);
+                            let _ = serve(stream, &guard, id, &live3, &cancel);
                             if let Some(streams) =
                                 live3.lock().unwrap_or_else(|e| e.into_inner()).remove(&id)
                             {
@@ -337,6 +357,7 @@ impl Proxy {
             stop,
             live,
             accept: Some(accept),
+            cancel,
         })
     }
 }
@@ -344,6 +365,7 @@ impl Proxy {
 impl Drop for Proxy {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.cancel.cancel();
         // 叫醒在等连接的线程
         let _ = TcpStream::connect_timeout(
             &SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
@@ -375,9 +397,10 @@ fn serve(
     guard: &Guard,
     id: u64,
     live: &Mutex<HashMap<u64, Vec<TcpStream>>>,
+    cancel: &Cancel,
 ) -> io::Result<()> {
     client.set_read_timeout(Some(HANDSHAKE))?;
-    let Some(target) = handshake(&mut client, guard)? else {
+    let Some(target) = handshake(&mut client, guard, cancel)? else {
         return Ok(());
     };
     let addrs = match (&target, &guard.upstream) {
@@ -424,7 +447,7 @@ fn serve(
 }
 
 /// 握手到 CONNECT：交回查过、能连的目标；拒了（已经回过拒绝）是 `None`。
-fn handshake(stream: &mut TcpStream, guard: &Guard) -> io::Result<Option<Target>> {
+fn handshake(stream: &mut TcpStream, guard: &Guard, cancel: &Cancel) -> io::Result<Option<Target>> {
     let mut head = [0u8; 2];
     stream.read_exact(&mut head)?;
     let mut methods = vec![0u8; head[1] as usize];
@@ -504,10 +527,28 @@ fn handshake(stream: &mut TcpStream, guard: &Guard) -> io::Result<Option<Target>
             };
             return Ok(Some(Target::Remote(host, port)));
         }
-        Ok(name) => (name.as_str(), port)
-            .to_socket_addrs()
-            .map(Iterator::collect)
-            .unwrap_or_default(),
+        // 写成名字的 IP 照地址查，不当域名解析、核实
+        Ok(name) => match as_ip(&name) {
+            Some(ip) => vec![SocketAddr::new(ip, port)],
+            None if guard.allow_private => guard
+                .transport
+                .resolve(&name, port)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, port))
+                .collect(),
+            None => match resolve_public(&name, port, guard.transport.as_ref(), cancel) {
+                Ok(addrs) => return Ok(Some(Target::Addrs(addrs))),
+                Err(e) => {
+                    let code = match e {
+                        Error::PrivateAddress => NOT_ALLOWED,
+                        _ => UNREACHABLE,
+                    };
+                    reply(stream, code)?;
+                    return Ok(None);
+                }
+            },
+        },
     };
     if addrs.is_empty() || !addrs.iter().all(ok) {
         reply(
@@ -662,6 +703,70 @@ mod tests {
         ] {
             assert_eq!(base64(plain.as_bytes()), coded);
         }
+    }
+
+    /// 握手一次，交回放行的地址或拒绝的回复码（不真去连）。
+    #[cfg(feature = "fake")]
+    fn shake(guard: &Guard, target: &[u8]) -> Result<Vec<SocketAddr>, u8> {
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = server.accept().unwrap();
+        let hello = [&[5, 1, 0, 5, 1, 0][..], target, &443u16.to_be_bytes()].concat();
+        client.write_all(&hello).unwrap();
+        match handshake(&mut peer, guard, &Cancel::new()).unwrap() {
+            Some(Target::Addrs(addrs)) => Ok(addrs),
+            Some(Target::Remote(..)) => panic!("没有上游代理"),
+            None => {
+                let mut answer = [0u8; 12];
+                client.read_exact(&mut answer).unwrap();
+                Err(answer[3])
+            }
+        }
+    }
+
+    /// 代理软件的假地址：渲染的连接和抓取一样核实，放行的仍连假地址，同一个主机只问一次。
+    #[cfg(feature = "fake")]
+    #[test]
+    fn fake_addresses_are_verified_for_every_connection() {
+        let transport = Arc::new(
+            crate::Fake::new()
+                .behind_proxy("cdn.socks.example", &["93.184.216.34"])
+                .behind_proxy("lan.socks.example", &["10.0.0.5"])
+                .host("dead.socks.example", "198.18.0.8")
+                .addrs("mixed.socks.example", &["198.18.0.7", "10.0.0.5"]),
+        );
+        let guard = Guard {
+            transport: transport.clone(),
+            ..Guard::default()
+        };
+        let name = |n: &str| [&[3u8, n.len() as u8][..], n.as_bytes()].concat();
+        std::thread::scope(|s| {
+            for _ in 0..20 {
+                s.spawn(|| {
+                    assert_eq!(
+                        shake(&guard, &name("cdn.socks.example")),
+                        Ok(vec!["198.18.0.7:443".parse().unwrap()])
+                    );
+                });
+            }
+        });
+        assert_eq!(transport.requests().len(), 2, "A、AAAA 各问一次");
+        assert_eq!(shake(&guard, &name("lan.socks.example")), Err(NOT_ALLOWED));
+        assert_eq!(shake(&guard, &name("dead.socks.example")), Err(UNREACHABLE));
+        let before = transport.requests().len();
+        for refused in [
+            name("mixed.socks.example"),
+            name("198.18.0.7"),
+            name("3323068423"),
+            vec![1, 198, 18, 0, 7],
+        ] {
+            assert_eq!(shake(&guard, &refused), Err(NOT_ALLOWED), "{refused:?}");
+        }
+        assert_eq!(
+            shake(&guard, &name("plain.socks.example")),
+            Ok(vec!["93.184.216.34:443".parse().unwrap()])
+        );
+        assert_eq!(transport.requests().len(), before, "别的情形不问");
     }
 
     /// 模拟的上游代理：记下要它连哪里、给了什么密码，都答「通了」并接着写 `hi`。

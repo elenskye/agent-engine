@@ -11,10 +11,11 @@
 //! opts.renderer = Some(fake.clone());
 //! ```
 
-use crate::Error;
 use crate::render::{RenderJob, RenderedPage, Renderer};
 use crate::transport::{Method, Request, Response, Transport};
+use crate::{Error, doh};
 use engine_core::Cancel;
+use serde_json::json;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
@@ -107,6 +108,35 @@ impl Fake {
         let ips = ip.parse().into_iter().collect();
         self.hosts.insert(host.to_ascii_lowercase(), ips);
         self
+    }
+
+    /// 主机解析成这几个地址（混着公网、内网的，多个假地址的）。
+    pub fn addrs(mut self, host: &str, ips: &[&str]) -> Self {
+        let ips = ips.iter().map(|ip| ip.parse().expect("要给 IP")).collect();
+        self.hosts.insert(host.to_ascii_lowercase(), ips);
+        self
+    }
+
+    /// 本机开着 fake-ip 的代理：主机解析成假地址 198.18.0.7，几家 DoH 都答真实地址是这些。
+    pub fn behind_proxy(self, host: &str, real: &[&str]) -> Self {
+        let real: Vec<IpAddr> = real.iter().map(|ip| ip.parse().expect("要给 IP")).collect();
+        let mut fake = self.host(host, "198.18.0.7");
+        for service in doh::SERVICES {
+            for kind in doh::TYPES {
+                let answer: Vec<_> = real
+                    .iter()
+                    .filter(|ip| ip.is_ipv4() == (kind == 1))
+                    .map(|ip| json!({"name": host, "type": kind, "TTL": 60, "data": ip}))
+                    .collect();
+                let body = json!({"Status": 0, "TC": false, "Answer": answer}).to_string();
+                fake = fake.reply(
+                    Method::Get,
+                    &doh::query_url(service, host, kind),
+                    Response::with(200, "application/dns-json", body),
+                );
+            }
+        }
+        fake
     }
 
     /// 到现在为止收到的请求。

@@ -181,6 +181,7 @@ mod mac {
             rules: job.rules.clone(),
             test_allow: test_origin,
             upstream,
+            ..Guard::default()
         })
         .map_err(|_| Error::RenderFailed {
             why: "起不了渲染用的代理。".into(),

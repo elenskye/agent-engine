@@ -206,8 +206,14 @@
     {
       "kind": "private_address",
       "message": "本机和内网地址不读。",
-      "hint": "这个工具只读公网上的网页；要读本机的东西请用别的工具，或告诉用户。",
+      "hint": "这个工具只读公网上的网页；要读本机的东西请用别的工具，或告诉用户。网址明明是公开网站时，是这台机器的 DNS 或代理把它指到了内网地址：请用户检查，不要反复重试。",
       "retry": false
+    },
+    {
+      "kind": "proxy_address",
+      "message": "系统代理给的是假地址，没能核实这个网站的真实地址。",
+      "hint": "稍后再试一次；还不行就请用户检查代理软件的 fake-ip、TUN 设置。",
+      "retry": true
     },
     {
       "kind": "redirect_elsewhere",

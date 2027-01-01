@@ -2,7 +2,8 @@
 //!
 //! - 网址只认 http(s)，不带用户名密码，要有主机。
 //! - 默认不抓本机和内网：名字是本机的（`localhost`、`*.local`……）、IP 是内网的、解析出来有一个内网地址的，都拒；
-//!   检查过的地址钉住再连（`Request::pinned`）。App 可以放开（`allow_private`）。
+//!   检查过的地址钉住再连（`Request::pinned`）。App 可以放开（`allow_private`）。解析出来全是代理软件的假地址
+//!   （198.18.0.0/15）时，先核实真实地址都在公网（`doh.rs`）再放行。
 //! - 自己跟跳转，每一跳重新查；默认只跟同一个网站（同一可注册域名，`http` → `https` 可以），跳到别的网站交回新网址；
 //!   App 放开时，跳到别的网站不带 App 给的 Cookie 和 Authorization。
 //! - 超时、大小上限 App 可以改，但不超过引擎的上限（[`LIMITS`]）。超了大小按收到的处理，标 `truncated`；
@@ -335,7 +336,7 @@ fn fetch_live(
         let pinned = if opts.allow_private {
             Vec::new()
         } else {
-            check_host(&current, opts.proxy.is_some(), transport)?
+            check_host(&current, opts.proxy.is_some(), transport, cancel)?
         };
         if let Some(pacer) = &opts.pacer {
             pacer.wait(&host_of(&current), cancel)?;
@@ -519,6 +520,7 @@ pub(crate) fn check_host(
     url: &Url,
     proxied: bool,
     transport: &dyn Transport,
+    cancel: &Cancel,
 ) -> Result<Vec<SocketAddr>, Error> {
     let host = url
         .host_str()
@@ -540,11 +542,24 @@ pub(crate) fn check_host(
     if proxied {
         return Ok(Vec::new());
     }
-    let addrs = transport.resolve(bare, port)?;
+    resolve_public(bare, port, transport, cancel)
+}
+
+/// 解析一个域名（不是 IP 的字面值），地址都在公网才交回；渲染的每条连接也走这里（`render/socks.rs`）。
+/// 全是代理软件的假地址时核实真实地址，交回的仍是假地址：连它才会由代理接过去。
+pub(crate) fn resolve_public(
+    host: &str,
+    port: u16,
+    transport: &dyn Transport,
+    cancel: &Cancel,
+) -> Result<Vec<SocketAddr>, Error> {
+    let addrs = transport.resolve(host, port)?;
     if addrs.is_empty() {
         return Err(Error::UnknownHost);
     }
-    if addrs.iter().any(|ip| !is_public(*ip)) {
+    if crate::doh::all_fake(&addrs) {
+        crate::doh::verify(host, transport, cancel)?;
+    } else if addrs.iter().any(|ip| !is_public(*ip)) {
         return Err(Error::PrivateAddress);
     }
     Ok(addrs

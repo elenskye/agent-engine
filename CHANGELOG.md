@@ -2,6 +2,14 @@
 
 只写发出去的版本里调用方要知道的：工具和 Rust 接口的变化、已有行为的变化、升级要改什么。参数细则以 `engines/*/tools/*.json` 为准。两家 App 都接上以后，那一版压成几行；当时的全文在各版的 tag 里（`git show v1.7.0:CHANGELOG.md`，旧卡片的参数怎么转成新写法的对照表也在那里）。
 
+## 1.7.5（2027-01-01）
+
+开着 fake-ip 代理（Clash 这类，系统 DNS 把域名都解析成 198.18.x.x）时，公开网站不再被当成内网拒掉。工具还是 88 件，参数和结果没有变。
+
+- 系统给的全是假地址时，先经公共 DoH（阿里、Cloudflare，IP 直连）核实真实地址都在公网，再照常连。真实地址是内网的照旧报 `private_address`。平时不多发请求。
+- `web_fetch`、`web_find`、`web_crawl`、`web_map` 多一种错误 `proxy_address`（没能核实，可重试）；`web_crawl`、`web_map` 补上漏写的 `private_address`；`private_address` 的建议多一句怎么查 DNS 和代理。
+- Rust：`Error` 多 `ProxyAddress`；`Fake` 多 `addrs`、`behind_proxy`。**升级要改什么**：穷举 `engine_web::Error` 的 `match` 加一支；有工具清单快照的重写一次。
+
 ## 1.7.4（2026-12-28）
 
 `web_fetch` 不再把验证页、拒绝页、跳转页当正文交回。工具还是 88 件，说明、参数、结果没有变，升级只改钉。

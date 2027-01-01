@@ -336,15 +336,21 @@ fn remote_check(
     ctx: &Ctx<'_>,
 ) -> Result<(), ToolError> {
     match crate::fetch::check_for_model(url, opts, web.transport.as_ref(), ctx.cancel) {
-        Ok(()) | Err(Error::RobotsUnreachable { .. }) => remote_host_check(web, url, opts),
+        Ok(()) | Err(Error::RobotsUnreachable { .. }) => remote_host_check(web, url, opts, ctx),
         Err(e) => Err(tool_error(e)),
     }
 }
 
-fn remote_host_check(web: &Web, url: &url::Url, opts: &FetchOptions) -> Result<(), ToolError> {
+fn remote_host_check(
+    web: &Web,
+    url: &url::Url,
+    opts: &FetchOptions,
+    ctx: &Ctx<'_>,
+) -> Result<(), ToolError> {
     if !opts.allow_private {
         // 本机抓取的代理不负责外部服务的连接。
-        crate::fetch::check_host(url, false, web.transport.as_ref()).map_err(tool_error)?;
+        crate::fetch::check_host(url, false, web.transport.as_ref(), ctx.cancel)
+            .map_err(tool_error)?;
     }
     Ok(())
 }

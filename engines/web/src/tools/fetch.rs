@@ -284,7 +284,7 @@ struct Miss {
 
 impl Miss {
     /// 能使用后备的：取不到正文、被网站挡了（401、403、429）、连不上、超时、robots.txt 暂时取不到。
-    /// 内网、网址不对、跳到别的网站、名单、robots.txt 不让的不换（不换办法绕过）。
+    /// 内网、没能核实的假地址、网址不对、跳到别的网站、名单、robots.txt 不让的不换（不换办法绕过）。
     fn of(e: Error) -> Self {
         let fallback = matches!(
             e,
@@ -511,13 +511,15 @@ fn read_pages(
     for service in services(via, ctx) {
         ctx.cancel.check()?;
         if via == "auto" {
-            pending.retain(|ask| match super::remote_host_check(web, &ask.url, &opts) {
-                Ok(()) => true,
-                Err(e) => {
-                    slots[ask.index] = Some(Err(e));
-                    false
-                }
-            });
+            pending.retain(
+                |ask| match super::remote_host_check(web, &ask.url, &opts, ctx) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        slots[ask.index] = Some(Err(e));
+                        false
+                    }
+                },
+            );
         }
         if pending.is_empty() {
             break;
@@ -595,7 +597,7 @@ fn read_pages(
             why.push_str(&reason);
         }
         if let Some(fallback) = &web.fallback {
-            if let Err(e) = super::remote_host_check(web, &ask.url, &opts) {
+            if let Err(e) = super::remote_host_check(web, &ask.url, &opts, ctx) {
                 slots[ask.index] = Some(Err(e));
                 continue;
             }

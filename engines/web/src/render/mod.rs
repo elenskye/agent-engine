@@ -135,7 +135,7 @@ pub fn render(
         });
     }
     if !opts.allow_private {
-        check_host(&start, proxy.is_some(), transport)?;
+        check_host(&start, proxy.is_some(), transport, cancel)?;
     }
     let job = RenderJob {
         url: &start,
