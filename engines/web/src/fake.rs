@@ -120,7 +120,8 @@ impl Fake {
     /// 本机开着 fake-ip 的代理：主机解析成假地址 198.18.0.7，几家 DoH 都答真实地址是这些。
     pub fn behind_proxy(self, host: &str, real: &[&str]) -> Self {
         let real: Vec<IpAddr> = real.iter().map(|ip| ip.parse().expect("要给 IP")).collect();
-        let mut fake = self.host(host, "198.18.0.7");
+        let host = host.to_ascii_lowercase();
+        let mut fake = self.host(&host, "198.18.0.7");
         for service in doh::SERVICES {
             for kind in doh::TYPES {
                 let answer: Vec<_> = real
@@ -131,7 +132,7 @@ impl Fake {
                 let body = json!({"Status": 0, "TC": false, "Answer": answer}).to_string();
                 fake = fake.reply(
                     Method::Get,
-                    &doh::query_url(service, host, kind),
+                    &doh::query_url(service, &host, kind),
                     Response::with(200, "application/dns-json", body),
                 );
             }

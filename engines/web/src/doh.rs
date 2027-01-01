@@ -25,16 +25,16 @@ pub(crate) const SERVICES: [&str; 4] = [
     "https://223.6.6.6/resolve",
     "https://1.0.0.1/dns-query",
 ];
-/// 问一家最多等多久。
-const EACH: Duration = Duration::from_secs(2);
+/// 问一家最多等多久：几家都等满也轮得到最后一家。
+const EACH: Duration = Duration::from_millis(1500);
 /// 一次核实合计最多多久。
 const TOTAL: Duration = Duration::from_secs(6);
 /// 回复最多多大（正常几百字节）。
 const MAX_REPLY: u64 = 64 * 1024;
 /// 查到的存多久。
 const KEEP: Duration = Duration::from_secs(5 * 60);
-/// 没查到的存多久：够同一页的几十个请求共用，又不挡稍后再试。
-const KEEP_FAILED: Duration = Duration::from_secs(10);
+/// 没查到的存多久：够一起来的几十个请求共用，又不挡模型马上再试。
+const KEEP_FAILED: Duration = Duration::from_secs(3);
 /// 最多存几个主机。
 const MAX_HOSTS: usize = 512;
 const STACK: usize = 1024 * 1024;
@@ -117,8 +117,8 @@ pub(crate) fn verify(host: &str, transport: &dyn Transport, cancel: &Cancel) -> 
     make_room(&mut map);
     map.insert(key.clone(), Slot::Busy);
     drop(map);
-    let turn = Turn(key);
-    let verdict = ask_all(&turn.0.1, transport, cancel)?;
+    let turn = Turn { key, done: false };
+    let verdict = ask_all(&turn.key.1, transport, cancel)?;
     turn.done(verdict);
     verdict.result()
 }
@@ -147,26 +147,30 @@ fn make_room(map: &mut HashMap<Key, Slot>) {
 }
 
 /// 轮到自己查的那一格：没查完就走（取消、panic）时让出来，等着的接着查。
-struct Turn(Key);
+struct Turn {
+    key: Key,
+    /// 结论已经放进去了：那一格不再归自己管。
+    done: bool,
+}
 
 impl Turn {
-    fn done(&self, verdict: Verdict) {
+    fn done(mut self, verdict: Verdict) {
         let keep = match verdict {
             Verdict::Unknown => KEEP_FAILED,
             _ => KEEP,
         };
-        slots().insert(self.0.clone(), Slot::Done(verdict, Instant::now() + keep));
+        slots().insert(self.key.clone(), Slot::Done(verdict, Instant::now() + keep));
+        self.done = true;
+        CHANGED.notify_all();
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        let mut map = slots();
-        if matches!(map.get(&self.0), Some(Slot::Busy)) {
-            map.remove(&self.0);
+        if !self.done {
+            slots().remove(&self.key);
+            CHANGED.notify_all();
         }
-        drop(map);
-        CHANGED.notify_all();
     }
 }
 
@@ -277,7 +281,7 @@ struct Reply {
     #[serde(rename = "TC", default)]
     cut: bool,
     #[serde(rename = "Answer", default)]
-    answer: Vec<Record>,
+    answer: Option<Vec<Record>>,
 }
 
 #[derive(Deserialize)]
@@ -295,6 +299,7 @@ fn parse(body: &[u8]) -> Option<Answer> {
         _ if reply.cut => None,
         0 => reply
             .answer
+            .unwrap_or_default()
             .iter()
             .filter(|r| TYPES.contains(&r.kind))
             .map(|r| r.data.trim().parse().ok())
@@ -348,7 +353,9 @@ mod tests {
             read(r#"{"Status":0,"Question":[{"name":"a.example","type":28}]}"#),
             Ok(vec![])
         );
+        assert_eq!(read(r#"{"Status":0,"Answer":null}"#), Ok(vec![]));
         assert_eq!(read(r#"{"Status":3}"#), Err("没有这个域名"));
+        assert_eq!(read(r#"{"Status":3,"Answer":null}"#), Err("没有这个域名"));
         for bad in [
             r#"{"Status":2}"#,
             r#"{"Status":0,"TC":true,"Answer":[{"type":1,"data":"93.184.216.34"}]}"#,
@@ -383,6 +390,11 @@ mod tests {
             judge([a(&[public]), a(&["::ffff:10.0.0.1"])]),
             Some(Verdict::Private)
         );
+    }
+
+    #[test]
+    fn the_last_service_gets_its_turn_even_when_the_others_time_out() {
+        assert!(EACH * SERVICES.len() as u32 <= TOTAL);
     }
 
     #[test]

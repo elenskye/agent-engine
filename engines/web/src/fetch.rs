@@ -553,6 +553,8 @@ pub(crate) fn resolve_public(
     transport: &dyn Transport,
     cancel: &Cancel,
 ) -> Result<Vec<SocketAddr>, Error> {
+    // 系统的解析停不下来：取消了就别开始
+    cancel.check().map_err(|_| Error::Cancelled)?;
     let addrs = transport.resolve(host, port)?;
     if addrs.is_empty() {
         return Err(Error::UnknownHost);

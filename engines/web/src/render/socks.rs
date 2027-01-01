@@ -724,6 +724,55 @@ mod tests {
         }
     }
 
+    /// 渲染完（或取消）关掉代理：正在核实地址的连接马上停，不在后台把几家问完。
+    #[test]
+    fn closing_the_proxy_stops_a_running_lookup() {
+        use crate::transport::{Request, Response};
+        use std::sync::mpsc::{Sender, channel};
+
+        /// DoH 一直不答，等到取消为止；报告开始了、是不是被取消的。
+        struct Stuck(Mutex<Sender<&'static str>>);
+        impl Transport for Stuck {
+            fn resolve(&self, _: &str, _: u16) -> Result<Vec<IpAddr>, Error> {
+                Ok(vec![IpAddr::from([198, 18, 0, 7])])
+            }
+            fn send(&self, _: &Request, cancel: &Cancel) -> Result<Response, Error> {
+                let tell = |what| self.0.lock().unwrap().send(what).unwrap();
+                tell("开始");
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(5) {
+                    if cancel.is_cancelled() {
+                        tell("取消");
+                        return Err(Error::Cancelled);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                tell("超时");
+                Err(Error::Timeout)
+            }
+            fn simulated(&self) -> bool {
+                true
+            }
+        }
+
+        let (tell, told) = channel();
+        let proxy = Proxy::start(Guard {
+            transport: Arc::new(Stuck(Mutex::new(tell))),
+            ..Guard::default()
+        })
+        .unwrap();
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy.port)).unwrap();
+        client
+            .write_all(b"\x05\x01\x00\x05\x01\x00\x03\x12stuck.socks.example\x01\xbb")
+            .unwrap();
+        let next = || told.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert_eq!([next(), next()], ["开始"; 2], "A、AAAA 都在问");
+        drop(proxy);
+        assert_eq!([next(), next()], ["取消"; 2]);
+        // 代理的线程收手，发送端跟着没了：没有再去问下一家
+        assert!(told.recv_timeout(Duration::from_secs(4)).is_err());
+    }
+
     /// 代理软件的假地址：渲染的连接和抓取一样核实，放行的仍连假地址，同一个主机只问一次。
     #[cfg(feature = "fake")]
     #[test]

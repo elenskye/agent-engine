@@ -3,10 +3,10 @@
 #![cfg(feature = "fake")]
 
 use engine_web::engine_core::Cancel;
-use engine_web::engine_core::call::LocalHost;
+use engine_web::engine_core::call::{Ctx, Keys, LocalHost, Zeroizing};
 use engine_web::tools::{self, Web};
 use engine_web::transport::{Method, Request, Response, Transport};
-use engine_web::{Error, Fake, FetchOptions, Fetched, Origin, fetch, render};
+use engine_web::{Error, Fake, Fallback, Fallen, FetchOptions, Fetched, Origin, fetch, render};
 use serde_json::json;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -45,14 +45,11 @@ fn page(host: &str) -> String {
 fn a_public_site_behind_the_proxy_is_read_at_its_fake_address() {
     let host = "public.fake.example";
     let fake = Fake::new()
-        .behind_proxy(host, &[PUBLIC, "2606:4700::1111"])
+        .behind_proxy("Public.Fake.Example", &[PUBLIC, "2606:4700::1111"])
         .page(&page(host), "text/plain", "正文");
     let opts = FetchOptions {
         user_agent: "Pith/9.9".into(),
-        headers: vec![(
-            "Cookie".into(),
-            engine_web::engine_core::call::Zeroizing::new("sid=secret".into()),
-        )],
+        headers: vec![("Cookie".into(), Zeroizing::new("sid=secret".into()))],
         ..Default::default()
     };
     let got = fetch(&page(host), &opts, &fake, &Cancel::new()).unwrap();
@@ -330,4 +327,152 @@ fn cancelling_stops_the_lookup_and_leaves_nothing_behind() {
     // 没留下「在查」或错的结论：再读照常核实
     get(&page(host), &slow).unwrap();
     assert_eq!(slow.asked.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn a_waiting_request_takes_over_when_the_one_asking_is_cancelled() {
+    let host = "handover.fake.example";
+    let slow = slow(host, Duration::from_millis(300));
+    let (first, second) = (Cancel::new(), Cancel::new());
+    let opts = FetchOptions::default();
+    std::thread::scope(|s| {
+        let asking = s.spawn(|| fetch(&page(host), &opts, &slow, &first));
+        while slow.asked.load(Ordering::SeqCst) < 2 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let waiting = s.spawn(|| fetch(&page(host), &opts, &slow, &second));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(slow.asked.load(Ordering::SeqCst), 2, "第二个在等");
+        first.cancel();
+        assert_eq!(asking.join().unwrap().unwrap_err(), Error::Cancelled);
+        assert_eq!(waiting.join().unwrap().unwrap().bytes, b"x");
+    });
+    assert_eq!(slow.asked.load(Ordering::SeqCst), 4, "接手的重新问了一遍");
+}
+
+/// 三家付费服务的密钥都有。
+struct AllKeys;
+
+impl Keys for AllKeys {
+    fn get(&self, _: &str) -> Option<Zeroizing<String>> {
+        Some(Zeroizing::new("test-key".into()))
+    }
+}
+
+/// 记下被问了几次的 App 后备。
+#[derive(Default)]
+struct Counted(AtomicUsize);
+
+impl Fallback for Counted {
+    fn name(&self) -> &str {
+        "后备"
+    }
+    fn fetch(&self, url: &str, _: &Cancel) -> Result<Fallen, Error> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Fallen {
+            url: url.into(),
+            content_type: Some("text/markdown".into()),
+            body: "后备取回的正文。".into(),
+        })
+    }
+}
+
+#[test]
+fn unverified_and_private_hosts_never_go_to_paid_services_or_the_app() {
+    let dead = page("dead.paid.example");
+    let inside = page("inside.paid.example");
+    let open = page("open.paid.example");
+    let fake = Arc::new(
+        Fake::new()
+            .host("dead.paid.example", "198.18.0.7")
+            .behind_proxy("inside.paid.example", &["10.0.0.5"])
+            .behind_proxy("open.paid.example", &[PUBLIC]),
+    );
+    let fallback = Arc::new(Counted::default());
+    let mut web = Web::new(fake.clone());
+    web.fallback = Some(fallback.clone());
+    let tk = tools::toolkit_with(web);
+    let (host, cancel) = (LocalHost { yes: true }, Cancel::new());
+    let ctx = Ctx {
+        keys: &AllKeys,
+        ..host.ctx(&cancel)
+    };
+    let paid = |fake: &Fake| {
+        fake.requests()
+            .iter()
+            .filter(|s| s.method == Method::Post)
+            .count()
+    };
+    for (url, kind) in [(&dead, "proxy_address"), (&inside, "private_address")] {
+        for (tool, args) in [
+            ("web_fetch", json!({"url": url, "via": "auto"})),
+            ("web_fetch", json!({"url": url, "via": "tavily"})),
+            ("web_crawl", json!({"url": url})),
+            ("web_map", json!({"url": url})),
+        ] {
+            let e = tk.call(tool, &args, &ctx).unwrap_err();
+            assert_eq!(e.kind, kind, "{tool} {args}");
+            assert!(!e.message.is_empty() && !e.hint.is_empty(), "{tool}：{e:?}");
+            assert_eq!(e.retry, kind == "proxy_address");
+        }
+    }
+    assert_eq!(paid(&fake), 0, "没有交给付费服务");
+    // 没有密钥、只有 App 的后备时也不交
+    let e = tk
+        .call(
+            "web_fetch",
+            &json!({"url": dead, "via": "auto"}),
+            &host.ctx(&cancel),
+        )
+        .unwrap_err();
+    assert_eq!(e.kind, "proxy_address");
+    assert_eq!(fallback.0.load(Ordering::SeqCst), 0, "没有交给 App 的后备");
+    // 对照：核实过是公网的照常交
+    let _ = tk.call("web_map", &json!({"url": open}), &ctx);
+    assert_eq!(paid(&fake), 1);
+}
+
+/// 网站都连不上；第 `stop_at` 次解析时取消。
+struct StopsAt {
+    resolved: AtomicUsize,
+    stop_at: usize,
+    cancel: Cancel,
+}
+
+impl Transport for StopsAt {
+    fn resolve(&self, _: &str, _: u16) -> Result<Vec<IpAddr>, Error> {
+        if self.resolved.fetch_add(1, Ordering::SeqCst) + 1 == self.stop_at {
+            self.cancel.cancel();
+        }
+        Ok(vec![PUBLIC.parse().unwrap()])
+    }
+    fn send(&self, _: &Request, _: &Cancel) -> Result<Response, Error> {
+        Err(Error::Network)
+    }
+    fn simulated(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn cancelling_a_batch_stops_before_the_next_host() {
+    let cancel = Cancel::new();
+    // 前三次是本机抓三个网址，第四次是交给付费服务前查第一个
+    let transport = Arc::new(StopsAt {
+        resolved: AtomicUsize::new(0),
+        stop_at: 4,
+        cancel: cancel.clone(),
+    });
+    let tk = tools::toolkit_with(Web::new(transport.clone()));
+    let host = LocalHost { yes: true };
+    let ctx = Ctx {
+        keys: &AllKeys,
+        ..host.ctx(&cancel)
+    };
+    let urls = ["a", "b", "c"].map(|n| page(&format!("{n}.batch.example")));
+    let e = tk
+        .call("web_fetch", &json!({"urls": urls, "via": "auto"}), &ctx)
+        .unwrap_err();
+    assert_eq!(e.kind, "cancelled");
+    assert_eq!(transport.resolved.load(Ordering::SeqCst), 4);
 }

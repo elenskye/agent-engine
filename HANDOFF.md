@@ -1,20 +1,19 @@
 # HANDOFF
 
-更新于 2027-01-01。**1.7.5** 做完、已提交，还没打 tag（上一个 tag 是 `v1.7.4`，88 个工具）：开着 fake-ip 代理时，核实真实地址后放行公开网站，见 `CHANGELOG.md`。
+更新于 2027-01-02。发着的是 **1.7.5**（tag `v1.7.5`，88 个工具）：开着 fake-ip 代理时，核实真实地址后放行公开网站，见 `CHANGELOG.md`。没有在做的版本。
 
-由 Pith 3.7.3 的会话派的子代理改的；两家 App 都还没改钉。
+由 Pith 3.7.3 的会话改的，两家 App 的钉也由它改。
 
 ## 测试
 
-- 1.7.5 只跑了 `./scripts/check.sh web`（2027-01-01）：716 项通过、0 失败、22 忽略。别的包只改了版本号，没跑；打 tag 前跑一遍全部。
-- 真网络：四个 DoH 地址各问一次 example.com，都答对（`cargo test -p engine-web --features fake,render --lib -- --ignored live_doh`）。没在真开着 fake-ip 的机器上跑过整条链。
-- `./scripts/check.sh`（全部包，1.7.4，2026-12-28）：6365 项通过、0 失败、247 忽略。
+- `./scripts/check.sh`（全部包，按包分段跑，2027-01-02 跑完）：6413 项通过、0 失败、250 忽略。
+- 真网络：四个 DoH 地址各问一次 example.com，都答对（`cargo test -p engine-web --features fake,render --lib -- --ignored live_doh`）。没在真开着 fake-ip 的环境里跑过整条链。
 - 真实文件副本（`--ignored`，本机）：Word 23 项（含论文两两对比、借真 Word 的两项；6 份带文本框的，框里 70 段都改成了）全过；Excel 8 项、PPT、图片、文字是 1.7.2 时跑的，这一版没动它们。大表的速度都在上限内；「设一整列格式」3.6–3.8 秒（上限 4 秒），机器忙时会超。
 - 真 Word：`tests/word_app.rs` 31 项都过。其中 `word_resave_reads_back_the_same` 连着跑时会不过：同一个 Word 开了二十分钟、几百份文件后，另存时把没套样式的表和不叫 `Normal` 的默认样式写成别的样子；退掉 Word 单跑就过。Strict 的外链图片、远程模板借真 Word 另存后都还原。
 
 ## 下一步
 
-- 1.7.5：全部包检查过后打 tag，两家 App 改钉；站主开着 TUN 时读一个公开网站，看还报不报 `private_address`。
+- 没有排着的。等站主用过以后提优化和毛病；开着 TUN 读公开网站还报 `private_address` 或 `proxy_address` 的，先看代理是不是也给 IPv6 假地址（现在照旧拒）。
 
 ## 要留意的
 

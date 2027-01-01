@@ -511,15 +511,15 @@ fn read_pages(
     for service in services(via, ctx) {
         ctx.cancel.check()?;
         if via == "auto" {
-            pending.retain(
-                |ask| match super::remote_host_check(web, &ask.url, &opts, ctx) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        slots[ask.index] = Some(Err(e));
-                        false
-                    }
-                },
-            );
+            let mut allowed = Vec::new();
+            for ask in pending {
+                match super::remote_host_check(web, &ask.url, &opts, ctx) {
+                    Ok(()) => allowed.push(ask),
+                    Err(e) if e.kind == "cancelled" => return Err(e),
+                    Err(e) => slots[ask.index] = Some(Err(e)),
+                }
+            }
+            pending = allowed;
         }
         if pending.is_empty() {
             break;
